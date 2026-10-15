@@ -26,6 +26,7 @@
 #include <wlr/types/wlr_damage_ring.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/util/addon.h>
+#include <wlr/types/fx/clipped_region.h>
 #include <wlr/util/box.h>
 
 struct wlr_output;
@@ -148,6 +149,11 @@ struct wlr_scene_rect {
 	struct wlr_scene_node node;
 	int width, height;
 	float color[4];
+
+	// Per-corner radii in logical pixels, 0 = square corner
+	struct fx_corner_radii corners;
+	// Node-relative hole cut out of the rect when rendering
+	struct clipped_region clipped_region;
 };
 
 struct wlr_scene_outputs_update_event {
@@ -200,6 +206,9 @@ struct wlr_scene_buffer {
 	enum wlr_color_named_primaries primaries;
 	enum wlr_color_encoding color_encoding;
 	enum wlr_color_range color_range;
+
+	// Per-corner radii in logical pixels, 0 = square corner
+	struct fx_corner_radii corners;
 
 	struct {
 		uint64_t active_outputs;
@@ -473,6 +482,21 @@ void wlr_scene_rect_set_size(struct wlr_scene_rect *rect, int width, int height)
 void wlr_scene_rect_set_color(struct wlr_scene_rect *rect, const float color[static 4]);
 
 /**
+ * Round the corners of an existing rectangle node. A radius of 0 disables
+ * rounding for that corner.
+ */
+void wlr_scene_rect_set_corner_radius(struct wlr_scene_rect *rect, int corner_radius);
+void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corner_radii);
+
+/**
+ * Set a node-relative hole to cut out of the rectangle when rendering, e.g.
+ * to draw only the ring of a rounded border. Use clipped_region_get_default()
+ * to remove the hole.
+ */
+void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
+	struct clipped_region clipped_region);
+
+/**
  * Add a node displaying a buffer to the scene-graph.
  *
  * If the buffer is NULL, this node will not be displayed.
@@ -574,6 +598,15 @@ void wlr_scene_buffer_set_color_encoding(struct wlr_scene_buffer *scene_buffer,
 
 void wlr_scene_buffer_set_color_range(struct wlr_scene_buffer *scene_buffer,
 	enum wlr_color_range range);
+
+/**
+ * Round the corners of the buffer. A radius of 0 disables rounding for that
+ * corner.
+ */
+void wlr_scene_buffer_set_corner_radius(struct wlr_scene_buffer *scene_buffer,
+	int radii);
+void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
+	struct fx_corner_radii corner_radii);
 
 /**
  * Calls the buffer's frame_done signal.

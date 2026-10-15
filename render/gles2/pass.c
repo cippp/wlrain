@@ -164,20 +164,59 @@ static void setup_blending(enum wlr_render_blend_mode mode) {
 	}
 }
 
-static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
-		const struct wlr_render_texture_options *options) {
+static bool wlr_gles2_fx_active(const struct wlr_gles2_fx_options *fx) {
+	return fx != NULL && (!fx_corner_fradii_is_empty(&fx->corners) ||
+		clipped_fregion_is_valid(&fx->clipped_region));
+}
+
+// Sets the fx shader uniforms. size/position are in framebuffer coordinates,
+// the clipped region too (a zero/empty region disables the cutout).
+static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations *locs,
+		const struct wlr_box *box, const struct wlr_gles2_fx_options *fx) {
+	const struct fx_corner_fradii *radii = &fx->corners;
+	const struct clipped_fregion *clip = &fx->clipped_region;
+
+	glUniform2f(locs->size, box->width, box->height);
+	glUniform2f(locs->position, box->x, box->y);
+	glUniform1f(locs->radius_top_left, radii->top_left);
+	glUniform1f(locs->radius_top_right, radii->top_right);
+	glUniform1f(locs->radius_bottom_left, radii->bottom_left);
+	glUniform1f(locs->radius_bottom_right, radii->bottom_right);
+
+	glUniform2f(locs->clip_size, clip->area.width, clip->area.height);
+	glUniform2f(locs->clip_position, clip->area.x, clip->area.y);
+	glUniform1f(locs->clip_radius_top_left, clip->corners.top_left);
+	glUniform1f(locs->clip_radius_top_right, clip->corners.top_right);
+	glUniform1f(locs->clip_radius_bottom_left, clip->corners.bottom_left);
+	glUniform1f(locs->clip_radius_bottom_right, clip->corners.bottom_right);
+}
+
+static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_texture_options *options,
+		const struct wlr_gles2_fx_options *fx) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	struct wlr_gles2_texture *texture = gles2_get_texture(options->texture);
 
 	struct wlr_gles2_tex_shader *shader = NULL;
+	const struct wlr_gles2_fx_corners_locations *corners = NULL;
 
 	switch (texture->target) {
 	case GL_TEXTURE_2D:
 		if (texture->has_alpha) {
-			shader = &renderer->shaders.tex_rgba;
+			if (wlr_gles2_fx_active(fx)) {
+				shader = &renderer->shaders.tex_round_rgba.base;
+				corners = &renderer->shaders.tex_round_rgba.corners;
+			} else {
+				shader = &renderer->shaders.tex_rgba;
+			}
 		} else {
-			shader = &renderer->shaders.tex_rgbx;
+			if (wlr_gles2_fx_active(fx)) {
+				shader = &renderer->shaders.tex_round_rgbx.base;
+				corners = &renderer->shaders.tex_round_rgbx.corners;
+			} else {
+				shader = &renderer->shaders.tex_rgbx;
+			}
 		}
 		break;
 	case GL_TEXTURE_EXTERNAL_OES:
@@ -223,8 +262,10 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 
 	push_gles2_debug(renderer);
 
-	setup_blending(!texture->has_alpha && alpha == 1.0 ?
-		WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+	// Rounded corners need blending to punch holes in the destination
+	setup_blending(corners != NULL ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
+		(!texture->has_alpha && alpha == 1.0 ?
+		WLR_RENDER_BLEND_MODE_NONE : options->blend_mode));
 
 	glUseProgram(shader->program);
 
@@ -246,6 +287,9 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
+	if (corners != NULL) {
+		set_fx_corners_uniforms(corners, &dst_box, fx);
+	}
 
 	render(&dst_box, options->clip, shader->pos_attrib);
 
@@ -253,8 +297,9 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	pop_gles2_debug(renderer);
 }
 
-static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
-		const struct wlr_render_rect_options *options) {
+static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_rect_options *options,
+		const struct wlr_gles2_fx_options *fx) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 
@@ -264,24 +309,48 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 	wlr_render_rect_options_get_box(options, wlr_buffer, &box);
 
 	push_gles2_debug(renderer);
-	enum wlr_render_blend_mode blend_mode =
-		color->a == 1.0 ? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode;
-	if (blend_mode == WLR_RENDER_BLEND_MODE_NONE &&
-			options->clip == NULL &&
-			box.x == 0 && box.y == 0 &&
-			box.width == wlr_buffer->width &&
-			box.height == wlr_buffer->height) {
-		glClearColor(color->r, color->g, color->b, color->a);
-		glClear(GL_COLOR_BUFFER_BIT);
+	if (wlr_gles2_fx_active(fx)) {
+		// Premultiplied blending keeps the content under the rounded corners
+		setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+		glUseProgram(renderer->shaders.quad_round.program);
+		set_proj_matrix(renderer->shaders.quad_round.proj,
+			pass->projection_matrix, &box);
+		glUniform4f(renderer->shaders.quad_round.color,
+			color->r, color->g, color->b, color->a);
+		set_fx_corners_uniforms(&renderer->shaders.quad_round.corners, &box, fx);
+		render(&box, options->clip, renderer->shaders.quad_round.pos_attrib);
 	} else {
-		setup_blending(blend_mode);
-		glUseProgram(renderer->shaders.quad.program);
-		set_proj_matrix(renderer->shaders.quad.proj, pass->projection_matrix, &box);
-		glUniform4f(renderer->shaders.quad.color, color->r, color->g, color->b, color->a);
-		render(&box, options->clip, renderer->shaders.quad.pos_attrib);
+		enum wlr_render_blend_mode blend_mode =
+			color->a == 1.0 ? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode;
+		if (blend_mode == WLR_RENDER_BLEND_MODE_NONE &&
+				options->clip == NULL &&
+				box.x == 0 && box.y == 0 &&
+				box.width == wlr_buffer->width &&
+				box.height == wlr_buffer->height) {
+			glClearColor(color->r, color->g, color->b, color->a);
+			glClear(GL_COLOR_BUFFER_BIT);
+		} else {
+			setup_blending(blend_mode);
+			glUseProgram(renderer->shaders.quad.program);
+			set_proj_matrix(renderer->shaders.quad.proj,
+				pass->projection_matrix, &box);
+			glUniform4f(renderer->shaders.quad.color,
+				color->r, color->g, color->b, color->a);
+			render(&box, options->clip, renderer->shaders.quad.pos_attrib);
+		}
 	}
 
 	pop_gles2_debug(renderer);
+}
+
+static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_texture_options *options) {
+	render_pass_add_texture_(wlr_pass, options, NULL);
+}
+
+static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_rect_options *options) {
+	render_pass_add_rect_(wlr_pass, options, NULL);
 }
 
 static const struct wlr_render_pass_impl render_pass_impl = {
@@ -289,6 +358,18 @@ static const struct wlr_render_pass_impl render_pass_impl = {
 	.add_texture = render_pass_add_texture,
 	.add_rect = render_pass_add_rect,
 };
+
+void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_rect_options *options,
+		const struct wlr_gles2_fx_options *fx) {
+	render_pass_add_rect_(wlr_pass, options, fx);
+}
+
+void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_texture_options *options,
+		const struct wlr_gles2_fx_options *fx) {
+	render_pass_add_texture_(wlr_pass, options, fx);
+}
 
 static const char *reset_status_str(GLenum status) {
 	switch (status) {

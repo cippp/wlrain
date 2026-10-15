@@ -16,6 +16,7 @@
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 #include "render/color.h"
+#include "render/gles2.h"
 #include "types/wlr_output.h"
 #include "types/wlr_scene.h"
 #include "util/array.h"
@@ -328,16 +329,50 @@ bool scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
 	return _scene_nodes_in_box(node, box, iterator, user_data, x, y);
 }
 
+static void scene_corner_region_subtract(pixman_region32_t *region, int x, int y,
+		int width, int height, const struct fx_corner_radii *radii) {
+	if (fx_corner_radii_is_empty(radii)) {
+		return;
+	}
+
+	int max_radius = width < height ? width : height;
+	int tl = radii->top_left < max_radius ? radii->top_left : max_radius;
+	int tr = radii->top_right < max_radius ? radii->top_right : max_radius;
+	int bl = radii->bottom_left < max_radius ? radii->bottom_left : max_radius;
+	int br = radii->bottom_right < max_radius ? radii->bottom_right : max_radius;
+
+	pixman_region32_t corners;
+	pixman_region32_init(&corners);
+	if (tl > 0) {
+		pixman_region32_union_rect(&corners, &corners, x, y, tl, tl);
+	}
+	if (tr > 0) {
+		pixman_region32_union_rect(&corners, &corners, x + width - tr, y, tr, tr);
+	}
+	if (bl > 0) {
+		pixman_region32_union_rect(&corners, &corners, x, y + height - bl, bl, bl);
+	}
+	if (br > 0) {
+		pixman_region32_union_rect(&corners, &corners,
+			x + width - br, y + height - br, br, br);
+	}
+	pixman_region32_subtract(region, region, &corners);
+	pixman_region32_fini(&corners);
+}
+
 static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 		pixman_region32_t *opaque) {
 	int width, height;
 	scene_node_get_size(node, &width, &height);
+
+	const struct fx_corner_radii *corners = NULL;
 
 	if (node->type == WLR_SCENE_NODE_RECT) {
 		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
 		if (scene_rect->color[3] != 1) {
 			return;
 		}
+		corners = &scene_rect->corners;
 	} else if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
 
@@ -355,10 +390,13 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 			pixman_region32_translate(opaque, x, y);
 			return;
 		}
+
+		corners = &scene_buffer->corners;
 	}
 
 	pixman_region32_fini(opaque);
 	pixman_region32_init_rect(opaque, x, y, width, height);
+	scene_corner_region_subtract(opaque, x, y, width, height, corners);
 }
 
 struct scene_update_data {
@@ -830,6 +868,8 @@ struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
 	scene_rect->width = width;
 	scene_rect->height = height;
 	memcpy(scene_rect->color, color, sizeof(scene_rect->color));
+	scene_rect->corners = corner_radii_none();
+	scene_rect->clipped_region = clipped_region_get_default();
 
 	scene_node_update(&scene_rect->node, NULL);
 
@@ -856,6 +896,29 @@ void wlr_scene_rect_set_color(struct wlr_scene_rect *rect, const float color[sta
 	}
 
 	memcpy(rect->color, color, sizeof(rect->color));
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_corner_radius(struct wlr_scene_rect *rect, int corner_radius) {
+	wlr_scene_rect_set_corner_radii(rect, corner_radii_all(corner_radius));
+}
+
+void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corner_radii corners) {
+	if (fx_corner_radii_eq(rect->corners, corners)) {
+		return;
+	}
+
+	rect->corners = corners;
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
+		struct clipped_region clipped_region) {
+	if (memcmp(&rect->clipped_region, &clipped_region, sizeof(clipped_region)) == 0) {
+		return;
+	}
+
+	rect->clipped_region = clipped_region;
 	scene_node_update(&rect->node, NULL);
 }
 
@@ -1249,6 +1312,21 @@ void wlr_scene_buffer_set_color_range(struct wlr_scene_buffer *scene_buffer,
 	scene_node_update(&scene_buffer->node, NULL);
 }
 
+void wlr_scene_buffer_set_corner_radius(struct wlr_scene_buffer *scene_buffer,
+		int radii) {
+	wlr_scene_buffer_set_corner_radii(scene_buffer, corner_radii_all(radii));
+}
+
+void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
+		struct fx_corner_radii corner_radii) {
+	if (fx_corner_radii_eq(scene_buffer->corners, corner_radii)) {
+		return;
+	}
+
+	scene_buffer->corners = corner_radii;
+	scene_node_update(&scene_buffer->node, NULL);
+}
+
 static struct wlr_texture *scene_buffer_get_texture(
 		struct wlr_scene_buffer *scene_buffer, struct wlr_renderer *renderer) {
 	if (scene_buffer->buffer == NULL || scene_buffer->texture != NULL) {
@@ -1500,6 +1578,40 @@ static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum
 	return (dst_lum->reference / src_lum->reference) * (src_lum->max / dst_lum->max);
 }
 
+// Computes the GLES fx options for a rect/buffer node: corner radii and the
+// clipped region, both converted from logical to framebuffer coordinates.
+// node_x/node_y are the node position in scene coordinates.
+static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii,
+		struct clipped_region clipped_region, const struct render_data *data,
+		int node_x, int node_y) {
+	enum wl_output_transform transform = wlr_output_transform_invert(data->transform);
+
+	struct fx_corner_radii corners = radii;
+	fx_corner_radii_transform(transform, &corners);
+
+	struct wlr_gles2_fx_options fx = {
+		.corners = fx_corner_radii_scale(corners, data->scale),
+		.clipped_region = {
+			.corners = {0},
+			.area = {0},
+		},
+	};
+
+	if (!wlr_box_empty(&clipped_region.area)) {
+		struct wlr_box area = clipped_region.area;
+		area.x += node_x - data->logical.x;
+		area.y += node_y - data->logical.y;
+		transform_output_box(&area, data);
+		fx.clipped_region.area = area;
+
+		struct fx_corner_radii clip_corners = clipped_region.corners;
+		fx_corner_radii_transform(transform, &clip_corners);
+		fx.clipped_region.corners = fx_corner_radii_scale(clip_corners, data->scale);
+	}
+
+	return fx;
+}
+
 static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
 	struct wlr_scene_node *node = entry->node;
 
@@ -1537,7 +1649,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 	case WLR_SCENE_NODE_RECT:;
 		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
 
-		wlr_render_pass_add_rect(data->render_pass, &(struct wlr_render_rect_options){
+		struct wlr_render_rect_options rect_options = {
 			.box = dst_box,
 			.color = {
 				.r = scene_rect->color[0],
@@ -1546,7 +1658,18 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				.a = scene_rect->color[3],
 			},
 			.clip = &render_region,
-		});
+		};
+
+		// The non-GLES renderers ignore corner radii and clipped regions
+		if (wlr_renderer_is_gles2(data->output->output->renderer) &&
+				(!fx_corner_radii_is_empty(&scene_rect->corners) ||
+				!wlr_box_empty(&scene_rect->clipped_region.area))) {
+			struct wlr_gles2_fx_options fx = scene_fx_options(scene_rect->corners,
+				scene_rect->clipped_region, data, entry->x, entry->y);
+			wlr_gles2_render_pass_add_fx_rect(data->render_pass, &rect_options, &fx);
+		} else {
+			wlr_render_pass_add_rect(data->render_pass, &rect_options);
+		}
 		break;
 	case WLR_SCENE_NODE_BUFFER:;
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
@@ -1590,7 +1713,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			WLR_COLOR_TRANSFER_FUNCTION_SRGB, &srgb_lum);
 		float luminance_multiplier = get_luminance_multiplier(&src_lum, &srgb_lum);
 
-		wlr_render_pass_add_texture(data->render_pass, &(struct wlr_render_texture_options) {
+		struct wlr_render_texture_options tex_options = {
 			.texture = texture,
 			.src_box = scene_buffer->src_box,
 			.dst_box = dst_box,
@@ -1608,7 +1731,18 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.luminance_multiplier = &luminance_multiplier,
 			.wait_timeline = scene_buffer->wait_timeline,
 			.wait_point = scene_buffer->wait_point,
-		});
+		};
+
+		// The non-GLES renderers ignore corner radii
+		if (wlr_renderer_is_gles2(data->output->output->renderer) &&
+				!fx_corner_radii_is_empty(&scene_buffer->corners)) {
+			struct wlr_gles2_fx_options fx = scene_fx_options(
+				scene_buffer->corners, clipped_region_get_default(),
+				data, entry->x, entry->y);
+			wlr_gles2_render_pass_add_fx_texture(data->render_pass, &tex_options, &fx);
+		} else {
+			wlr_render_pass_add_texture(data->render_pass, &tex_options);
+		}
 
 		struct wlr_scene_output_sample_event sample_event = {
 			.output = data->output,
@@ -1995,7 +2129,8 @@ static bool construct_render_list_iterator(struct wlr_scene_node *node,
 		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
 		float *black = (float[4]){ 0.f, 0.f, 0.f, 1.f };
 
-		if (memcmp(rect->color, black, sizeof(float) * 4) == 0) {
+		if (memcmp(rect->color, black, sizeof(float) * 4) == 0 &&
+				fx_corner_radii_is_empty(&rect->corners)) {
 			return false;
 		}
 	}
