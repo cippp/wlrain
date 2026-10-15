@@ -1,0 +1,36 @@
+/*
+ * Float-precision corner radii, used internally when rendering effects.
+ *
+ * Ported from scenefx (https://github.com/wlrfx/scenefx), MIT licensed:
+ * Copyright (c) 2017, 2018 Drew DeVault
+ * Copyright (c) 2014 Jari Vetoniemi
+ */
+
+#ifndef WLR_TYPES_FX_H
+#define WLR_TYPES_FX_H
+
+#include <stdbool.h>
+#include <wlr/types/fx/clipped_region.h>
+#include <wlr/util/box.h>
+
+struct fx_corner_fradii {
+	float top_left;
+	float top_right;
+	float bottom_right;
+	float bottom_left;
+};
+
+bool fx_corner_fradii_is_empty(const struct fx_corner_fradii* corners);
+
+struct fx_corner_fradii fx_corner_radii_scale(struct fx_corner_radii, float scale);
+
+struct clipped_fregion {
+	struct wlr_box area;
+	struct fx_corner_fradii corners;
+};
+
+static inline bool clipped_fregion_is_valid(const struct clipped_fregion *fregion) {
+	return !fx_corner_fradii_is_empty(&fregion->corners) && !wlr_box_empty(&fregion->area);
+};
+
+#endif // !WLR_TYPES_FX_H
