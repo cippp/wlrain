@@ -25,6 +25,10 @@
 #include "tex_rgba_frag_src.h"
 #include "tex_rgbx_frag_src.h"
 #include "tex_external_frag_src.h"
+#include "corner_alpha_frag_src.h"
+#include "quad_round_frag_src.h"
+#include "tex_round_rgba_frag_src.h"
+#include "tex_round_rgbx_frag_src.h"
 
 static const struct wlr_renderer_impl renderer_impl;
 static const struct wlr_render_timer_impl render_timer_impl;
@@ -219,6 +223,9 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.tex_rgba.program);
 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
 	glDeleteProgram(renderer->shaders.tex_ext.program);
+	glDeleteProgram(renderer->shaders.quad_round.program);
+	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
+	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
 	pop_gles2_debug(renderer);
 
 	if (renderer->exts.KHR_debug) {
@@ -475,6 +482,73 @@ error:
 	return 0;
 }
 
+// Same as link_program, but prepends a helper shader source (e.g.
+// corner_alpha_frag_src) that only provides functions to frag_src.
+static GLuint link_fx_program(struct wlr_gles2_renderer *renderer,
+		const GLchar *vert_src, const GLchar *aux_frag_src,
+		const GLchar *frag_src) {
+	push_gles2_debug(renderer);
+
+	GLuint vert = compile_shader(renderer, GL_VERTEX_SHADER, vert_src);
+	if (!vert) {
+		goto error;
+	}
+
+	const GLchar *frag_srcs[] = { aux_frag_src, frag_src };
+	GLuint frag = glCreateShader(GL_FRAGMENT_SHADER);
+	glShaderSource(frag, 2, frag_srcs, NULL);
+	glCompileShader(frag);
+
+	GLint ok;
+	glGetShaderiv(frag, GL_COMPILE_STATUS, &ok);
+	if (ok == GL_FALSE) {
+		wlr_log(WLR_ERROR, "Failed to compile shader");
+		glDeleteShader(frag);
+		glDeleteShader(vert);
+		goto error;
+	}
+
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, vert);
+	glAttachShader(prog, frag);
+	glLinkProgram(prog);
+
+	glDetachShader(prog, vert);
+	glDetachShader(prog, frag);
+	glDeleteShader(vert);
+	glDeleteShader(frag);
+
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (ok == GL_FALSE) {
+		wlr_log(WLR_ERROR, "Failed to link shader");
+		glDeleteProgram(prog);
+		goto error;
+	}
+
+	pop_gles2_debug(renderer);
+	return prog;
+
+error:
+	pop_gles2_debug(renderer);
+	return 0;
+}
+
+static void get_fx_corners_locations(struct wlr_gles2_fx_corners_locations *locs,
+		GLuint prog) {
+	locs->size = glGetUniformLocation(prog, "size");
+	locs->position = glGetUniformLocation(prog, "position");
+	locs->radius_top_left = glGetUniformLocation(prog, "radius_top_left");
+	locs->radius_top_right = glGetUniformLocation(prog, "radius_top_right");
+	locs->radius_bottom_left = glGetUniformLocation(prog, "radius_bottom_left");
+	locs->radius_bottom_right = glGetUniformLocation(prog, "radius_bottom_right");
+	locs->clip_size = glGetUniformLocation(prog, "clip_size");
+	locs->clip_position = glGetUniformLocation(prog, "clip_position");
+	locs->clip_radius_top_left = glGetUniformLocation(prog, "clip_radius_top_left");
+	locs->clip_radius_top_right = glGetUniformLocation(prog, "clip_radius_top_right");
+	locs->clip_radius_bottom_left = glGetUniformLocation(prog, "clip_radius_bottom_left");
+	locs->clip_radius_bottom_right = glGetUniformLocation(prog, "clip_radius_bottom_right");
+}
+
 static bool check_gl_ext(const char *exts, const char *ext) {
 	size_t extlen = strlen(ext);
 	const char *end = exts + strlen(exts);
@@ -686,6 +760,40 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		renderer->shaders.tex_ext.pos_attrib = glGetAttribLocation(prog, "pos");
 	}
 
+	renderer->shaders.quad_round.program = prog =
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, quad_round_frag_src);
+	if (!renderer->shaders.quad_round.program) {
+		goto error;
+	}
+	renderer->shaders.quad_round.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.quad_round.color = glGetUniformLocation(prog, "color");
+	renderer->shaders.quad_round.pos_attrib = glGetAttribLocation(prog, "pos");
+	get_fx_corners_locations(&renderer->shaders.quad_round.corners, prog);
+
+	renderer->shaders.tex_round_rgba.base.program = prog =
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, tex_round_rgba_frag_src);
+	if (!renderer->shaders.tex_round_rgba.base.program) {
+		goto error;
+	}
+	renderer->shaders.tex_round_rgba.base.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.tex_round_rgba.base.tex_proj = glGetUniformLocation(prog, "tex_proj");
+	renderer->shaders.tex_round_rgba.base.tex = glGetUniformLocation(prog, "tex");
+	renderer->shaders.tex_round_rgba.base.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_round_rgba.base.pos_attrib = glGetAttribLocation(prog, "pos");
+	get_fx_corners_locations(&renderer->shaders.tex_round_rgba.corners, prog);
+
+	renderer->shaders.tex_round_rgbx.base.program = prog =
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, tex_round_rgbx_frag_src);
+	if (!renderer->shaders.tex_round_rgbx.base.program) {
+		goto error;
+	}
+	renderer->shaders.tex_round_rgbx.base.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.tex_round_rgbx.base.tex_proj = glGetUniformLocation(prog, "tex_proj");
+	renderer->shaders.tex_round_rgbx.base.tex = glGetUniformLocation(prog, "tex");
+	renderer->shaders.tex_round_rgbx.base.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_round_rgbx.base.pos_attrib = glGetAttribLocation(prog, "pos");
+	get_fx_corners_locations(&renderer->shaders.tex_round_rgbx.corners, prog);
+
 	pop_gles2_debug(renderer);
 
 	wlr_egl_unset_current(renderer->egl);
@@ -706,6 +814,9 @@ error:
 	glDeleteProgram(renderer->shaders.tex_rgba.program);
 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
 	glDeleteProgram(renderer->shaders.tex_ext.program);
+	glDeleteProgram(renderer->shaders.quad_round.program);
+	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
+	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
 
 	pop_gles2_debug(renderer);
 

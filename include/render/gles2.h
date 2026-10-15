@@ -15,6 +15,7 @@
 #include <wlr/util/log.h>
 
 #include "render/egl.h"
+#include "types/fx.h"
 
 // mesa ships old GL headers that don't include this type, so for distros that use headers from
 // mesa we need to def it ourselves until they update.
@@ -39,6 +40,29 @@ struct wlr_gles2_tex_shader {
 	GLint tex;
 	GLint alpha;
 	GLint pos_attrib;
+};
+
+// Effects (corner radii + clipped region cutout) need extra uniforms beyond
+// what the plain quad/tex shaders have. size and position are in framebuffer
+// coordinates. The clip_* uniforms describe the cutout hole.
+struct wlr_gles2_fx_corners_locations {
+	GLint size;
+	GLint position;
+	GLint radius_top_left;
+	GLint radius_top_right;
+	GLint radius_bottom_left;
+	GLint radius_bottom_right;
+	GLint clip_size;
+	GLint clip_position;
+	GLint clip_radius_top_left;
+	GLint clip_radius_top_right;
+	GLint clip_radius_bottom_left;
+	GLint clip_radius_bottom_right;
+};
+
+struct wlr_gles2_tex_round_shader {
+	struct wlr_gles2_tex_shader base;
+	struct wlr_gles2_fx_corners_locations corners;
 };
 
 struct wlr_gles2_renderer {
@@ -87,6 +111,15 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_tex_shader tex_rgba;
 		struct wlr_gles2_tex_shader tex_rgbx;
 		struct wlr_gles2_tex_shader tex_ext;
+		struct {
+			GLuint program;
+			GLint proj;
+			GLint color;
+			GLint pos_attrib;
+			struct wlr_gles2_fx_corners_locations corners;
+		} quad_round;
+		struct wlr_gles2_tex_round_shader tex_round_rgba;
+		struct wlr_gles2_tex_round_shader tex_round_rgbx;
 	} shaders;
 
 	struct wl_list buffers; // wlr_gles2_buffer.link
@@ -176,5 +209,22 @@ void pop_gles2_debug(struct wlr_gles2_renderer *renderer);
 struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *buffer,
 	struct wlr_egl_context *prev_ctx, struct wlr_gles2_render_timer *timer,
 	struct wlr_drm_syncobj_timeline *signal_timeline, uint64_t signal_point);
+
+// Visual effects: rounded corners (per-corner radii) and a clipped-region
+// cutout. Coordinates are in framebuffer pixels. The underlying pass must be
+// a wlr_gles2 pass (see wlr_renderer_is_gles2). When both the radii and the
+// clipped region are empty/zero, these are equivalent to the plain
+// wlr_render_pass_add_rect/wlr_render_pass_add_texture.
+struct wlr_gles2_fx_options {
+	struct fx_corner_fradii corners; // per-corner radii, 0 = square corner
+	struct clipped_fregion clipped_region; // cutout hole, 0 radii/box = no hole
+};
+
+void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
+	const struct wlr_render_rect_options *options,
+	const struct wlr_gles2_fx_options *fx);
+void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
+	const struct wlr_render_texture_options *options,
+	const struct wlr_gles2_fx_options *fx);
 
 #endif
