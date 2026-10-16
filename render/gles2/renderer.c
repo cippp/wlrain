@@ -221,6 +221,11 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 		destroy_buffer(buffer);
 	}
 
+	struct wlr_gles2_fx_buffers *fx_buffers, *fx_buffers_tmp;
+	wl_list_for_each_safe(fx_buffers, fx_buffers_tmp, &renderer->fx_buffers, link) {
+		wlr_gles2_fx_buffers_destroy(fx_buffers);
+	}
+
 	push_gles2_debug(renderer);
 	glDeleteProgram(renderer->shaders.quad.program);
 	glDeleteProgram(renderer->shaders.tex_rgba.program);
@@ -631,6 +636,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 
 	wl_list_init(&renderer->buffers);
 	wl_list_init(&renderer->textures);
+	wl_list_init(&renderer->fx_buffers);
 
 	renderer->egl = egl;
 	renderer->exts_str = exts_str;

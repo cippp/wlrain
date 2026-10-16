@@ -16,6 +16,7 @@
 
 #include "render/egl.h"
 #include "types/fx.h"
+#include "wlr/types/fx/blur_data.h"
 
 // mesa ships old GL headers that don't include this type, so for distros that use headers from
 // mesa we need to def it ourselves until they update.
@@ -25,6 +26,8 @@ typedef void (GL_APIENTRYP PFNGLGETINTEGER64VEXTPROC) (GLenum pname, GLint64 *da
 // libglvnd ships old GL headers that don't include this constant:
 // https://gitlab.freedesktop.org/glvnd/libglvnd/-/merge_requests/299
 #define GL_PACK_ROW_LENGTH_NV 0x0D02
+
+struct wlr_output;
 
 struct wlr_gles2_pixel_format {
 	uint32_t drm_format;
@@ -80,6 +83,28 @@ struct wlr_gles2_blur_shader {
 	GLint uv_min;
 	GLint uv_max;
 };
+
+// Offscreen buffers the dual-Kawase blur renders into, one set per output. They
+// are all the size of that output's back buffer, so the blur can reuse the
+// render pass projection matrix for them; the downscaling is done by the
+// shaders (and by clipping to the already rendered part), not by allocating
+// smaller buffers. Allocated on the first blur of an output.
+struct wlr_gles2_fx_buffers {
+	struct wlr_addon addon;
+	struct wl_list link; // wlr_gles2_renderer.fx_buffers
+	int width, height;
+
+	// Ping-pong targets of the downsample/upsample passes
+	struct wlr_buffer *effects_buffer;
+	struct wlr_buffer *effects_buffer_swapped;
+};
+
+// Returns the effect buffers of an output, creating them (and allocating the
+// wlr_buffers at that size) when needed. NULL when the output has no allocator
+// or the format is unsupported.
+struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *output,
+	int width, int height);
+void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers);
 
 // Optional post-processing of the blurred texture
 struct wlr_gles2_blur_effects_shader {
@@ -156,6 +181,7 @@ struct wlr_gles2_renderer {
 
 	struct wl_list buffers; // wlr_gles2_buffer.link
 	struct wl_list textures; // wlr_gles2_texture.link
+	struct wl_list fx_buffers; // wlr_gles2_fx_buffers.link
 };
 
 struct wlr_gles2_render_timer {
@@ -258,5 +284,21 @@ void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
 void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 	const struct wlr_render_texture_options *options,
 	const struct wlr_gles2_fx_options *fx);
+
+// Blurs whatever is already in the pass' buffer and draws the result over the
+// options->base.dst_box, rounding the result like the fx texture path does.
+// The source of the blur is the current content of that buffer, so the caller
+// has to draw the blur before anything that must not appear in it (dwl keeps
+// the blur node below the surface it blurs the backdrop of).
+struct wlr_gles2_blur_options {
+	struct wlr_render_texture_options base;
+	struct fx_corner_fradii corners;
+	struct clipped_fregion clipped_region;
+	const struct blur_data *blur_data;
+	float blur_strength;
+};
+
+void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
 
 #endif
