@@ -10,6 +10,7 @@ features += { 'gles2-renderer': true }
 wlr_deps += glesv2
 
 wlr_files += files(
+	'fx_offscreen.c',
 	'pass.c',
 	'pixel_format.c',
 	'renderer.c',

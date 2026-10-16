@@ -1,9 +1,11 @@
 #include <stdlib.h>
 #include <assert.h>
+#include <math.h>
 #include <pixman.h>
 #include <time.h>
 #include <unistd.h>
 #include <wlr/render/drm_syncobj.h>
+#include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 #include "render/egl.h"
 #include "render/gles2.h"
@@ -369,6 +371,232 @@ void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options,
 		const struct wlr_gles2_fx_options *fx) {
 	render_pass_add_texture_(wlr_pass, options, fx);
+}
+
+// One step of the dual-Kawase filter: renders `current` into the other of the
+// two ping-pong buffers and updates it. Every buffer is the size of the pass'
+// target, so the pass projection matrix applies to them unchanged - the
+// scaling comes from the shader (which reads two texels per written texel for
+// blur1, half a texel for blur2) and from `clip`, which only covers the part
+// of the buffer that holds valid data for this level.
+static void blur_step(struct wlr_gles2_render_pass *pass,
+		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
+		struct wlr_gles2_blur_shader *shader, int src_level,
+		const struct blur_data *blur_data, const pixman_region32_t *clip) {
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	struct wlr_buffer *source = *current;
+	struct wlr_buffer *target = source == fx_buffers->effects_buffer
+		? fx_buffers->effects_buffer_swapped : fx_buffers->effects_buffer;
+
+	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, source);
+	if (texture == NULL) {
+		return;
+	}
+	struct wlr_gles2_texture *gles2_texture = gles2_get_texture(texture);
+
+	struct wlr_gles2_buffer *target_buffer = gles2_buffer_get_or_create(renderer, target);
+	if (target_buffer == NULL) {
+		wlr_texture_destroy(texture);
+		return;
+	}
+
+	struct wlr_box buffer_box = {
+		.x = 0, .y = 0,
+		.width = target->width, .height = target->height,
+	};
+
+	push_gles2_debug(renderer);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(target_buffer));
+	glViewport(0, 0, target->width, target->height);
+
+	// Every step replaces its target instead of blending into it
+	glDisable(GL_BLEND);
+
+	glUseProgram(shader->program);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(gles2_texture->target, gles2_texture->tex);
+	glTexParameteri(gles2_texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glUniform1i(shader->tex, 0);
+
+	glUniform1f(shader->radius, blur_data->radius);
+	if (shader == &renderer->shaders.blur1) {
+		glUniform2f(shader->halfpixel,
+			0.5f / (texture->width / 2.0f), 0.5f / (texture->height / 2.0f));
+	} else {
+		glUniform2f(shader->halfpixel,
+			0.5f / (texture->width * 2.0f), 0.5f / (texture->height * 2.0f));
+	}
+
+	// Clamp the samples to the level that has been rendered so far, so the
+	// edges of the buffer are extended instead of sampling stale contents
+	float level_width = ceilf(texture->width / (float)(1 << src_level));
+	float level_height = ceilf(texture->height / (float)(1 << src_level));
+	glUniform2f(shader->uv_min, 0.5f / texture->width, 0.5f / texture->height);
+	glUniform2f(shader->uv_max,
+		(level_width - 0.5f) / texture->width,
+		(level_height - 0.5f) / texture->height);
+
+	set_proj_matrix(shader->proj, pass->projection_matrix, &buffer_box);
+	struct wlr_fbox src_fbox = { .x = 0, .y = 0, .width = 1, .height = 1 };
+	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
+
+	render(&buffer_box, clip, shader->pos_attrib);
+
+	glBindTexture(gles2_texture->target, 0);
+	pop_gles2_debug(renderer);
+
+	wlr_texture_destroy(texture);
+	*current = target;
+}
+
+// Optional pass over the blurred texture: brightness, contrast, saturation and
+// noise, all neutral by default.
+static void blur_effects_step(struct wlr_gles2_render_pass *pass,
+		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
+		const struct blur_data *blur_data, const pixman_region32_t *clip) {
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	struct wlr_gles2_blur_effects_shader *shader = &renderer->shaders.blur_effects;
+	struct wlr_buffer *source = *current;
+	struct wlr_buffer *target = source == fx_buffers->effects_buffer
+		? fx_buffers->effects_buffer_swapped : fx_buffers->effects_buffer;
+
+	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, source);
+	if (texture == NULL) {
+		return;
+	}
+	struct wlr_gles2_texture *gles2_texture = gles2_get_texture(texture);
+
+	struct wlr_gles2_buffer *target_buffer = gles2_buffer_get_or_create(renderer, target);
+	if (target_buffer == NULL) {
+		wlr_texture_destroy(texture);
+		return;
+	}
+
+	struct wlr_box buffer_box = {
+		.x = 0, .y = 0,
+		.width = target->width, .height = target->height,
+	};
+
+	push_gles2_debug(renderer);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(target_buffer));
+	glViewport(0, 0, target->width, target->height);
+	glDisable(GL_BLEND);
+
+	glUseProgram(shader->program);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(gles2_texture->target, gles2_texture->tex);
+	glTexParameteri(gles2_texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glUniform1i(shader->tex, 0);
+
+	glUniform1f(shader->noise, blur_data->noise);
+	glUniform1f(shader->brightness, blur_data->brightness);
+	glUniform1f(shader->contrast, blur_data->contrast);
+	glUniform1f(shader->saturation, blur_data->saturation);
+
+	set_proj_matrix(shader->proj, pass->projection_matrix, &buffer_box);
+	struct wlr_fbox src_fbox = { .x = 0, .y = 0, .width = 1, .height = 1 };
+	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
+
+	render(&buffer_box, clip, shader->pos_attrib);
+
+	glBindTexture(gles2_texture->target, 0);
+	pop_gles2_debug(renderer);
+
+	wlr_texture_destroy(texture);
+	*current = target;
+}
+
+void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_gles2_blur_options *options, struct wlr_output *output) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
+
+	// A blur with 0 passes or radius is disabled entirely: no offscreen buffer
+	// is touched and the pass keeps going exactly as without the effect
+	struct blur_data blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, options->blur_strength);
+	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+		return;
+	}
+
+	struct wlr_gles2_fx_buffers *fx_buffers = wlr_gles2_fx_buffers_try_get(output,
+		pass_buffer->width, pass_buffer->height);
+	if (fx_buffers == NULL) {
+		return;
+	}
+
+	// The blur reads pixels from further out than the node it is drawn for, so
+	// the region that has to be valid is the clip expanded by the blur size
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	if (options->base.clip != NULL) {
+		pixman_region32_copy(&damage, options->base.clip);
+	} else {
+		pixman_region32_init_rect(&damage, 0, 0,
+			pass_buffer->width, pass_buffer->height);
+	}
+	wlr_region_expand(&damage, &damage, blur_data_calc_size(&blur_data));
+	pixman_region32_intersect_rect(&damage, &damage, 0, 0,
+		pass_buffer->width, pass_buffer->height);
+
+	if (pixman_region32_not_empty(&damage)) {
+		struct wlr_buffer *current = pass_buffer;
+		pixman_region32_t scaled_damage;
+		pixman_region32_init(&scaled_damage);
+
+		// Downscale, then upscale again: the classic dual-Kawase ping-pong
+		for (int i = 0; i < blur_data.num_passes; i++) {
+			wlr_region_scale(&scaled_damage, &damage, 1.0f / (1 << (i + 1)));
+			blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
+				i, &blur_data, &scaled_damage);
+		}
+		for (int i = blur_data.num_passes - 1; i >= 0; i--) {
+			wlr_region_scale(&scaled_damage, &damage, 1.0f / (1 << i));
+			blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
+				i + 1, &blur_data, &scaled_damage);
+		}
+
+		pixman_region32_fini(&scaled_damage);
+
+		if (blur_data_should_parameters_blur_effects(&blur_data)) {
+			blur_effects_step(pass, fx_buffers, &current, &blur_data, &damage);
+		}
+
+		// Render back into the pass' own target
+		glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(pass->buffer));
+		glViewport(0, 0, pass_buffer->width, pass_buffer->height);
+
+		// Draw the result over the node, rounded like a rounded texture. The
+		// blur was read from the framebuffer, so it is never transformed
+		struct wlr_texture *blur_texture =
+			wlr_texture_from_buffer(&renderer->wlr_renderer, current);
+		if (blur_texture != NULL) {
+			struct wlr_render_texture_options tex_options = options->base;
+			tex_options.texture = blur_texture;
+			tex_options.src_box = (struct wlr_fbox) {
+				.x = 0, .y = 0,
+				.width = current->width, .height = current->height,
+			};
+			tex_options.transform = WL_OUTPUT_TRANSFORM_NORMAL;
+			tex_options.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
+
+			struct wlr_gles2_fx_options fx = {
+				.corners = options->corners,
+				.clipped_region = options->clipped_region,
+			};
+			wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
+			wlr_texture_destroy(blur_texture);
+		}
+	}
+
+	pixman_region32_fini(&damage);
 }
 
 static const char *reset_status_str(GLenum status) {
