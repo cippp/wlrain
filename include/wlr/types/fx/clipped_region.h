@@ -59,10 +59,10 @@ static inline struct fx_corner_radii corner_radii_none(void) {
 		return corner_radii_new(tl, tr, br, bl); \
 	}
 
-corner_radii_func(top, radius, radius, 0, 0);
-corner_radii_func(bottom, 0, 0, radius, radius);
-corner_radii_func(left, radius, 0, 0, radius);
-corner_radii_func(right, 0, radius, radius, 0);
+corner_radii_func(top, radius, radius, 0, 0)
+corner_radii_func(bottom, 0, 0, radius, radius)
+corner_radii_func(left, radius, 0, 0, radius)
+corner_radii_func(right, 0, radius, radius, 0)
 
 struct fx_corner_radii fx_corner_radii_extend(struct fx_corner_radii corners, int extend);
 
@@ -83,7 +83,7 @@ static inline struct fx_corner_radii fx_corner_radii_filter(struct fx_corner_rad
 		input.bottom_right && filter.bottom_right ? input.bottom_right : 0,
 		input.bottom_left && filter.bottom_left ? input.bottom_left : 0
 	);
-};
+}
 
 /**
  * Picks the value of the corner from `lhs` if non-zero, otherwise picks the corner value from `rhs`
@@ -97,7 +97,7 @@ static inline struct fx_corner_radii fx_corner_radii_pick(struct fx_corner_radii
 		lhs.bottom_right ? lhs.bottom_right : rhs.bottom_right,
 		lhs.bottom_left ? lhs.bottom_left : rhs.bottom_left
 	);
-};
+}
 
 bool fx_corner_radii_is_empty(const struct fx_corner_radii* corners);
 
