@@ -29,6 +29,9 @@
 #include "quad_round_frag_src.h"
 #include "tex_round_rgba_frag_src.h"
 #include "tex_round_rgbx_frag_src.h"
+#include "blur1_frag_src.h"
+#include "blur2_frag_src.h"
+#include "blur_effects_frag_src.h"
 
 static const struct wlr_renderer_impl renderer_impl;
 static const struct wlr_render_timer_impl render_timer_impl;
@@ -226,6 +229,9 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.quad_round.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
+	glDeleteProgram(renderer->shaders.blur1.program);
+	glDeleteProgram(renderer->shaders.blur2.program);
+	glDeleteProgram(renderer->shaders.blur_effects.program);
 	pop_gles2_debug(renderer);
 
 	if (renderer->exts.KHR_debug) {
@@ -533,6 +539,18 @@ error:
 	return 0;
 }
 
+// blur1/blur2 share their uniforms, so fill both the same way
+static void get_blur_shader_locations(struct wlr_gles2_blur_shader *shader, GLuint prog) {
+	shader->proj = glGetUniformLocation(prog, "proj");
+	shader->tex_proj = glGetUniformLocation(prog, "tex_proj");
+	shader->tex = glGetUniformLocation(prog, "tex");
+	shader->pos_attrib = glGetAttribLocation(prog, "pos");
+	shader->radius = glGetUniformLocation(prog, "radius");
+	shader->halfpixel = glGetUniformLocation(prog, "halfpixel");
+	shader->uv_min = glGetUniformLocation(prog, "uv_min");
+	shader->uv_max = glGetUniformLocation(prog, "uv_max");
+}
+
 static void get_fx_corners_locations(struct wlr_gles2_fx_corners_locations *locs,
 		GLuint prog) {
 	locs->size = glGetUniformLocation(prog, "size");
@@ -794,6 +812,34 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_round_rgbx.base.pos_attrib = glGetAttribLocation(prog, "pos");
 	get_fx_corners_locations(&renderer->shaders.tex_round_rgbx.corners, prog);
 
+	renderer->shaders.blur1.program = prog =
+		link_program(renderer, common_vert_src, blur1_frag_src);
+	if (!renderer->shaders.blur1.program) {
+		goto error;
+	}
+	get_blur_shader_locations(&renderer->shaders.blur1, prog);
+
+	renderer->shaders.blur2.program = prog =
+		link_program(renderer, common_vert_src, blur2_frag_src);
+	if (!renderer->shaders.blur2.program) {
+		goto error;
+	}
+	get_blur_shader_locations(&renderer->shaders.blur2, prog);
+
+	renderer->shaders.blur_effects.program = prog =
+		link_program(renderer, common_vert_src, blur_effects_frag_src);
+	if (!renderer->shaders.blur_effects.program) {
+		goto error;
+	}
+	renderer->shaders.blur_effects.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.blur_effects.tex_proj = glGetUniformLocation(prog, "tex_proj");
+	renderer->shaders.blur_effects.tex = glGetUniformLocation(prog, "tex");
+	renderer->shaders.blur_effects.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.blur_effects.noise = glGetUniformLocation(prog, "noise");
+	renderer->shaders.blur_effects.brightness = glGetUniformLocation(prog, "brightness");
+	renderer->shaders.blur_effects.contrast = glGetUniformLocation(prog, "contrast");
+	renderer->shaders.blur_effects.saturation = glGetUniformLocation(prog, "saturation");
+
 	pop_gles2_debug(renderer);
 
 	wlr_egl_unset_current(renderer->egl);
@@ -817,6 +863,9 @@ error:
 	glDeleteProgram(renderer->shaders.quad_round.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
+	glDeleteProgram(renderer->shaders.blur1.program);
+	glDeleteProgram(renderer->shaders.blur2.program);
+	glDeleteProgram(renderer->shaders.blur_effects.program);
 
 	pop_gles2_debug(renderer);
 

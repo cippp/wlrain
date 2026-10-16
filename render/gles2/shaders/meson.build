@@ -11,6 +11,9 @@ shaders = [
 	'quad_round.frag',
 	'tex_round_rgba.frag',
 	'tex_round_rgbx.frag',
+	'blur1.frag',
+	'blur2.frag',
+	'blur_effects.frag',
 ]
 
 foreach name : shaders

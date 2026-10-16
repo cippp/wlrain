@@ -65,6 +65,35 @@ struct wlr_gles2_tex_round_shader {
 	struct wlr_gles2_fx_corners_locations corners;
 };
 
+// Dual-Kawase blur: blur1 downsamples, blur2 upsamples, both by two. Their
+// extra uniforms are the blur radius and the size of a texel at half (blur1)
+// or double (blur2) the source resolution. uv_min/uv_max clamp the samples to
+// the part of the source that has actually been rendered.
+struct wlr_gles2_blur_shader {
+	GLuint program;
+	GLint proj;
+	GLint tex_proj;
+	GLint tex;
+	GLint pos_attrib;
+	GLint radius;
+	GLint halfpixel;
+	GLint uv_min;
+	GLint uv_max;
+};
+
+// Optional post-processing of the blurred texture
+struct wlr_gles2_blur_effects_shader {
+	GLuint program;
+	GLint proj;
+	GLint tex_proj;
+	GLint tex;
+	GLint pos_attrib;
+	GLint noise;
+	GLint brightness;
+	GLint contrast;
+	GLint saturation;
+};
+
 struct wlr_gles2_renderer {
 	struct wlr_renderer wlr_renderer;
 
@@ -120,6 +149,9 @@ struct wlr_gles2_renderer {
 		} quad_round;
 		struct wlr_gles2_tex_round_shader tex_round_rgba;
 		struct wlr_gles2_tex_round_shader tex_round_rgbx;
+		struct wlr_gles2_blur_shader blur1;
+		struct wlr_gles2_blur_shader blur2;
+		struct wlr_gles2_blur_effects_shader blur_effects;
 	} shaders;
 
 	struct wl_list buffers; // wlr_gles2_buffer.link
