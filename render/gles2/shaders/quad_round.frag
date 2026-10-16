@@ -4,6 +4,10 @@
  * Same uniforms as quad.frag plus corner/clip radii; size and position are in
  * framebuffer coordinates (see gles2_render_pass_add_fx_rect).
  *
+ * Note: upstream common.vert provides no color varying, so the color is read
+ * from the color uniform like quad.frag does (scenefx passes it through a
+ * varying because its vertex shader has a color uniform).
+ *
  * Ported from scenefx (https://github.com/wlrfx/scenefx), MIT licensed:
  * Copyright (c) 2017, 2018 Drew DeVault
  * Copyright (c) 2014 Jari Vetoniemi
@@ -15,8 +19,8 @@ precision highp float;
 precision mediump float;
 #endif
 
-varying vec4 v_color;
 varying vec2 v_texcoord;
+uniform vec4 color;
 
 uniform vec2 size;
 uniform vec2 position;
@@ -57,5 +61,5 @@ void main() {
 		clip_radius_bottom_right
 	);
 
-	gl_FragColor = v_color * quad_corner_alpha * clip_corner_alpha;
+	gl_FragColor = color * quad_corner_alpha * clip_corner_alpha;
 }
