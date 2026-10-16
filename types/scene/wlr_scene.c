@@ -129,6 +129,14 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 		};
 		wlr_box_bounds(box, box, &rect_box);
 		break;
+	case WLR_SCENE_NODE_BLUR:;
+		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+		struct wlr_box blur_box = {
+			.width = scene_blur->width,
+			.height = scene_blur->height,
+		};
+		wlr_box_bounds(box, box, &blur_box);
+		break;
 	}
 
 	return !wlr_box_empty(box);
@@ -314,7 +322,8 @@ static bool _scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box
 		}
 		break;
 	case WLR_SCENE_NODE_RECT:
-	case WLR_SCENE_NODE_BUFFER:;
+	case WLR_SCENE_NODE_BUFFER:
+	case WLR_SCENE_NODE_BLUR:;
 		return iterator(node, lx, ly, user_data);
 	}
 
@@ -366,6 +375,11 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 	scene_node_get_size(node, &width, &height);
 
 	const struct fx_corner_radii *corners = NULL;
+
+	// A blur node shows whatever is below it, it never makes the output opaque
+	if (node->type == WLR_SCENE_NODE_BLUR) {
+		return;
+	}
 
 	if (node->type == WLR_SCENE_NODE_RECT) {
 		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
@@ -920,6 +934,107 @@ void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
 
 	rect->clipped_region = clipped_region;
 	scene_node_update(&rect->node, NULL);
+}
+
+struct wlr_scene_blur *wlr_scene_blur_from_node(struct wlr_scene_node *node) {
+	assert(node->type == WLR_SCENE_NODE_BLUR);
+	struct wlr_scene_blur *scene_blur = wl_container_of(node, scene_blur, node);
+	return scene_blur;
+}
+
+struct wlr_scene_blur *wlr_scene_blur_create(struct wlr_scene_tree *parent,
+		int width, int height) {
+	struct wlr_scene_blur *scene_blur = calloc(1, sizeof(*scene_blur));
+	if (scene_blur == NULL) {
+		return NULL;
+	}
+
+	scene_node_init(&scene_blur->node, WLR_SCENE_NODE_BLUR, parent);
+	scene_blur->width = width;
+	scene_blur->height = height;
+	scene_blur->alpha = 1.0f;
+	scene_blur->strength = 1.0f;
+	scene_blur->corners = corner_radii_none();
+	scene_blur->clipped_region = clipped_region_get_default();
+
+	scene_node_update(&scene_blur->node, NULL);
+
+	return scene_blur;
+}
+
+void wlr_scene_blur_set_size(struct wlr_scene_blur *blur, int width, int height) {
+	if (blur->width == width && blur->height == height) {
+		return;
+	}
+
+	blur->width = width;
+	blur->height = height;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_corner_radius(struct wlr_scene_blur *blur, int corner_radius) {
+	wlr_scene_blur_set_corner_radii(blur, corner_radii_all(corner_radius));
+}
+
+void wlr_scene_blur_set_corner_radii(struct wlr_scene_blur *blur,
+		struct fx_corner_radii corners) {
+	if (fx_corner_radii_eq(blur->corners, corners)) {
+		return;
+	}
+
+	blur->corners = corners;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
+		struct clipped_region clipped_region) {
+	if (memcmp(&blur->clipped_region, &clipped_region, sizeof(clipped_region)) == 0) {
+		return;
+	}
+
+	blur->clipped_region = clipped_region;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_alpha(struct wlr_scene_blur *blur, float alpha) {
+	if (blur->alpha == alpha) {
+		return;
+	}
+
+	blur->alpha = alpha;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength) {
+	if (blur->strength == strength) {
+		return;
+	}
+
+	blur->strength = strength;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
+		float noise, float brightness, float contrast, float saturation) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->num_passes == num_passes && blur_data->radius == radius &&
+			blur_data->noise == noise && blur_data->brightness == brightness &&
+			blur_data->contrast == contrast && blur_data->saturation == saturation) {
+		return;
+	}
+
+	// The pixels a blur node samples change with the parameters, so everything
+	// that is drawn by one has to be drawn again
+	*blur_data = (struct blur_data) {
+		.num_passes = num_passes,
+		.radius = radius,
+		.noise = noise,
+		.brightness = brightness,
+		.contrast = contrast,
+		.saturation = saturation,
+	};
+
+	scene_node_update(&scene->tree.node, NULL);
 }
 
 static void scene_buffer_handle_buffer_release(struct wl_listener *listener,
@@ -1671,6 +1786,35 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			wlr_render_pass_add_rect(data->render_pass, &rect_options);
 		}
 		break;
+	case WLR_SCENE_NODE_BLUR:;
+		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+
+		// Blurring needs the GLES2 renderer, the others just skip the node
+		if (!wlr_renderer_is_gles2(data->output->output->renderer)) {
+			break;
+		}
+
+		struct wlr_gles2_fx_options blur_fx = scene_fx_options(scene_blur->corners,
+			scene_blur->clipped_region, data, entry->x, entry->y);
+
+		struct wlr_gles2_blur_options blur_options = {
+			.base = (struct wlr_render_texture_options) {
+				.dst_box = dst_box,
+				// The blur is read from the framebuffer, never transformed
+				.transform = WL_OUTPUT_TRANSFORM_NORMAL,
+				.clip = &render_region,
+				.alpha = &scene_blur->alpha,
+				.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+				.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+			},
+			.corners = blur_fx.corners,
+			.clipped_region = blur_fx.clipped_region,
+			.blur_data = &data->output->scene->blur_data,
+			.blur_strength = scene_blur->strength,
+		};
+		wlr_gles2_render_pass_add_blur(data->render_pass, &blur_options,
+			data->output->output);
+		break;
 	case WLR_SCENE_NODE_BUFFER:;
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
 
@@ -2090,6 +2234,10 @@ static bool scene_node_invisible(struct wlr_scene_node *node) {
 		struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
 
 		return buffer->buffer == NULL && buffer->texture == NULL;
+	} else if (node->type == WLR_SCENE_NODE_BLUR) {
+		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
+
+		return blur->alpha == 0.0f;
 	}
 
 	return false;

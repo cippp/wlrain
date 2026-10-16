@@ -26,6 +26,7 @@
 #include <wlr/types/wlr_damage_ring.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/util/addon.h>
+#include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/util/box.h>
 
@@ -57,6 +58,7 @@ enum wlr_scene_node_type {
 	WLR_SCENE_NODE_TREE,
 	WLR_SCENE_NODE_RECT,
 	WLR_SCENE_NODE_BUFFER,
+	WLR_SCENE_NODE_BLUR,
 };
 
 /** A node is an object in the scene. */
@@ -113,6 +115,10 @@ struct wlr_scene {
 
 	bool restack_xwayland_surfaces;
 
+	// Parameters of every blur node of this scene. Zeroed (= no blur) until
+	// wlr_scene_set_blur_data() is called.
+	struct blur_data blur_data;
+
 	struct {
 		struct wl_listener linux_dmabuf_v1_destroy;
 		struct wl_listener gamma_control_manager_v1_destroy;
@@ -154,6 +160,29 @@ struct wlr_scene_rect {
 	struct fx_corner_radii corners;
 	// Node-relative hole cut out of the rect when rendering
 	struct clipped_region clipped_region;
+};
+
+/**
+ * A node blurring whatever is already drawn below it in the scene-graph and
+ * drawing the result over its own box. The blur is read from the output's
+ * buffer, so the node has to be drawn (i.e. placed) before anything that must
+ * not appear in the blur.
+ *
+ * The blur parameters are the scene's (wlr_scene_set_blur_data): with 0 passes
+ * or a 0 radius the node draws nothing.
+ */
+struct wlr_scene_blur {
+	struct wlr_scene_node node;
+	int width, height;
+
+	// Per-corner radii in logical pixels, 0 = square corner
+	struct fx_corner_radii corners;
+	// Node-relative hole cut out of the blur when rendering
+	struct clipped_region clipped_region;
+
+	float alpha;
+	// Scaling of the blur, 1.0 = the full effect, 0.0 = none
+	float strength;
 };
 
 struct wlr_scene_outputs_update_event {
@@ -495,6 +524,48 @@ void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corn
  */
 void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
 	struct clipped_region clipped_region);
+
+/**
+ * Add a node blurring what is already drawn below it. A scene with a 0 blur
+ * radius or 0 passes (see wlr_scene_set_blur_data()) draws nothing for it.
+ */
+struct wlr_scene_blur *wlr_scene_blur_create(struct wlr_scene_tree *parent,
+	int width, int height);
+
+struct wlr_scene_blur *wlr_scene_blur_from_node(struct wlr_scene_node *node);
+
+void wlr_scene_blur_set_size(struct wlr_scene_blur *blur, int width, int height);
+
+/**
+ * Round the corners of the blurred area. A radius of 0 disables rounding for
+ * that corner.
+ */
+void wlr_scene_blur_set_corner_radius(struct wlr_scene_blur *blur, int corner_radius);
+void wlr_scene_blur_set_corner_radii(struct wlr_scene_blur *blur,
+	struct fx_corner_radii corners);
+
+/**
+ * Set a node-relative hole to cut out of the blur when rendering, e.g. to keep
+ * it inside a rounded border. Use clipped_region_get_default() to remove it.
+ */
+void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
+	struct clipped_region clipped_region);
+
+void wlr_scene_blur_set_alpha(struct wlr_scene_blur *blur, float alpha);
+
+/**
+ * Scale the blur between none (0.0) and the scene's full blur (1.0), for fade
+ * in/out animations.
+ */
+void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
+
+/**
+ * Set the blur parameters used by every blur node of the scene. With 0 passes
+ * or a 0 radius the blur is disabled completely: no blur node renders anything
+ * and no offscreen buffer is touched.
+ */
+void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
+	float noise, float brightness, float contrast, float saturation);
 
 /**
  * Add a node displaying a buffer to the scene-graph.
