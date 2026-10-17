@@ -2670,6 +2670,67 @@ cleanup_transforms:
 	return result;
 }
 
+// A blur node samples the pixels around the box it draws, so content changing
+// anywhere near it changes its output as well - even when the damage does not
+// reach the node itself. Expand the damage by the blur sampling size so those
+// nodes are re-rendered too, and collect in blur_padding_region the pixels the
+// re-rendered blur reads but that did not change themselves: they are copied
+// aside before the render and put back after it, so only the damage ends up
+// looking different (see wlr_gles2_render_pass_save_region()).
+static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_output,
+		struct render_list_entry *render_list, int list_len,
+		struct render_data *render_data, struct wlr_output_state *state,
+		int width, int height, pixman_region32_t *blur_padding_region) {
+	bool extended = false;
+
+	for (int i = 0; i < list_len; i++) {
+		struct wlr_scene_node *node = render_list[i].node;
+		if (node->type != WLR_SCENE_NODE_BLUR) {
+			continue;
+		}
+
+		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+		struct blur_data blur_data = blur_data_apply_strength(
+			&scene_output->scene->blur_data, scene_blur->strength);
+		if (!is_scene_blur_enabled(&blur_data)) {
+			continue;
+		}
+		int sample_size = blur_data_calc_size(&blur_data);
+
+		pixman_region32_t node_region;
+		pixman_region32_init(&node_region);
+		pixman_region32_copy(&node_region, &node->visible);
+		pixman_region32_translate(&node_region, -render_data->logical.x,
+			-render_data->logical.y);
+		logical_to_buffer_coords(&node_region, render_data, false);
+
+		pixman_region32_t region;
+		pixman_region32_init(&region);
+		wlr_region_expand(&region, &render_data->damage, sample_size);
+		pixman_region32_intersect(&region, &region, &node_region);
+		pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
+
+		if (pixman_region32_not_empty(&region)) {
+			// Re-render where the blur output changed...
+			pixman_region32_union(&render_data->damage, &render_data->damage, &region);
+			// ...the backend has to know about it too...
+			state->committed |= WLR_OUTPUT_STATE_DAMAGE;
+			pixman_region32_union(&state->damage, &state->damage, &region);
+
+			// ...and the pixels sampled around it are held aside
+			wlr_region_expand(&region, &region, sample_size);
+			pixman_region32_subtract(&region, &region, blur_padding_region);
+			pixman_region32_union(blur_padding_region, blur_padding_region, &region);
+			extended = true;
+		}
+
+		pixman_region32_fini(&region);
+		pixman_region32_fini(&node_region);
+	}
+
+	return extended;
+}
+
 bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
 	struct wlr_scene_output_state_options default_options = {0};
@@ -2895,6 +2956,41 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
 		&render_data.damage);
 
+	// A blur node re-reads the pixels it already drew around it, so damage next
+	// to (or behind) it has to re-render those pixels as well. The pixels that
+	// are read but did not change are saved here and put back after the render,
+	// which keeps the extra re-rendering invisible. Skipped when the damage
+	// covers the whole buffer: everything is re-rendered anyway.
+	pixman_region32_t blur_padding_region;
+	pixman_region32_init(&blur_padding_region);
+	bool compensate_blur = false;
+	if (wlr_renderer_is_gles2(output->renderer)) {
+		const pixman_box32_t buffer_box = {
+			.x1 = 0, .y1 = 0, .x2 = buffer->width, .y2 = buffer->height,
+		};
+		if (pixman_region32_contains_rectangle(&render_data.damage, &buffer_box) !=
+				PIXMAN_REGION_IN) {
+			compensate_blur = scene_output_extend_blur_damage(scene_output, list_data,
+				list_len, &render_data, state, buffer->width, buffer->height,
+				&blur_padding_region);
+		}
+	}
+
+	if (compensate_blur) {
+		// The padding is what the blur reads around the damage: re-render it
+		// too, but only after saving it
+		pixman_region32_subtract(&blur_padding_region, &blur_padding_region,
+			&render_data.damage);
+		pixman_region32_intersect_rect(&blur_padding_region, &blur_padding_region,
+			0, 0, buffer->width, buffer->height);
+		pixman_region32_union(&render_data.damage, &render_data.damage,
+			&blur_padding_region);
+		pixman_region32_intersect_rect(&render_data.damage, &render_data.damage,
+			0, 0, buffer->width, buffer->height);
+
+		wlr_gles2_render_pass_save_region(render_pass, &blur_padding_region, output);
+	}
+
 	pixman_region32_t background;
 	pixman_region32_init(&background);
 	pixman_region32_copy(&background, &render_data.damage);
@@ -2975,6 +3071,12 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 			});
 		}
 	}
+
+	if (compensate_blur) {
+		// Put the untouched pixels back over the blurred padding
+		wlr_gles2_render_pass_restore_region(render_pass, &blur_padding_region, output);
+	}
+	pixman_region32_fini(&blur_padding_region);
 
 	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
 	pixman_region32_fini(&render_data.damage);
