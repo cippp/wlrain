@@ -32,6 +32,7 @@
 #include "blur1_frag_src.h"
 #include "blur2_frag_src.h"
 #include "blur_effects_frag_src.h"
+#include "box_shadow_frag_src.h"
 
 static const struct wlr_renderer_impl renderer_impl;
 static const struct wlr_render_timer_impl render_timer_impl;
@@ -237,6 +238,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
 	glDeleteProgram(renderer->shaders.blur_effects.program);
+	glDeleteProgram(renderer->shaders.box_shadow.program);
 	pop_gles2_debug(renderer);
 
 	if (renderer->exts.KHR_debug) {
@@ -846,6 +848,33 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.blur_effects.contrast = glGetUniformLocation(prog, "contrast");
 	renderer->shaders.blur_effects.saturation = glGetUniformLocation(prog, "saturation");
 
+	renderer->shaders.box_shadow.program = prog =
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, box_shadow_frag_src);
+	if (!renderer->shaders.box_shadow.program) {
+		goto error;
+	}
+	renderer->shaders.box_shadow.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.box_shadow.color = glGetUniformLocation(prog, "color");
+	renderer->shaders.box_shadow.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.box_shadow.blur_sigma = glGetUniformLocation(prog, "blur_sigma");
+	// box_shadow.frag has its own scalar corner_radius and no radius_top_left
+	// family, so it cannot share get_fx_corners_locations(): fetch each uniform
+	// it declares explicitly, otherwise the locations stay 0 and every upload
+	// lands on location 0 (proj, a mat3) with GL_INVALID_OPERATION.
+	renderer->shaders.box_shadow.size = glGetUniformLocation(prog, "size");
+	renderer->shaders.box_shadow.position = glGetUniformLocation(prog, "position");
+	renderer->shaders.box_shadow.corner_radius = glGetUniformLocation(prog, "corner_radius");
+	renderer->shaders.box_shadow.clip_size = glGetUniformLocation(prog, "clip_size");
+	renderer->shaders.box_shadow.clip_position = glGetUniformLocation(prog, "clip_position");
+	renderer->shaders.box_shadow.clip_radius_top_left =
+		glGetUniformLocation(prog, "clip_radius_top_left");
+	renderer->shaders.box_shadow.clip_radius_top_right =
+		glGetUniformLocation(prog, "clip_radius_top_right");
+	renderer->shaders.box_shadow.clip_radius_bottom_left =
+		glGetUniformLocation(prog, "clip_radius_bottom_left");
+	renderer->shaders.box_shadow.clip_radius_bottom_right =
+		glGetUniformLocation(prog, "clip_radius_bottom_right");
+
 	pop_gles2_debug(renderer);
 
 	wlr_egl_unset_current(renderer->egl);
@@ -872,6 +901,7 @@ error:
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
 	glDeleteProgram(renderer->shaders.blur_effects.program);
+	glDeleteProgram(renderer->shaders.box_shadow.program);
 
 	pop_gles2_debug(renderer);
 

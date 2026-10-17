@@ -181,6 +181,22 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_blur_shader blur1;
 		struct wlr_gles2_blur_shader blur2;
 		struct wlr_gles2_blur_effects_shader blur_effects;
+		struct {
+			GLuint program;
+			GLint proj;
+			GLint color;
+			GLint pos_attrib;
+			GLint blur_sigma;
+			GLint size;
+			GLint position;
+			GLint corner_radius;
+			GLint clip_size;
+			GLint clip_position;
+			GLint clip_radius_top_left;
+			GLint clip_radius_top_right;
+			GLint clip_radius_bottom_left;
+			GLint clip_radius_bottom_right;
+		} box_shadow;
 	} shaders;
 
 	struct wl_list buffers; // wlr_gles2_buffer.link
@@ -320,5 +336,16 @@ void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
 	const pixman_region32_t *region, struct wlr_output *output);
 void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 	const pixman_region32_t *region, struct wlr_output *output);
+
+// Options for the box shadow shader (analytic Gaussian blur, no offscreen rendering).
+struct wlr_gles2_box_shadow_options {
+	struct wlr_render_rect_options base;
+	struct fx_corner_fradii corners; // per-corner radii in framebuffer pixels
+	struct clipped_fregion clipped_region; // cutout hole, 0 radii/box = no hole
+	float blur_sigma; // Gaussian sigma in framebuffer pixels; 0 = no blur
+};
+
+void wlr_gles2_render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+	const struct wlr_gles2_box_shadow_options *options);
 
 #endif
