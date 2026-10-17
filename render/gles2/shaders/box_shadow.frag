@@ -71,26 +71,50 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma, float co
     return value / (x_whole * y_sum);
 }
 
-float corner_alpha(vec2 size, vec2 position, bool is_cutout,
-        float radius_tl, float radius_tr, float radius_bl, float radius_br);
+float get_dist(vec2 q, float radius);
+
+// Carve the client's own rounded rect out of the shadow. Everything here is
+// in scene coordinates: render() feeds the vertices box-normalized (0..1),
+// so position + v_texcoord * size is the fragment's scene position, the same
+// space as clip_* (gl_FragCoord would be y-mirrored and buffer-relative,
+// which misplaced the cutout). Unlike the shared corner_alpha(), a zero
+// radius still carves a square hole, and the corner that a radius belongs to
+// is not swapped top to bottom.
+float shadow_cutout_alpha(vec2 frag_pos) {
+    vec2 relative_pos = frag_pos - clip_position;
+
+    vec2 top_left = abs(relative_pos - clip_size) - clip_size
+        + clip_radius_top_left;
+    vec2 top_right = abs(relative_pos - vec2(0.0, clip_size.y)) - clip_size
+        + clip_radius_top_right;
+    vec2 bottom_left = abs(relative_pos - vec2(clip_size.x, 0.0)) - clip_size
+        + clip_radius_bottom_left;
+    vec2 bottom_right = abs(relative_pos) - clip_size + clip_radius_bottom_right;
+
+    float dist = max(
+        max(get_dist(top_left, clip_radius_top_left),
+            get_dist(top_right, clip_radius_top_right)),
+        max(get_dist(bottom_left, clip_radius_bottom_left),
+            get_dist(bottom_right, clip_radius_bottom_right))
+    );
+
+    return smoothstep(0.0, 1.0, dist);
+}
 
 void main() {
+    // render() passes the vertex position box-normalized: scale it back to
+    // scene coordinates, which position/size/clip_* are in
+    vec2 scene_pos = position + v_texcoord * size;
+
     float shadow_alpha = color.a * roundedBoxShadow(
             position + blur_sigma,
             position + size - blur_sigma,
-            gl_FragCoord.xy, blur_sigma * 0.5,
+            scene_pos, blur_sigma * 0.5,
             corner_radius);
 
-    // Clipping
-    float clip_corner_alpha = corner_alpha(
-        clip_size - 1.5,
-        clip_position + 0.75,
-        true,
-        clip_radius_top_left,
-        clip_radius_top_right,
-        clip_radius_bottom_left,
-        clip_radius_bottom_right
-    );
-
-    gl_FragColor = vec4(color.rgb, shadow_alpha) * clip_corner_alpha;
+    // The pass blends with (GL_ONE, GL_ONE_MINUS_SRC_ALPHA): the rgb has to
+    // be premultiplied by the alpha, otherwise the shadow paints its full
+    // color everywhere the quad covers and only the alpha gradient is lost.
+    gl_FragColor = vec4(color.rgb * shadow_alpha, shadow_alpha)
+        * shadow_cutout_alpha(scene_pos);
 }

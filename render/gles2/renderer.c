@@ -32,6 +32,7 @@
 #include "blur1_frag_src.h"
 #include "blur2_frag_src.h"
 #include "blur_effects_frag_src.h"
+#include "box_shadow_vert_src.h"
 #include "box_shadow_frag_src.h"
 
 static const struct wlr_renderer_impl renderer_impl;
@@ -849,7 +850,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.blur_effects.saturation = glGetUniformLocation(prog, "saturation");
 
 	renderer->shaders.box_shadow.program = prog =
-		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, box_shadow_frag_src);
+		link_fx_program(renderer, box_shadow_vert_src, corner_alpha_frag_src, box_shadow_frag_src);
 	if (!renderer->shaders.box_shadow.program) {
 		goto error;
 	}
