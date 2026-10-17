@@ -174,9 +174,12 @@ static bool wlr_gles2_fx_active(const struct wlr_gles2_fx_options *fx) {
 // Sets the fx shader uniforms. size/position are in framebuffer coordinates,
 // the clipped region too (a zero/empty region disables the cutout).
 static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations *locs,
-		const struct wlr_box *box, const struct wlr_gles2_fx_options *fx) {
+		const struct wlr_box *dst_box, const struct wlr_gles2_fx_options *fx) {
 	const struct fx_corner_fradii *radii = &fx->corners;
 	const struct clipped_fregion *clip = &fx->clipped_region;
+	// The radii belong to the effect's area, which is not always the box that
+	// is drawn (a blur draws the whole buffer but rounds like its node)
+	const struct wlr_box *box = !wlr_box_empty(&fx->clip_box) ? &fx->clip_box : dst_box;
 
 	glUniform2f(locs->size, box->width, box->height);
 	glUniform2f(locs->position, box->x, box->y);
@@ -573,13 +576,20 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(pass->buffer));
 		glViewport(0, 0, pass_buffer->width, pass_buffer->height);
 
-		// Draw the result over the node, rounded like a rounded texture. The
-		// blur was read from the framebuffer, so it is never transformed
+		// Draw the blurred copy of the buffer over the node, rounded like a
+		// rounded texture. The blur was read from the framebuffer, so it is
+		// never transformed and its texture is mapped 1:1: only the node's
+		// region (the clip) is affected, and the corners are relative to the
+		// node's box, not to the buffer that is drawn (see clip_box)
 		struct wlr_texture *blur_texture =
 			wlr_texture_from_buffer(&renderer->wlr_renderer, current);
 		if (blur_texture != NULL) {
 			struct wlr_render_texture_options tex_options = options->base;
 			tex_options.texture = blur_texture;
+			tex_options.dst_box = (struct wlr_box) {
+				.x = 0, .y = 0,
+				.width = current->width, .height = current->height,
+			};
 			tex_options.src_box = (struct wlr_fbox) {
 				.x = 0, .y = 0,
 				.width = current->width, .height = current->height,
@@ -590,6 +600,7 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 			struct wlr_gles2_fx_options fx = {
 				.corners = options->corners,
 				.clipped_region = options->clipped_region,
+				.clip_box = options->base.dst_box,
 			};
 			wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
 			wlr_texture_destroy(blur_texture);
