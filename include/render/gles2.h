@@ -97,6 +97,10 @@ struct wlr_gles2_fx_buffers {
 	// Ping-pong targets of the downsample/upsample passes
 	struct wlr_buffer *effects_buffer;
 	struct wlr_buffer *effects_buffer_swapped;
+
+	// Copy of the pixels around a re-rendered blur (see
+	// wlr_gles2_render_pass_save_region())
+	struct wlr_buffer *saved_pixels_buffer;
 };
 
 // Returns the effect buffers of an output, creating them (and allocating the
@@ -305,5 +309,16 @@ struct wlr_gles2_blur_options {
 
 void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
+
+// Copies the pixels of `region` (framebuffer coordinates) aside, so that
+// wlr_gles2_render_pass_restore_region() can put them back after the blur
+// around them has been re-rendered. The blur samples further out than the box
+// it draws, so re-rendering it costs those pixels their original content even
+// though they did not change; holding a copy of them keeps the result identical
+// outside the damage.
+void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
+	const pixman_region32_t *region, struct wlr_output *output);
+void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+	const pixman_region32_t *region, struct wlr_output *output);
 
 #endif

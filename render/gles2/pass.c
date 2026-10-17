@@ -376,6 +376,90 @@ void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 	render_pass_add_texture_(wlr_pass, options, fx);
 }
 
+// Copies `region` (framebuffer coordinates) of `src` into `dst`, both of them
+// output-sized buffers, and leaves the pass rendering into its own target. The
+// copy is 1:1 and unblended: the destination pixels are replaced, not mixed.
+static void render_pass_copy_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_buffer *dst, struct wlr_buffer *src) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+
+	if (pixman_region32_empty(region)) {
+		return;
+	}
+
+	struct wlr_gles2_buffer *dst_buffer = gles2_buffer_get_or_create(renderer, dst);
+	if (dst_buffer == NULL) {
+		return;
+	}
+
+	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, src);
+	if (texture == NULL) {
+		return;
+	}
+
+	pixman_region32_t clipped;
+	pixman_region32_init(&clipped);
+	pixman_region32_intersect_rect(&clipped, region, 0, 0, dst->width, dst->height);
+
+	if (pixman_region32_not_empty(&clipped)) {
+		glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(dst_buffer));
+		glViewport(0, 0, dst->width, dst->height);
+
+		render_pass_add_texture_(wlr_pass, &(struct wlr_render_texture_options) {
+			.texture = texture,
+			.src_box = (struct wlr_fbox) {
+				.x = 0, .y = 0,
+				.width = texture->width, .height = texture->height,
+			},
+			.dst_box = (struct wlr_box) {
+				.x = 0, .y = 0,
+				.width = dst->width, .height = dst->height,
+			},
+			.clip = &clipped,
+			.transform = WL_OUTPUT_TRANSFORM_NORMAL,
+			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+		}, NULL);
+
+		struct wlr_buffer *pass_buffer = pass->buffer->buffer;
+		glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(pass->buffer));
+		glViewport(0, 0, pass_buffer->width, pass_buffer->height);
+	}
+
+	pixman_region32_fini(&clipped);
+	wlr_texture_destroy(texture);
+}
+
+void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
+
+	struct wlr_gles2_fx_buffers *fx_buffers = wlr_gles2_fx_buffers_try_get(output,
+		pass_buffer->width, pass_buffer->height);
+	if (fx_buffers == NULL || fx_buffers->saved_pixels_buffer == NULL) {
+		return;
+	}
+
+	render_pass_copy_region(wlr_pass, region, fx_buffers->saved_pixels_buffer,
+		pass_buffer);
+}
+
+void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
+
+	struct wlr_gles2_fx_buffers *fx_buffers = wlr_gles2_fx_buffers_try_get(output,
+		pass_buffer->width, pass_buffer->height);
+	if (fx_buffers == NULL || fx_buffers->saved_pixels_buffer == NULL) {
+		return;
+	}
+
+	render_pass_copy_region(wlr_pass, region, pass_buffer,
+		fx_buffers->saved_pixels_buffer);
+}
+
 // One step of the dual-Kawase filter: renders `current` into the other of the
 // two ping-pong buffers and updates it. Every buffer is the size of the pass'
 // target, so the pass projection matrix applies to them unchanged - the

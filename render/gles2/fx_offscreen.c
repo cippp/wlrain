@@ -31,6 +31,10 @@ static void drop_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 		wlr_buffer_drop(buffers->effects_buffer_swapped);
 		buffers->effects_buffer_swapped = NULL;
 	}
+	if (buffers->saved_pixels_buffer != NULL) {
+		wlr_buffer_drop(buffers->saved_pixels_buffer);
+		buffers->saved_pixels_buffer = NULL;
+	}
 }
 
 void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers) {
@@ -102,12 +106,16 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 	buffers->width = width;
 	buffers->height = height;
 
-	// The effect buffers are sampled and blended, so they need alpha
+	// The effect buffers are sampled and blended, so they need alpha; the copy
+	// of the untouched pixels is opaque and is only ever overwritten wholesale
 	buffers->effects_buffer = allocate_fx_buffer(renderer, output->allocator,
 		width, height, true);
 	buffers->effects_buffer_swapped = allocate_fx_buffer(renderer, output->allocator,
 		width, height, true);
-	if (buffers->effects_buffer == NULL || buffers->effects_buffer_swapped == NULL) {
+	buffers->saved_pixels_buffer = allocate_fx_buffer(renderer, output->allocator,
+		width, height, false);
+	if (buffers->effects_buffer == NULL || buffers->effects_buffer_swapped == NULL ||
+			buffers->saved_pixels_buffer == NULL) {
 		wlr_log(WLR_ERROR, "Failed to allocate the effect buffers of output '%s'",
 			output->name);
 		drop_fx_buffers(buffers);
