@@ -387,7 +387,22 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 			return;
 		}
 
-		corners = &scene_rect->corners;
+		pixman_region32_fini(opaque);
+		pixman_region32_init_rect(opaque, x, y, width, height);
+		scene_corner_region_subtract(opaque, x, y, width, height, &scene_rect->corners);
+
+		// The clipped region is cut out of the rect, so it does not occlude
+		// what is drawn below it (a blur node blurs the backdrop of a window
+		// even when the rect only paints that window's border ring)
+		if (!wlr_box_empty(&scene_rect->clipped_region.area)) {
+			const struct wlr_box *clipped = &scene_rect->clipped_region.area;
+			pixman_region32_t cutout;
+			pixman_region32_init_rect(&cutout, clipped->x + x, clipped->y + y,
+				clipped->width, clipped->height);
+			pixman_region32_subtract(opaque, opaque, &cutout);
+			pixman_region32_fini(&cutout);
+		}
+		return;
 	} else if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
 
