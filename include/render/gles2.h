@@ -276,6 +276,11 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 struct wlr_gles2_fx_options {
 	struct fx_corner_fradii corners; // per-corner radii, 0 = square corner
 	struct clipped_fregion clipped_region; // cutout hole, 0 radii/box = no hole
+	// Box the corner radii (and the implicit scissor) are relative to. Left
+	// empty it is the drawn box. Needed when the drawn box is bigger than the
+	// effect's area, e.g. the blur, which maps a whole-output texture 1:1 and
+	// still has to round the corners of the node it was drawn for.
+	struct wlr_box clip_box;
 };
 
 void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
