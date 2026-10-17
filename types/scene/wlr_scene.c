@@ -386,6 +386,7 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 		if (scene_rect->color[3] != 1) {
 			return;
 		}
+
 		corners = &scene_rect->corners;
 	} else if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
@@ -969,6 +970,8 @@ void wlr_scene_blur_set_size(struct wlr_scene_blur *blur, int width, int height)
 
 	blur->width = width;
 	blur->height = height;
+	// The node size is part of the cached bounding box of every parent tree
+	scene_node_invalidate_bounding_box(&blur->node);
 	scene_node_update(&blur->node, NULL);
 }
 
