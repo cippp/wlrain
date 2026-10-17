@@ -2128,6 +2128,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			struct wlr_gles2_box_shadow_options shadow_options = {
 				.base = shadow_rect,
 				.corners = shadow_fx.corners,
+				// Already translated to output coordinates by
+				// scene_fx_options(), like position/size
+				.clipped_region = shadow_fx.clipped_region,
 				.blur_sigma = scene_shadow->blur_sigma,
 			};
 			wlr_gles2_render_pass_add_box_shadow(data->render_pass, &shadow_options);
