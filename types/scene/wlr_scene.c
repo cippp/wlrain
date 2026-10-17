@@ -137,6 +137,22 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 		};
 		wlr_box_bounds(box, box, &blur_box);
 		break;
+	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
+		struct wlr_scene_optimized_blur *scene_oblur = wlr_scene_optimized_blur_from_node(node);
+		struct wlr_box oblur_box = {
+			.width = scene_oblur->width,
+			.height = scene_oblur->height,
+		};
+		wlr_box_bounds(box, box, &oblur_box);
+		break;
+	case WLR_SCENE_NODE_SHADOW:;
+		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
+		struct wlr_box shadow_box = {
+			.width = scene_shadow->width,
+			.height = scene_shadow->height,
+		};
+		wlr_box_bounds(box, box, &shadow_box);
+		break;
 	}
 
 	return !wlr_box_empty(box);
@@ -323,7 +339,9 @@ static bool _scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box
 		break;
 	case WLR_SCENE_NODE_RECT:
 	case WLR_SCENE_NODE_BUFFER:
-	case WLR_SCENE_NODE_BLUR:;
+	case WLR_SCENE_NODE_BLUR:
+	case WLR_SCENE_NODE_OPTIMIZED_BLUR:
+	case WLR_SCENE_NODE_SHADOW:;
 		return iterator(node, lx, ly, user_data);
 	}
 
@@ -376,8 +394,11 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 
 	const struct fx_corner_radii *corners = NULL;
 
-	// A blur node shows whatever is below it, it never makes the output opaque
-	if (node->type == WLR_SCENE_NODE_BLUR) {
+	// Blur/optimized_blur/shadow nodes show whatever is below them, they never
+	// make the output opaque
+	if (node->type == WLR_SCENE_NODE_BLUR ||
+			node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR ||
+			node->type == WLR_SCENE_NODE_SHADOW) {
 		return;
 	}
 
@@ -1030,6 +1051,241 @@ void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength) {
 
 	blur->strength = strength;
 	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_should_only_blur_bottom_layer(struct wlr_scene_blur *blur,
+		bool should_only_blur_bottom_layer) {
+	if (blur->should_only_blur_bottom_layer == should_only_blur_bottom_layer) {
+		return;
+	}
+
+	blur->should_only_blur_bottom_layer = should_only_blur_bottom_layer;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_transparency_mask_source(struct wlr_scene_blur *blur,
+		struct wlr_scene_buffer *source) {
+	if (blur->transparency_mask_source == source) {
+		return;
+	}
+
+	blur->transparency_mask_source = source;
+	scene_node_update(&blur->node, NULL);
+}
+
+struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
+		struct wlr_scene_blur *blur) {
+	return blur->transparency_mask_source;
+}
+
+void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->num_passes != num_passes) {
+		*blur_data = (struct blur_data) {
+			.num_passes = num_passes,
+			.radius = blur_data->radius,
+			.noise = blur_data->noise,
+			.brightness = blur_data->brightness,
+			.contrast = blur_data->contrast,
+			.saturation = blur_data->saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->radius != radius) {
+		*blur_data = (struct blur_data) {
+			.num_passes = blur_data->num_passes,
+			.radius = radius,
+			.noise = blur_data->noise,
+			.brightness = blur_data->brightness,
+			.contrast = blur_data->contrast,
+			.saturation = blur_data->saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->noise != noise) {
+		*blur_data = (struct blur_data) {
+			.num_passes = blur_data->num_passes,
+			.radius = blur_data->radius,
+			.noise = noise,
+			.brightness = blur_data->brightness,
+			.contrast = blur_data->contrast,
+			.saturation = blur_data->saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->brightness != brightness) {
+		*blur_data = (struct blur_data) {
+			.num_passes = blur_data->num_passes,
+			.radius = blur_data->radius,
+			.noise = blur_data->noise,
+			.brightness = brightness,
+			.contrast = blur_data->contrast,
+			.saturation = blur_data->saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->contrast != contrast) {
+		*blur_data = (struct blur_data) {
+			.num_passes = blur_data->num_passes,
+			.radius = blur_data->radius,
+			.noise = blur_data->noise,
+			.brightness = blur_data->brightness,
+			.contrast = contrast,
+			.saturation = blur_data->saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (blur_data->saturation != saturation) {
+		*blur_data = (struct blur_data) {
+			.num_passes = blur_data->num_passes,
+			.radius = blur_data->radius,
+			.noise = blur_data->noise,
+			.brightness = blur_data->brightness,
+			.contrast = blur_data->contrast,
+			.saturation = saturation,
+		};
+		scene_node_update(&scene->tree.node, NULL);
+	}
+}
+
+struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_from_node(
+		struct wlr_scene_node *node) {
+	assert(node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR);
+	struct wlr_scene_optimized_blur *scene_blur;
+	scene_blur = wl_container_of(node, scene_blur, node);
+	return scene_blur;
+}
+
+struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_create(
+		struct wlr_scene_tree *parent, int width, int height) {
+	struct wlr_scene_optimized_blur *scene_blur = calloc(1, sizeof(*scene_blur));
+	if (scene_blur == NULL) {
+		return NULL;
+	}
+
+	scene_node_init(&scene_blur->node, WLR_SCENE_NODE_OPTIMIZED_BLUR, parent);
+	scene_blur->width = width;
+	scene_blur->height = height;
+	scene_blur->dirty = false;
+
+	scene_node_update(&scene_blur->node, NULL);
+
+	return scene_blur;
+}
+
+void wlr_scene_optimized_blur_set_size(struct wlr_scene_optimized_blur *blur_node,
+		int width, int height) {
+	if (blur_node->width == width && blur_node->height == height) {
+		return;
+	}
+
+	blur_node->width = width;
+	blur_node->height = height;
+	// The node size is part of the cached bounding box of every parent tree
+	scene_node_invalidate_bounding_box(&blur_node->node);
+	scene_node_update(&blur_node->node, NULL);
+}
+
+void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_node) {
+	blur_node->dirty = true;
+	scene_node_update(&blur_node->node, NULL);
+}
+
+struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node) {
+	assert(node->type == WLR_SCENE_NODE_SHADOW);
+	struct wlr_scene_shadow *scene_shadow;
+	scene_shadow = wl_container_of(node, scene_shadow, node);
+	return scene_shadow;
+}
+
+struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
+		int width, int height, int corner_radius, float blur_sigma,
+		const float color[static 4]) {
+	struct wlr_scene_shadow *scene_shadow = calloc(1, sizeof(*scene_shadow));
+	if (scene_shadow == NULL) {
+		return NULL;
+	}
+
+	scene_node_init(&scene_shadow->node, WLR_SCENE_NODE_SHADOW, parent);
+	scene_shadow->width = width;
+	scene_shadow->height = height;
+	scene_shadow->corner_radius = corner_radius;
+	scene_shadow->blur_sigma = blur_sigma;
+	memcpy(scene_shadow->color, color, sizeof(scene_shadow->color));
+	scene_shadow->clipped_region = clipped_region_get_default();
+
+	scene_node_update(&scene_shadow->node, NULL);
+
+	return scene_shadow;
+}
+
+void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int height) {
+	if (shadow->width == width && shadow->height == height) {
+		return;
+	}
+
+	shadow->width = width;
+	shadow->height = height;
+	// The node size is part of the cached bounding box of every parent tree
+	scene_node_invalidate_bounding_box(&shadow->node);
+	scene_node_update(&shadow->node, NULL);
+}
+
+void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius) {
+	if (shadow->corner_radius == corner_radius) {
+		return;
+	}
+
+	shadow->corner_radius = corner_radius;
+	scene_node_update(&shadow->node, NULL);
+}
+
+void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma) {
+	if (shadow->blur_sigma == blur_sigma) {
+		return;
+	}
+
+	shadow->blur_sigma = blur_sigma;
+	scene_node_update(&shadow->node, NULL);
+}
+
+void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]) {
+	if (memcmp(shadow->color, color, sizeof(shadow->color)) == 0) {
+		return;
+	}
+
+	memcpy(shadow->color, color, sizeof(shadow->color));
+	scene_node_update(&shadow->node, NULL);
+}
+
+void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
+		struct clipped_region clipped_region) {
+	if (memcmp(&shadow->clipped_region, &clipped_region, sizeof(clipped_region)) == 0) {
+		return;
+	}
+
+	shadow->clipped_region = clipped_region;
+	scene_node_update(&shadow->node, NULL);
 }
 
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
@@ -1832,6 +2088,62 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		};
 		wlr_gles2_render_pass_add_blur(data->render_pass, &blur_options,
 			data->output->output);
+		break;
+	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
+		// The optimized blur is a cache for tiled windows; it doesn't render
+		// anything itself, the blur nodes that reference it do the work
+		break;
+	case WLR_SCENE_NODE_SHADOW:;
+		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
+
+		if (!wlr_renderer_is_gles2(data->output->output->renderer)) {
+			break;
+		}
+
+		// Render the shadow as a rounded rect (box_shadow shader handles
+		// the blur analytically, no offscreen rendering needed)
+		struct wlr_render_rect_options shadow_rect = {
+			.box = dst_box,
+			.color = {
+				.r = scene_shadow->color[0],
+				.g = scene_shadow->color[1],
+				.b = scene_shadow->color[2],
+				.a = scene_shadow->color[3],
+			},
+			.clip = &render_region,
+			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+		};
+
+		if (scene_shadow->blur_sigma > 0.0f) {
+			// With a positive blur sigma, use the box_shadow shader
+			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(
+				(struct fx_corner_radii){
+					.top_left = scene_shadow->corner_radius,
+					.top_right = scene_shadow->corner_radius,
+					.bottom_right = scene_shadow->corner_radius,
+					.bottom_left = scene_shadow->corner_radius,
+				},
+				scene_shadow->clipped_region, data, entry->x, entry->y);
+
+			struct wlr_gles2_box_shadow_options shadow_options = {
+				.base = shadow_rect,
+				.corners = shadow_fx.corners,
+				.blur_sigma = scene_shadow->blur_sigma,
+			};
+			wlr_gles2_render_pass_add_box_shadow(data->render_pass, &shadow_options);
+		} else {
+			// Zero sigma: plain rounded rect, no blur
+			wlr_gles2_render_pass_add_fx_rect(data->render_pass, &shadow_rect,
+				&(struct wlr_gles2_fx_options){
+					.corners = fx_corner_radii_scale(
+						(struct fx_corner_radii){
+							.top_left = scene_shadow->corner_radius,
+							.top_right = scene_shadow->corner_radius,
+							.bottom_right = scene_shadow->corner_radius,
+							.bottom_left = scene_shadow->corner_radius,
+						}, data->scale),
+				});
+		}
 		break;
 	case WLR_SCENE_NODE_BUFFER:;
 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);

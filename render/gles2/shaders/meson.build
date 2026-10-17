@@ -14,6 +14,7 @@ shaders = [
 	'blur1.frag',
 	'blur2.frag',
 	'blur_effects.frag',
+	'box_shadow.frag',
 ]
 
 foreach name : shaders

@@ -59,6 +59,8 @@ enum wlr_scene_node_type {
 	WLR_SCENE_NODE_RECT,
 	WLR_SCENE_NODE_BUFFER,
 	WLR_SCENE_NODE_BLUR,
+	WLR_SCENE_NODE_OPTIMIZED_BLUR,
+	WLR_SCENE_NODE_SHADOW,
 };
 
 /** A node is an object in the scene. */
@@ -183,6 +185,35 @@ struct wlr_scene_blur {
 	float alpha;
 	// Scaling of the blur, 1.0 = the full effect, 0.0 = none
 	float strength;
+
+	bool should_only_blur_bottom_layer;
+	struct wlr_scene_buffer *transparency_mask_source;
+};
+
+/**
+ * A cache for the blurred background of a whole output, so that tiled windows
+ * can sample it instead of re-blurring the backdrop every frame.
+ */
+struct wlr_scene_optimized_blur {
+	struct wlr_scene_node node;
+	int width, height;
+
+	bool dirty;
+};
+
+/**
+ * A drop shadow drawn below a window: an analytic box shadow (madebyevan
+ * algorithm), no offscreen rendering needed.
+ */
+struct wlr_scene_shadow {
+	struct wlr_scene_node node;
+	int width, height;
+	int corner_radius;
+	float blur_sigma;
+	float color[4];
+
+	// Node-relative hole cut out of the shadow (e.g. to clip it to a monitor)
+	struct clipped_region clipped_region;
 };
 
 struct wlr_scene_outputs_update_event {
@@ -560,12 +591,63 @@ void wlr_scene_blur_set_alpha(struct wlr_scene_blur *blur, float alpha);
 void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
 
 /**
+ * When set, the blur only samples the bottom layer (the backdrop) instead of
+ * everything drawn below it. Used for tiled windows with a cached backdrop.
+ */
+void wlr_scene_blur_set_should_only_blur_bottom_layer(struct wlr_scene_blur *blur,
+	bool should_only_blur_bottom_layer);
+
+/**
+ * Set a buffer whose alpha acts as a stencil for the blur: only pixels where
+ * the mask buffer has alpha are blurred. Used to keep blur from bleeding
+ * through transparent clients.
+ */
+void wlr_scene_blur_set_transparency_mask_source(struct wlr_scene_blur *blur,
+	struct wlr_scene_buffer *source);
+struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
+	struct wlr_scene_blur *blur);
+
+/**
  * Set the blur parameters used by every blur node of the scene. With 0 passes
  * or a 0 radius the blur is disabled completely: no blur node renders anything
  * and no offscreen buffer is touched.
  */
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 	float noise, float brightness, float contrast, float saturation);
+
+void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes);
+void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius);
+void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise);
+void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness);
+void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast);
+void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation);
+
+/**
+ * Add a node caching the blurred backdrop of a whole output. Tiled windows
+ * sample this instead of re-blurring every frame.
+ */
+struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_create(
+	struct wlr_scene_tree *parent, int width, int height);
+struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_from_node(
+	struct wlr_scene_node *node);
+void wlr_scene_optimized_blur_set_size(struct wlr_scene_optimized_blur *blur_node,
+	int width, int height);
+void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_node);
+
+/**
+ * Add a drop shadow node. The shadow is an analytic box shadow (no offscreen
+ * rendering). A blur_sigma of 0 draws a plain rounded rect instead.
+ */
+struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
+	int width, int height, int corner_radius, float blur_sigma,
+	const float color[static 4]);
+struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node);
+void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int height);
+void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius);
+void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma);
+void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]);
+void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
+	struct clipped_region clipped_region);
 
 /**
  * Add a node displaying a buffer to the scene-graph.

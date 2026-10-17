@@ -7,6 +7,14 @@
 #include <wlr/render/drm_syncobj.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
+
+#define CHECK_GL_UNIFORM(loc, name) do { \
+\tGLenum _err = glGetError(); \
+\tif (_err != GL_NO_ERROR) { \
+\t\twlr_log(WLR_ERROR, "GL ERROR before glUniform %s (loc=%d): %x", name, (int)loc, _err); \
+\t} \
+\tglGetError(); \
+} while (0)
 #include "render/egl.h"
 #include "render/gles2.h"
 #include "util/matrix.h"
@@ -274,6 +282,12 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 
 	glUseProgram(shader->program);
 
+	GLenum err_before = glGetError();
+	if (err_before != GL_NO_ERROR) {
+		wlr_log(WLR_ERROR, "GL ERROR before uniforms in render_pass_add_texture_ (program=%u): %x",
+			shader->program, err_before);
+	}
+
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(texture->target, texture->tex);
 
@@ -289,11 +303,21 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 	}
 
 	glUniform1i(shader->tex, 0);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform1i(tex=%d): %x", (int)shader->tex, err_before);
 	glUniform1f(shader->alpha, alpha);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform1f(alpha=%d): %x", (int)shader->alpha, err_before);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after set_proj_matrix(proj=%d): %x", (int)shader->proj, err_before);
 	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after set_tex_matrix(tex_proj=%d): %x", (int)shader->tex_proj, err_before);
 	if (corners != NULL) {
 		set_fx_corners_uniforms(corners, &dst_box, fx);
+		if ((err_before = glGetError()) != GL_NO_ERROR)
+			wlr_log(WLR_ERROR, "GL ERROR after set_fx_corners_uniforms: %x", err_before);
 	}
 
 	render(&dst_box, options->clip, shader->pos_attrib);
@@ -471,6 +495,7 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 		struct wlr_gles2_blur_shader *shader, int src_level,
 		const struct blur_data *blur_data, const pixman_region32_t *clip) {
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	GLenum err_before;
 	struct wlr_buffer *source = *current;
 	struct wlr_buffer *target = source == fx_buffers->effects_buffer
 		? fx_buffers->effects_buffer_swapped : fx_buffers->effects_buffer;
@@ -507,14 +532,22 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 	glTexParameteri(gles2_texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glUniform1i(shader->tex, 0);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform1i(blur tex=%d): %x", (int)shader->tex, err_before);
 
 	glUniform1f(shader->radius, blur_data->radius);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform1f(blur radius=%d): %x", (int)shader->radius, err_before);
 	if (shader == &renderer->shaders.blur1) {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width / 2.0f), 0.5f / (texture->height / 2.0f));
+		if ((err_before = glGetError()) != GL_NO_ERROR)
+			wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur halfpixel=%d): %x", (int)shader->halfpixel, err_before);
 	} else {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width * 2.0f), 0.5f / (texture->height * 2.0f));
+		if ((err_before = glGetError()) != GL_NO_ERROR)
+			wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur halfpixel=%d): %x", (int)shader->halfpixel, err_before);
 	}
 
 	// Clamp the samples to the level that has been rendered so far, so the
@@ -522,13 +555,21 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 	float level_width = ceilf(texture->width / (float)(1 << src_level));
 	float level_height = ceilf(texture->height / (float)(1 << src_level));
 	glUniform2f(shader->uv_min, 0.5f / texture->width, 0.5f / texture->height);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur uv_min=%d): %x", (int)shader->uv_min, err_before);
 	glUniform2f(shader->uv_max,
 		(level_width - 0.5f) / texture->width,
 		(level_height - 0.5f) / texture->height);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur uv_max=%d): %x", (int)shader->uv_max, err_before);
 
 	set_proj_matrix(shader->proj, pass->projection_matrix, &buffer_box);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after set_proj_matrix(blur proj=%d): %x", (int)shader->proj, err_before);
 	struct wlr_fbox src_fbox = { .x = 0, .y = 0, .width = 1, .height = 1 };
 	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
+	if ((err_before = glGetError()) != GL_NO_ERROR)
+		wlr_log(WLR_ERROR, "GL ERROR after set_tex_matrix(blur tex_proj=%d): %x", (int)shader->tex_proj, err_before);
 
 	render(&buffer_box, clip, shader->pos_attrib);
 
@@ -753,4 +794,45 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 	pop_gles2_debug(renderer);
 
 	return pass;
+}
+
+void wlr_gles2_render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+		const struct wlr_gles2_box_shadow_options *options) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+
+	const struct wlr_render_color *color = &options->base.color;
+	struct wlr_box box;
+	struct wlr_buffer *wlr_buffer = pass->buffer->buffer;
+	wlr_render_rect_options_get_box(&options->base, wlr_buffer, &box);
+
+	push_gles2_debug(renderer);
+
+	// The box shadow needs premultiplied blending to punch holes
+	setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+
+	glUseProgram(renderer->shaders.box_shadow.program);
+	set_proj_matrix(renderer->shaders.box_shadow.proj,
+		pass->projection_matrix, &box);
+	glUniform4f(renderer->shaders.box_shadow.color,
+		color->r, color->g, color->b, color->a);
+
+	const struct fx_corner_fradii *radii = &options->corners;
+	glUniform2f(renderer->shaders.box_shadow.size, box.width, box.height);
+	glUniform2f(renderer->shaders.box_shadow.position, box.x, box.y);
+	glUniform1f(renderer->shaders.box_shadow.blur_sigma, options->blur_sigma);
+	glUniform1f(renderer->shaders.box_shadow.corner_radius,
+		radii->top_left);
+
+	const struct clipped_fregion *clip = &options->clipped_region;
+	glUniform2f(renderer->shaders.box_shadow.clip_size, clip->area.width, clip->area.height);
+	glUniform2f(renderer->shaders.box_shadow.clip_position, clip->area.x, clip->area.y);
+	glUniform1f(renderer->shaders.box_shadow.clip_radius_top_left, clip->corners.top_left);
+	glUniform1f(renderer->shaders.box_shadow.clip_radius_top_right, clip->corners.top_right);
+	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_left, clip->corners.bottom_left);
+	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_right, clip->corners.bottom_right);
+
+	render(&box, options->base.clip, renderer->shaders.box_shadow.pos_attrib);
+
+	pop_gles2_debug(renderer);
 }
