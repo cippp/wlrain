@@ -2998,6 +2998,12 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 		int width, int height, pixman_region32_t *blur_padding_region) {
 	bool extended = false;
 
+	// The frame damage in its initial state: node expansions from
+	// previous iterations must not trigger the following nodes as well
+	pixman_region32_t original_damage;
+	pixman_region32_init(&original_damage);
+	pixman_region32_copy(&original_damage, &render_data->damage);
+
 	for (int i = 0; i < list_len; i++) {
 		struct wlr_scene_node *node = render_list[i].node;
 		if (node->type != WLR_SCENE_NODE_BLUR) {
@@ -3019,9 +3025,36 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			-render_data->logical.y);
 		logical_to_buffer_coords(&node_region, render_data, false);
 
+		// The sampling ring: the content below the node, outside of it, which
+		// the blur actually reads. Damage that falls exclusively in the INTERIOR
+		// of the node comes, in practice, from content drawn over it (blinking
+		// cursor, typing) and changes nothing that the blur reads:
+		// without this condition, every small event re-rendered the whole node and
+		// saved/restored the padding band — exactly the work that scenefx
+		// skips when the node is of the bottom-layer type (hence the higher idle
+		// consumption). The accepted cost: an animated background under a
+		// translucent window enters the blur only on the next damage on the ring or on
+		// total damage.
+		pixman_region32_t ring;
+		pixman_region32_init(&ring);
+		wlr_region_expand(&ring, &node_region, sample_size);
+		pixman_region32_subtract(&ring, &ring, &node_region);
+
+		pixman_region32_t ring_hit;
+		pixman_region32_init(&ring_hit);
+		pixman_region32_intersect(&ring_hit, &original_damage, &ring);
+		if (pixman_region32_empty(&ring_hit)) {
+			pixman_region32_fini(&ring_hit);
+			pixman_region32_fini(&ring);
+			pixman_region32_fini(&node_region);
+			continue;
+		}
+		pixman_region32_fini(&ring_hit);
+		pixman_region32_fini(&ring);
+
 		pixman_region32_t region;
 		pixman_region32_init(&region);
-		wlr_region_expand(&region, &render_data->damage, sample_size);
+		wlr_region_expand(&region, &original_damage, sample_size);
 		pixman_region32_intersect(&region, &region, &node_region);
 		pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
 
@@ -3043,6 +3076,7 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 		pixman_region32_fini(&node_region);
 	}
 
+	pixman_region32_fini(&original_damage);
 	return extended;
 }
 
