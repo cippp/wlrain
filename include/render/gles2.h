@@ -101,6 +101,11 @@ struct wlr_gles2_fx_buffers {
 	// Copy of the pixels around a re-rendered blur (see
 	// wlr_gles2_render_pass_save_region())
 	struct wlr_buffer *saved_pixels_buffer;
+
+	// Cached blurred backdrop of the output (the optimized blur node) plus the
+	// clean unblurred source, so a partial-strength re-blur can start from it
+	struct wlr_buffer *optimized_blur_buffer;
+	struct wlr_buffer *optimized_no_blur_buffer;
 };
 
 // Returns the effect buffers of an output, creating them (and allocating the
@@ -321,9 +326,19 @@ struct wlr_gles2_blur_options {
 	struct clipped_fregion clipped_region;
 	const struct blur_data *blur_data;
 	float blur_strength;
+	// Sample the cached blurred backdrop (the optimized blur node) instead of
+	// re-blurring the framebuffer; with a strength below 1 the clean source is
+	// re-blurred instead.
+	bool use_optimized_blur;
 };
 
 void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
+
+// Refreshes the cached blurred backdrop of the output: blurs the pass buffer
+// over options->base.dst_box and stores it, together with the clean source, in
+// the optimized blur buffers. Returns true on success.
+bool wlr_gles2_render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
 
 // Copies the pixels of `region` (framebuffer coordinates) aside, so that
