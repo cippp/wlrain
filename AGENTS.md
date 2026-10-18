@@ -217,6 +217,34 @@ translucidă; clienții opaci (alacritty 0.17) își ascund complet blurul — a
 semantică ca scenefx. Pentru măsurători, fereastra de lângă nod trebuie să fie
 translucidă și să stea lângă conținutul animat.
 
+#### Extinderea e condiționată pe inelul de sampling (2026-10-18)
+
+Primele rânduri de mai sus descriau extinderea făcută pentru *orice* damage care
+atingea `node->visible`. Așa, un damage care cădea exclusiv în INTERIORUL
+nodului (cursorul care clipește, tastarea — conținut desenat **peste** nod, care
+nu schimbă nimic din ce citește blurul) re-randa nodul întreg și trecea prin
+salvarea/restaurarea benzii de padding la fiecare eveniment mic. Scenefx sare
+complet peste compensare pentru nodurile cu `should_only_blur_bottom_layer` (în
+practică: ferestrele lui tiling) — de acolo consumul de GPU timp liber măsurat
+1% (scenefx) vs ~2% (fork-ul nostru).
+
+Se verifică acum doar **inelul**: `expand(node.visible, sample_size)` minus
+nodul. Damage-ul din inel înseamnă că vecinătatea s-a schimbat → blurul trebuie
+refăcut; damage-ul doar din interior înseamnă conținut desenat deasupra → nodul
+nu e atins. Testul și expansiunea folosesc damage-ul cadrului în forma lui
+inițială (`original_damage`), ca în scenefx, ca extinderea unui nod să nu
+declanșeze nodurile următoare.
+
+Verificat nested (14 cadre, client animat lângă o fereastră translucidă
+statică): reacția la vecin se păstrează identic — `19 → 13 → 8 → 5 → 3 → 0`
+niveluri pe ~40 px de la marginea nodului, `corr(reacție, vecin) = 1.000`, iar
+în banda dintotdeauna în afara re-randării (x 794..854) diferența e `0.00` în
+toate cadrele. Prețul asumat: un fundal animat de sub o fereastră translucidă
+intră în blur doar la următorul damage care atinge inelul sau la damage total —
+aceeași clasă de întârziere o acceptă și scenefx. Consumul de GPU timp liber se
+măsoară pe hardware (diferența față de scenefx de mai sus e ipoteza care a
+produs regula, nu încă o măsurătoare a ei).
+
 ### Lista de lucru (1-4 făcute și verificate, 5 rămasă)
 
 1. *(făcut și verificat: vezi „Stare”)* **buffere offscreen per output** —
