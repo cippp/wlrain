@@ -490,26 +490,25 @@ void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 // scaling comes from the shader (which reads two texels per written texel for
 // blur1, half a texel for blur2) and from `clip`, which only covers the part
 // of the buffer that holds valid data for this level.
-static void blur_step(struct wlr_gles2_render_pass *pass,
+static bool blur_step(struct wlr_gles2_render_pass *pass,
 		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
 		struct wlr_gles2_blur_shader *shader, int src_level,
 		const struct blur_data *blur_data, const pixman_region32_t *clip) {
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
-	GLenum err_before;
 	struct wlr_buffer *source = *current;
 	struct wlr_buffer *target = source == fx_buffers->effects_buffer
 		? fx_buffers->effects_buffer_swapped : fx_buffers->effects_buffer;
 
 	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, source);
 	if (texture == NULL) {
-		return;
+		return false;
 	}
 	struct wlr_gles2_texture *gles2_texture = gles2_get_texture(texture);
 
 	struct wlr_gles2_buffer *target_buffer = gles2_buffer_get_or_create(renderer, target);
 	if (target_buffer == NULL) {
 		wlr_texture_destroy(texture);
-		return;
+		return false;
 	}
 
 	struct wlr_box buffer_box = {
@@ -532,22 +531,14 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 	glTexParameteri(gles2_texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glUniform1i(shader->tex, 0);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after glUniform1i(blur tex=%d): %x", (int)shader->tex, err_before);
 
 	glUniform1f(shader->radius, blur_data->radius);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after glUniform1f(blur radius=%d): %x", (int)shader->radius, err_before);
 	if (shader == &renderer->shaders.blur1) {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width / 2.0f), 0.5f / (texture->height / 2.0f));
-		if ((err_before = glGetError()) != GL_NO_ERROR)
-			wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur halfpixel=%d): %x", (int)shader->halfpixel, err_before);
 	} else {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width * 2.0f), 0.5f / (texture->height * 2.0f));
-		if ((err_before = glGetError()) != GL_NO_ERROR)
-			wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur halfpixel=%d): %x", (int)shader->halfpixel, err_before);
 	}
 
 	// Clamp the samples to the level that has been rendered so far, so the
@@ -555,21 +546,13 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 	float level_width = ceilf(texture->width / (float)(1 << src_level));
 	float level_height = ceilf(texture->height / (float)(1 << src_level));
 	glUniform2f(shader->uv_min, 0.5f / texture->width, 0.5f / texture->height);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur uv_min=%d): %x", (int)shader->uv_min, err_before);
 	glUniform2f(shader->uv_max,
 		(level_width - 0.5f) / texture->width,
 		(level_height - 0.5f) / texture->height);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after glUniform2f(blur uv_max=%d): %x", (int)shader->uv_max, err_before);
 
 	set_proj_matrix(shader->proj, pass->projection_matrix, &buffer_box);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after set_proj_matrix(blur proj=%d): %x", (int)shader->proj, err_before);
 	struct wlr_fbox src_fbox = { .x = 0, .y = 0, .width = 1, .height = 1 };
 	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
-	if ((err_before = glGetError()) != GL_NO_ERROR)
-		wlr_log(WLR_ERROR, "GL ERROR after set_tex_matrix(blur tex_proj=%d): %x", (int)shader->tex_proj, err_before);
 
 	render(&buffer_box, clip, shader->pos_attrib);
 
@@ -578,6 +561,7 @@ static void blur_step(struct wlr_gles2_render_pass *pass,
 
 	wlr_texture_destroy(texture);
 	*current = target;
+	return true;
 }
 
 // Optional pass over the blurred texture: brightness, contrast, saturation and
@@ -640,6 +624,44 @@ static void blur_effects_step(struct wlr_gles2_render_pass *pass,
 	*current = target;
 }
 
+// Runs the dual-Kawase chain starting from `current` (a buffer the pass can
+// read) and returns the buffer holding the blurred result, or NULL if a step
+// failed. `clip` is in framebuffer coordinates. The FBO is left bound to the
+// last target; the caller has to restore the pass' own target.
+static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
+		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer *current,
+		const struct blur_data *blur_data, const pixman_region32_t *clip) {
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	pixman_region32_t scaled_damage;
+	pixman_region32_init(&scaled_damage);
+
+	// Downscale, then upscale again: the classic dual-Kawase ping-pong
+	for (int i = 0; i < blur_data->num_passes; i++) {
+		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << (i + 1)));
+		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
+				i, blur_data, &scaled_damage)) {
+			pixman_region32_fini(&scaled_damage);
+			return NULL;
+		}
+	}
+	for (int i = blur_data->num_passes - 1; i >= 0; i--) {
+		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << i));
+		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
+				i + 1, blur_data, &scaled_damage)) {
+			pixman_region32_fini(&scaled_damage);
+			return NULL;
+		}
+	}
+
+	pixman_region32_fini(&scaled_damage);
+
+	if (blur_data_should_parameters_blur_effects((struct blur_data *)blur_data)) {
+		blur_effects_step(pass, fx_buffers, &current, blur_data, clip);
+	}
+
+	return current;
+}
+
 void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		const struct wlr_gles2_blur_options *options, struct wlr_output *output) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
@@ -675,64 +697,98 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		pass_buffer->width, pass_buffer->height);
 
 	if (pixman_region32_not_empty(&damage)) {
-		struct wlr_buffer *current = pass_buffer;
-		pixman_region32_t scaled_damage;
-		pixman_region32_init(&scaled_damage);
+		struct wlr_buffer *current = NULL;
 
-		// Downscale, then upscale again: the classic dual-Kawase ping-pong
-		for (int i = 0; i < blur_data.num_passes; i++) {
-			wlr_region_scale(&scaled_damage, &damage, 1.0f / (1 << (i + 1)));
-			blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
-				i, &blur_data, &scaled_damage);
-		}
-		for (int i = blur_data.num_passes - 1; i >= 0; i--) {
-			wlr_region_scale(&scaled_damage, &damage, 1.0f / (1 << i));
-			blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
-				i + 1, &blur_data, &scaled_damage);
-		}
-
-		pixman_region32_fini(&scaled_damage);
-
-		if (blur_data_should_parameters_blur_effects(&blur_data)) {
-			blur_effects_step(pass, fx_buffers, &current, &blur_data, &damage);
+		// The optimized blur is a cached blurred backdrop: at full strength
+		// just sample it; at a partial strength re-blur its clean source
+		if (options->use_optimized_blur && options->blur_strength >= 1.0f
+				&& fx_buffers->optimized_blur_buffer != NULL) {
+			current = fx_buffers->optimized_blur_buffer;
+		} else {
+			struct wlr_buffer *source = pass_buffer;
+			if (options->use_optimized_blur && fx_buffers->optimized_no_blur_buffer != NULL) {
+				source = fx_buffers->optimized_no_blur_buffer;
+			}
+			current = run_blur_chain(pass, fx_buffers, source, &blur_data, &damage);
 		}
 
 		// Render back into the pass' own target
 		glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(pass->buffer));
 		glViewport(0, 0, pass_buffer->width, pass_buffer->height);
 
-		// Draw the blurred copy of the buffer over the node, rounded like a
-		// rounded texture. The blur was read from the framebuffer, so it is
-		// never transformed and its texture is mapped 1:1: only the node's
-		// region (the clip) is affected, and the corners are relative to the
-		// node's box, not to the buffer that is drawn (see clip_box)
-		struct wlr_texture *blur_texture =
-			wlr_texture_from_buffer(&renderer->wlr_renderer, current);
-		if (blur_texture != NULL) {
-			struct wlr_render_texture_options tex_options = options->base;
-			tex_options.texture = blur_texture;
-			tex_options.dst_box = (struct wlr_box) {
-				.x = 0, .y = 0,
-				.width = current->width, .height = current->height,
-			};
-			tex_options.src_box = (struct wlr_fbox) {
-				.x = 0, .y = 0,
-				.width = current->width, .height = current->height,
-			};
-			tex_options.transform = WL_OUTPUT_TRANSFORM_NORMAL;
-			tex_options.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
+		if (current != NULL) {
+			// Draw the blurred copy of the buffer over the node, rounded like a
+			// rounded texture. The blur was read from the framebuffer, so it is
+			// never transformed and its texture is mapped 1:1: only the node's
+			// region (the clip) is affected, and the corners are relative to the
+			// node's box, not to the buffer that is drawn (see clip_box)
+			struct wlr_texture *blur_texture =
+				wlr_texture_from_buffer(&renderer->wlr_renderer, current);
+			if (blur_texture != NULL) {
+				struct wlr_render_texture_options tex_options = options->base;
+				tex_options.texture = blur_texture;
+				tex_options.dst_box = (struct wlr_box) {
+					.x = 0, .y = 0,
+					.width = current->width, .height = current->height,
+				};
+				tex_options.src_box = (struct wlr_fbox) {
+					.x = 0, .y = 0,
+					.width = current->width, .height = current->height,
+				};
+				tex_options.transform = WL_OUTPUT_TRANSFORM_NORMAL;
+				tex_options.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
 
-			struct wlr_gles2_fx_options fx = {
-				.corners = options->corners,
-				.clipped_region = options->clipped_region,
-				.clip_box = options->base.dst_box,
-			};
-			wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
-			wlr_texture_destroy(blur_texture);
+				struct wlr_gles2_fx_options fx = {
+					.corners = options->corners,
+					.clipped_region = options->clipped_region,
+					.clip_box = options->base.dst_box,
+				};
+				wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
+				wlr_texture_destroy(blur_texture);
+			}
 		}
 	}
 
 	pixman_region32_fini(&damage);
+}
+
+bool wlr_gles2_render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_gles2_blur_options *options, struct wlr_output *output) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
+
+	struct wlr_gles2_fx_buffers *fx_buffers = wlr_gles2_fx_buffers_try_get(output,
+		pass_buffer->width, pass_buffer->height);
+	if (fx_buffers == NULL || fx_buffers->optimized_blur_buffer == NULL ||
+			fx_buffers->optimized_no_blur_buffer == NULL) {
+		return false;
+	}
+
+	struct blur_data blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, 1.0f);
+	if (!is_scene_blur_enabled(&blur_data)) {
+		return false;
+	}
+
+	struct wlr_box box;
+	wlr_render_texture_options_get_dst_box(&options->base, &box);
+	if (wlr_box_empty(&box)) {
+		return false;
+	}
+
+	pixman_region32_t clip;
+	pixman_region32_init_rect(&clip, box.x, box.y, box.width, box.height);
+
+	struct wlr_buffer *blurred = run_blur_chain(pass, fx_buffers, pass_buffer,
+		&blur_data, &clip);
+	if (blurred != NULL) {
+		// The blurred backdrop, and the clean source for partial re-blurs
+		render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_blur_buffer, blurred);
+		render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_no_blur_buffer, pass_buffer);
+	}
+
+	pixman_region32_fini(&clip);
+	return blurred != NULL;
 }
 
 static const char *reset_status_str(GLenum status) {

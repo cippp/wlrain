@@ -35,6 +35,14 @@ static void drop_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 		wlr_buffer_drop(buffers->saved_pixels_buffer);
 		buffers->saved_pixels_buffer = NULL;
 	}
+	if (buffers->optimized_blur_buffer != NULL) {
+		wlr_buffer_drop(buffers->optimized_blur_buffer);
+		buffers->optimized_blur_buffer = NULL;
+	}
+	if (buffers->optimized_no_blur_buffer != NULL) {
+		wlr_buffer_drop(buffers->optimized_no_blur_buffer);
+		buffers->optimized_no_blur_buffer = NULL;
+	}
 }
 
 void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers) {
@@ -114,8 +122,15 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 		width, height, true);
 	buffers->saved_pixels_buffer = allocate_fx_buffer(renderer, output->allocator,
 		width, height, false);
+	// The optimized blur is a cached blurred backdrop (alpha) plus the clean
+	// unblurred source, so a partial-strength re-blur can start from it
+	buffers->optimized_blur_buffer = allocate_fx_buffer(renderer, output->allocator,
+		width, height, true);
+	buffers->optimized_no_blur_buffer = allocate_fx_buffer(renderer, output->allocator,
+		width, height, false);
 	if (buffers->effects_buffer == NULL || buffers->effects_buffer_swapped == NULL ||
-			buffers->saved_pixels_buffer == NULL) {
+			buffers->saved_pixels_buffer == NULL || buffers->optimized_blur_buffer == NULL ||
+			buffers->optimized_no_blur_buffer == NULL) {
 		wlr_log(WLR_ERROR, "Failed to allocate the effect buffers of output '%s'",
 			output->name);
 		drop_fx_buffers(buffers);

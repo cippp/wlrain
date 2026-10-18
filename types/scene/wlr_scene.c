@@ -32,6 +32,8 @@
 #define DMABUF_FEEDBACK_DEBOUNCE_FRAMES  30
 #define HIGHLIGHT_DAMAGE_FADEOUT_TIME   250
 
+static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene_node *node);
+
 struct wlr_scene_tree *wlr_scene_tree_from_node(struct wlr_scene_node *node) {
 	assert(node->type == WLR_SCENE_NODE_TREE);
 	struct wlr_scene_tree *tree = wl_container_of(node, tree, node);
@@ -493,6 +495,10 @@ struct render_data {
 
 	struct wlr_render_pass *render_pass;
 	pixman_region32_t damage;
+
+	// Set when the frame has an active blur node (or a dirty optimized blur
+	// node), so the optimized blur node knows it may refresh its cache
+	bool has_blur;
 };
 
 static void logical_to_buffer_coords(pixman_region32_t *region, const struct render_data *data,
@@ -1089,6 +1095,7 @@ void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1104,6 +1111,7 @@ void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1119,6 +1127,7 @@ void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1134,6 +1143,7 @@ void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1149,6 +1159,7 @@ void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
 			.contrast = contrast,
 			.saturation = blur_data->saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1164,6 +1175,7 @@ void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation) {
 			.contrast = blur_data->contrast,
 			.saturation = saturation,
 		};
+		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1209,6 +1221,27 @@ void wlr_scene_optimized_blur_set_size(struct wlr_scene_optimized_blur *blur_nod
 void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_node) {
 	blur_node->dirty = true;
 	scene_node_update(&blur_node->node, NULL);
+}
+
+// The blur parameters every optimized blur node caches changed, so they all
+// have to be refreshed
+static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene_node *node) {
+	if (node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR) {
+		struct wlr_scene_optimized_blur *scene_blur =
+			wlr_scene_optimized_blur_from_node(node);
+		scene_blur->dirty = true;
+		return;
+	}
+
+	if (node->type != WLR_SCENE_NODE_TREE) {
+		return;
+	}
+
+	struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+	struct wlr_scene_node *child;
+	wl_list_for_each(child, &tree->children, link) {
+		mark_all_optimized_blur_nodes_dirty(child);
+	}
 }
 
 struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node) {
@@ -1308,6 +1341,7 @@ void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius
 		.saturation = saturation,
 	};
 
+	mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
 	scene_node_update(&scene->tree.node, NULL);
 }
 
@@ -2085,13 +2119,34 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.clipped_region = blur_fx.clipped_region,
 			.blur_data = &data->output->scene->blur_data,
 			.blur_strength = scene_blur->strength,
+			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer,
 		};
 		wlr_gles2_render_pass_add_blur(data->render_pass, &blur_options,
 			data->output->output);
 		break;
 	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
-		// The optimized blur is a cache for tiled windows; it doesn't render
-		// anything itself, the blur nodes that reference it do the work
+		struct wlr_scene_optimized_blur *scene_oblur =
+			wlr_scene_optimized_blur_from_node(node);
+
+		// The optimized blur is a cached blurred backdrop: it is refreshed only
+		// when there is an active blur node in the frame and it is dirty
+		if (wlr_renderer_is_gles2(data->output->output->renderer) && data->has_blur
+				&& scene_oblur->dirty
+				&& is_scene_blur_enabled(&data->output->scene->blur_data)) {
+			struct wlr_gles2_blur_options blur_options = {
+				.base = (struct wlr_render_texture_options) {
+					.dst_box = dst_box,
+					// The backdrop is read from the framebuffer, never transformed
+					.transform = WL_OUTPUT_TRANSFORM_NORMAL,
+				},
+				.blur_data = &data->output->scene->blur_data,
+				.blur_strength = 1.0f,
+			};
+			if (wlr_gles2_render_pass_add_optimized_blur(data->render_pass,
+					&blur_options, data->output->output)) {
+				scene_oblur->dirty = false;
+			}
+		}
 		break;
 	case WLR_SCENE_NODE_SHADOW:;
 		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
@@ -3006,74 +3061,110 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 
 	for (int i = 0; i < list_len; i++) {
 		struct wlr_scene_node *node = render_list[i].node;
-		if (node->type != WLR_SCENE_NODE_BLUR) {
-			continue;
-		}
 
-		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
-		struct blur_data blur_data = blur_data_apply_strength(
-			&scene_output->scene->blur_data, scene_blur->strength);
-		if (!is_scene_blur_enabled(&blur_data)) {
-			continue;
-		}
-		int sample_size = blur_data_calc_size(&blur_data);
+		if (node->type == WLR_SCENE_NODE_BLUR) {
+			struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+			struct blur_data blur_data = blur_data_apply_strength(
+				&scene_output->scene->blur_data, scene_blur->strength);
+			if (!is_scene_blur_enabled(&blur_data)) {
+				continue;
+			}
+			// An active blur node means the optimized blur cache may have to be
+			// refreshed this frame
+			render_data->has_blur = true;
+			int sample_size = blur_data_calc_size(&blur_data);
 
-		pixman_region32_t node_region;
-		pixman_region32_init(&node_region);
-		pixman_region32_copy(&node_region, &node->visible);
-		pixman_region32_translate(&node_region, -render_data->logical.x,
-			-render_data->logical.y);
-		logical_to_buffer_coords(&node_region, render_data, false);
+			pixman_region32_t node_region;
+			pixman_region32_init(&node_region);
+			pixman_region32_copy(&node_region, &node->visible);
+			pixman_region32_translate(&node_region, -render_data->logical.x,
+				-render_data->logical.y);
+			logical_to_buffer_coords(&node_region, render_data, false);
 
-		// The sampling ring: the content below the node, outside of it, which
-		// the blur actually reads. Damage that falls exclusively in the INTERIOR
-		// of the node comes, in practice, from content drawn over it (blinking
-		// cursor, typing) and changes nothing that the blur reads:
-		// without this condition, every small event re-rendered the whole node and
-		// saved/restored the padding band — exactly the work that scenefx
-		// skips when the node is of the bottom-layer type (hence the higher idle
-		// consumption). The accepted cost: an animated background under a
-		// translucent window enters the blur only on the next damage on the ring or on
-		// total damage.
-		pixman_region32_t ring;
-		pixman_region32_init(&ring);
-		wlr_region_expand(&ring, &node_region, sample_size);
-		pixman_region32_subtract(&ring, &ring, &node_region);
+			// The sampling ring: the content below the node, outside of it, which
+			// the blur actually reads. Damage that falls exclusively in the INTERIOR
+			// of the node comes, in practice, from content drawn over it (blinking
+			// cursor, typing) and changes nothing that the blur reads:
+			// without this condition, every small event re-rendered the whole node and
+			// saved/restored the padding band — exactly the work that scenefx
+			// skips when the node is of the bottom-layer type (hence the higher idle
+			// consumption). The accepted cost: an animated background under a
+			// translucent window enters the blur only on the next damage on the ring or on
+			// total damage.
+			pixman_region32_t ring;
+			pixman_region32_init(&ring);
+			wlr_region_expand(&ring, &node_region, sample_size);
+			pixman_region32_subtract(&ring, &ring, &node_region);
 
-		pixman_region32_t ring_hit;
-		pixman_region32_init(&ring_hit);
-		pixman_region32_intersect(&ring_hit, &original_damage, &ring);
-		if (pixman_region32_empty(&ring_hit)) {
+			pixman_region32_t ring_hit;
+			pixman_region32_init(&ring_hit);
+			pixman_region32_intersect(&ring_hit, &original_damage, &ring);
+			if (pixman_region32_empty(&ring_hit)) {
+				pixman_region32_fini(&ring_hit);
+				pixman_region32_fini(&ring);
+				pixman_region32_fini(&node_region);
+				continue;
+			}
 			pixman_region32_fini(&ring_hit);
 			pixman_region32_fini(&ring);
+
+			pixman_region32_t region;
+			pixman_region32_init(&region);
+			wlr_region_expand(&region, &original_damage, sample_size);
+			pixman_region32_intersect(&region, &region, &node_region);
+			pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
+
+			if (pixman_region32_not_empty(&region)) {
+				// Re-render where the blur output changed...
+				pixman_region32_union(&render_data->damage, &render_data->damage, &region);
+				// ...the backend has to know about it too...
+				state->committed |= WLR_OUTPUT_STATE_DAMAGE;
+				pixman_region32_union(&state->damage, &state->damage, &region);
+
+				// ...and the pixels sampled around it are held aside
+				wlr_region_expand(&region, &region, sample_size);
+				pixman_region32_subtract(&region, &region, blur_padding_region);
+				pixman_region32_union(blur_padding_region, blur_padding_region, &region);
+				extended = true;
+			}
+
+			pixman_region32_fini(&region);
 			pixman_region32_fini(&node_region);
-			continue;
+		} else if (node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR) {
+			struct wlr_scene_optimized_blur *scene_blur =
+				wlr_scene_optimized_blur_from_node(node);
+			struct blur_data blur_data = scene_output->scene->blur_data;
+			if (!scene_blur->dirty || !is_scene_blur_enabled(&blur_data)) {
+				continue;
+			}
+			render_data->has_blur = true;
+			int sample_size = blur_data_calc_size(&blur_data);
+
+			// Expand the damage so the cache node is re-rendered over the area
+			// that changed around it
+			pixman_region32_t node_region;
+			pixman_region32_init(&node_region);
+			pixman_region32_copy(&node_region, &node->visible);
+			pixman_region32_translate(&node_region, -render_data->logical.x,
+				-render_data->logical.y);
+			logical_to_buffer_coords(&node_region, render_data, false);
+
+			pixman_region32_t region;
+			pixman_region32_init(&region);
+			wlr_region_expand(&region, &original_damage, sample_size);
+			pixman_region32_intersect(&region, &region, &node_region);
+			pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
+
+			if (pixman_region32_not_empty(&region)) {
+				pixman_region32_union(&render_data->damage, &render_data->damage, &region);
+				state->committed |= WLR_OUTPUT_STATE_DAMAGE;
+				pixman_region32_union(&state->damage, &state->damage, &region);
+				extended = true;
+			}
+
+			pixman_region32_fini(&region);
+			pixman_region32_fini(&node_region);
 		}
-		pixman_region32_fini(&ring_hit);
-		pixman_region32_fini(&ring);
-
-		pixman_region32_t region;
-		pixman_region32_init(&region);
-		wlr_region_expand(&region, &original_damage, sample_size);
-		pixman_region32_intersect(&region, &region, &node_region);
-		pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
-
-		if (pixman_region32_not_empty(&region)) {
-			// Re-render where the blur output changed...
-			pixman_region32_union(&render_data->damage, &render_data->damage, &region);
-			// ...the backend has to know about it too...
-			state->committed |= WLR_OUTPUT_STATE_DAMAGE;
-			pixman_region32_union(&state->damage, &state->damage, &region);
-
-			// ...and the pixels sampled around it are held aside
-			wlr_region_expand(&region, &region, sample_size);
-			pixman_region32_subtract(&region, &region, blur_padding_region);
-			pixman_region32_union(blur_padding_region, blur_padding_region, &region);
-			extended = true;
-		}
-
-		pixman_region32_fini(&region);
-		pixman_region32_fini(&node_region);
 	}
 
 	pixman_region32_fini(&original_damage);
