@@ -561,6 +561,14 @@ static void scene_output_damage_whole(struct wlr_scene_output *scene_output) {
 	pixman_region32_fini(&damage);
 }
 
+void wlr_scene_output_damage(struct wlr_scene_output *scene_output,
+		const pixman_region32_t *damage) {
+	if (!scene_output) {
+		return;
+	}
+	scene_output_damage(scene_output, damage);
+}
+
 static void scene_damage_outputs(struct wlr_scene *scene, const pixman_region32_t *damage) {
 	if (pixman_region32_empty(damage)) {
 		return;

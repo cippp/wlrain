@@ -278,8 +278,26 @@ struct wlr_output {
 		struct wlr_output_image_description image_description_value;
 		struct wlr_color_transform *color_transform;
 		struct wlr_color_primaries default_primaries_value;
+		// the most recently committed buffer, kept for reading
+		struct wlr_buffer *current_buffer;
 	} WLR_PRIVATE;
 };
+
+/**
+ * Returns the buffer that was last committed to the output, or NULL if the
+ * output has never been committed to.
+ *
+ * The buffer is returned unlocked: the caller must call wlr_buffer_lock() to
+ * keep it alive while using it, and wlr_buffer_unlock() afterwards.
+ *
+ * Note that the compositor may reuse the buffer for the next frame as soon as
+ * it is unlocked, so reading its contents is only safe while holding the lock
+ * and before the next commit.
+ *
+ * This is useful to read back the rendered content of an output, e.g. for
+ * screenshot tooling or automated testing.
+ */
+struct wlr_buffer *wlr_output_get_current_buffer(struct wlr_output *output);
 
 struct wlr_output_event_damage {
 	struct wlr_output *output;

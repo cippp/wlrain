@@ -397,6 +397,11 @@ void wlr_output_finish(struct wlr_output *output) {
 	wl_signal_emit_mutable(&output->events.destroy, NULL);
 	wlr_addon_set_finish(&output->addons);
 
+	if (output->current_buffer != NULL) {
+		wlr_buffer_unlock(output->current_buffer);
+		output->current_buffer = NULL;
+	}
+
 	assert(wl_list_empty(&output->events.frame.listener_list));
 	assert(wl_list_empty(&output->events.damage.listener_list));
 	assert(wl_list_empty(&output->events.needs_frame.listener_list));
@@ -458,9 +463,15 @@ void wlr_output_destroy(struct wlr_output *output) {
 	}
 }
 
+struct wlr_buffer *wlr_output_get_current_buffer(struct wlr_output *output) {
+	if (!output) {
+		return NULL;
+	}
+	return output->current_buffer;
+}
+
 void wlr_output_transformed_resolution(struct wlr_output *output,
-		int *width, int *height) {
-	if (output->transform % 2 == 0) {
+		int *width, int *height) {	if (output->transform % 2 == 0) {
 		*width = output->width;
 		*height = output->height;
 	} else {
@@ -642,8 +653,7 @@ static bool output_basic_test(struct wlr_output *output,
 			wlr_log(WLR_DEBUG, "Tried to set signal timeline without a buffer");
 			return false;
 		}
-		if (state->committed & WLR_OUTPUT_STATE_COLOR_REPRESENTATION) {
-			wlr_log(WLR_DEBUG, "Tried to set color representation without a buffer");
+	if (state->committed & WLR_OUTPUT_STATE_COLOR_REPRESENTATION) {			wlr_log(WLR_DEBUG, "Tried to set color representation without a buffer");
 			return false;
 		}
 	}
@@ -836,6 +846,20 @@ bool wlr_output_commit_state(struct wlr_output *output,
 
 	output_apply_commit(output, &pending);
 	output_send_commit_event(output, &pending);
+
+	// keep a reference to the committed buffer so it can be read
+	// (see wlr_output_get_current_buffer). This is done here, with the state
+	// unmodified: pending.committed may no longer contain BUFFER.
+	if ((state->committed & WLR_OUTPUT_STATE_BUFFER) &&
+			output->current_buffer != state->buffer) {
+		if (output->current_buffer != NULL) {
+			wlr_buffer_unlock(output->current_buffer);
+		}
+		output->current_buffer = state->buffer;
+		if (output->current_buffer != NULL) {
+			wlr_buffer_lock(output->current_buffer);
+		}
+	}
 
 	if (new_back_buffer) {
 		wlr_buffer_unlock(pending.buffer);

@@ -778,6 +778,14 @@ struct wlr_scene_output *wlr_scene_output_create(struct wlr_scene *scene,
  * Destroy a scene-graph output.
  */
 void wlr_scene_output_destroy(struct wlr_scene_output *scene_output);
+
+/**
+ * Damage a region of the scene output, in output-local (logical) coordinates.
+ *
+ * This schedules a new frame and makes the damaged region be re-rendered.
+ */
+void wlr_scene_output_damage(struct wlr_scene_output *scene_output,
+	const pixman_region32_t *damage);
 /**
  * Set the output's position in the scene-graph.
  */
