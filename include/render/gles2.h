@@ -106,6 +106,10 @@ struct wlr_gles2_fx_buffers {
 	// clean unblurred source, so a partial-strength re-blur can start from it
 	struct wlr_buffer *optimized_blur_buffer;
 	struct wlr_buffer *optimized_no_blur_buffer;
+	// Whether the two buffers above hold a backdrop rendered at this size. A
+	// blur node must not sample them before that: the buffers are created
+	// lazily, and they are empty again after an output resize.
+	bool optimized_blur_valid;
 };
 
 // Returns the effect buffers of an output, creating them (and allocating the
@@ -114,6 +118,11 @@ struct wlr_gles2_fx_buffers {
 struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *output,
 	int width, int height);
 void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers);
+
+// Whether the output has a cached optimized blur the blur nodes may sample.
+// False until the optimized blur node has rendered its cache once at the
+// output's current size (see wlr_gles2_render_pass_add_optimized_blur()).
+bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output);
 
 // Optional post-processing of the blurred texture
 struct wlr_gles2_blur_effects_shader {

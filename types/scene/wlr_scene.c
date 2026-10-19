@@ -1215,10 +1215,23 @@ void wlr_scene_optimized_blur_set_size(struct wlr_scene_optimized_blur *blur_nod
 	blur_node->height = height;
 	// The node size is part of the cached bounding box of every parent tree
 	scene_node_invalidate_bounding_box(&blur_node->node);
+	// A new size means a new cached backdrop (the old one covers another area)
+	wlr_scene_optimized_blur_mark_dirty(blur_node);
 	scene_node_update(&blur_node->node, NULL);
 }
 
 void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_node) {
+	// A disabled node is not rendered, so its cache cannot be refreshed. Leave
+	// it dirty: the damage of the frame it is enabled in triggers the refresh.
+	if (!blur_node->node.enabled) {
+		if (blur_node->dirty) {
+			return;
+		}
+		// Nothing was cached yet, the first render has to fill it in
+		blur_node->dirty = true;
+		return;
+	}
+
 	blur_node->dirty = true;
 	scene_node_update(&blur_node->node, NULL);
 }
@@ -3047,6 +3060,42 @@ cleanup_transforms:
 // re-rendered blur reads but that did not change themselves: they are copied
 // aside before the render and put back after it, so only the damage ends up
 // looking different (see wlr_gles2_render_pass_save_region()).
+// Whether this frame has a visible blur node (or an optimized blur node, which
+// refreshes its cache by itself when it is dirty). Rendered blur nodes mean the
+// optimized blur cache may have to be refreshed before they sample it, and the
+// check has to happen before any node is rendered: the cache sits below them.
+static bool scene_output_has_blur(struct wlr_scene_output *scene_output,
+		struct render_list_entry *render_list, int list_len) {
+	struct blur_data *blur_data = &scene_output->scene->blur_data;
+	if (!is_scene_blur_enabled(blur_data)) {
+		return false;
+	}
+
+	for (int i = 0; i < list_len; i++) {
+		struct wlr_scene_node *node = render_list[i].node;
+		if (!node->enabled) {
+			continue;
+		}
+
+		switch (node->type) {
+		case WLR_SCENE_NODE_BLUR:;
+			struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+			struct blur_data data = blur_data_apply_strength(blur_data,
+				scene_blur->strength);
+			if (is_scene_blur_enabled(&data)) {
+				return true;
+			}
+			break;
+		case WLR_SCENE_NODE_OPTIMIZED_BLUR:
+			return true;
+		default:
+			break;
+		}
+	}
+
+	return false;
+}
+
 static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_output,
 		struct render_list_entry *render_list, int list_len,
 		struct render_data *render_data, struct wlr_output_state *state,
@@ -3069,9 +3118,6 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			if (!is_scene_blur_enabled(&blur_data)) {
 				continue;
 			}
-			// An active blur node means the optimized blur cache may have to be
-			// refreshed this frame
-			render_data->has_blur = true;
 			int sample_size = blur_data_calc_size(&blur_data);
 
 			pixman_region32_t node_region;
@@ -3134,14 +3180,17 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			struct wlr_scene_optimized_blur *scene_blur =
 				wlr_scene_optimized_blur_from_node(node);
 			struct blur_data blur_data = scene_output->scene->blur_data;
-			if (!scene_blur->dirty || !is_scene_blur_enabled(&blur_data)) {
+			if (!is_scene_blur_enabled(&blur_data)) {
 				continue;
 			}
-			render_data->has_blur = true;
 			int sample_size = blur_data_calc_size(&blur_data);
 
-			// Expand the damage so the cache node is re-rendered over the area
-			// that changed around it
+			// The cache is not refreshed while the node is disabled (see
+			// wlr_scene_optimized_blur_mark_dirty()), so it is stale
+			if (scene_blur->dirty && !node->enabled) {
+				continue;
+			}
+
 			pixman_region32_t node_region;
 			pixman_region32_init(&node_region);
 			pixman_region32_copy(&node_region, &node->visible);
@@ -3149,10 +3198,35 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 				-render_data->logical.y);
 			logical_to_buffer_coords(&node_region, render_data, false);
 
+			// Same as a blur node: only damage that changes what the cache
+			// samples (the content around the blurred area) forces a refresh. A
+			// damage that falls entirely inside the cached area comes from
+			// content drawn over it, and the blur nodes that sample the cache do
+			// not re-blur for it.
+			pixman_region32_t ring;
+			pixman_region32_init(&ring);
+			wlr_region_expand(&ring, &node_region, sample_size);
+			pixman_region32_subtract(&ring, &ring, &node_region);
+
+			pixman_region32_t ring_hit;
+			pixman_region32_init(&ring_hit);
+			pixman_region32_intersect(&ring_hit, &original_damage, &ring);
+			if (pixman_region32_empty(&ring_hit)) {
+				pixman_region32_fini(&ring_hit);
+				pixman_region32_fini(&ring);
+				pixman_region32_fini(&node_region);
+				continue;
+			}
+			pixman_region32_fini(&ring_hit);
+			pixman_region32_fini(&ring);
+
+			// Re-render where the cached backdrop changed. The area drawn is the
+			// cache's own, not the visible region: wlr_scene_optimized_blur_mark_dirty()
+			// expands the damage to the whole cache precisely so the neighbours of
+			// the changed content are blurred from fresh pixels
 			pixman_region32_t region;
 			pixman_region32_init(&region);
-			wlr_region_expand(&region, &original_damage, sample_size);
-			pixman_region32_intersect(&region, &region, &node_region);
+			pixman_region32_copy(&region, &node_region);
 			pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
 
 			if (pixman_region32_not_empty(&region)) {
@@ -3395,6 +3469,11 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	pixman_region32_init(&render_data.damage);
 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
 		&render_data.damage);
+
+	// Decided from the render list before anything is rendered: the optimized
+	// blur cache is drawn below the nodes that sample it
+	render_data.has_blur = wlr_renderer_is_gles2(output->renderer) &&
+		scene_output_has_blur(scene_output, list_data, list_len);
 
 	// A blur node re-reads the pixels it already drew around it, so damage next
 	// to (or behind) it has to re-render those pixels as well. The pixels that
