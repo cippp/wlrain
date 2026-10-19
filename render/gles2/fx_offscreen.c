@@ -100,7 +100,10 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 		if (buffers->width == width && buffers->height == height) {
 			return buffers;
 		}
-		// The output was resized: allocate the buffers again
+		// The output was resized: allocate the buffers again. The cached
+		// backdrop (and the copy of its clean source) is gone with them, so the
+		// optimized blur has to be rendered again before it is sampled.
+		buffers->optimized_blur_valid = false;
 		wlr_gles2_fx_buffers_destroy(buffers);
 	}
 
@@ -141,4 +144,19 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 	wlr_addon_init(&buffers->addon, &output->addons, output, &fx_buffers_addon_impl);
 	wl_list_insert(&renderer->fx_buffers, &buffers->link);
 	return buffers;
+}
+
+bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output) {
+	if (output == NULL) {
+		return false;
+	}
+
+	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
+		&fx_buffers_addon_impl);
+	if (addon == NULL) {
+		return false;
+	}
+
+	struct wlr_gles2_fx_buffers *buffers = wl_container_of(addon, buffers, addon);
+	return buffers->optimized_blur_valid;
 }

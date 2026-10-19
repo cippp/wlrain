@@ -700,16 +700,18 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		struct wlr_buffer *current = NULL;
 
 		// The optimized blur is a cached blurred backdrop: at full strength
-		// just sample it; at a partial strength re-blur its clean source
-		if (options->use_optimized_blur && options->blur_strength >= 1.0f
-				&& fx_buffers->optimized_blur_buffer != NULL) {
+		// just sample it; at a partial strength re-blur its clean source. The
+		// cache is only used once the optimized blur node has filled it for this
+		// output size: before that it holds garbage (the buffers are created
+		// lazily, and an output resize empties them).
+		bool use_optimized = options->use_optimized_blur
+			&& wlr_gles2_fx_buffers_has_optimized_blur(output);
+		if (use_optimized && options->blur_strength >= 1.0f) {
 			current = fx_buffers->optimized_blur_buffer;
 		} else {
-			struct wlr_buffer *source = pass_buffer;
-			if (options->use_optimized_blur && fx_buffers->optimized_no_blur_buffer != NULL) {
-				source = fx_buffers->optimized_no_blur_buffer;
-			}
-			current = run_blur_chain(pass, fx_buffers, source, &blur_data, &damage);
+			current = run_blur_chain(pass, fx_buffers,
+				use_optimized ? fx_buffers->optimized_no_blur_buffer : pass_buffer,
+				&blur_data, &damage);
 		}
 
 		// Render back into the pass' own target
@@ -781,14 +783,21 @@ bool wlr_gles2_render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 
 	struct wlr_buffer *blurred = run_blur_chain(pass, fx_buffers, pass_buffer,
 		&blur_data, &clip);
-	if (blurred != NULL) {
-		// The blurred backdrop, and the clean source for partial re-blurs
-		render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_blur_buffer, blurred);
-		render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_no_blur_buffer, pass_buffer);
+	if (blurred == NULL) {
+		// The blur chain failed, so the cache holds no backdrop the blur
+		// nodes could sample
+		fx_buffers->optimized_blur_valid = false;
+		pixman_region32_fini(&clip);
+		return false;
 	}
 
+	// The blurred backdrop, and the clean source for partial re-blurs
+	render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_blur_buffer, blurred);
+	render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_no_blur_buffer, pass_buffer);
+	fx_buffers->optimized_blur_valid = true;
+
 	pixman_region32_fini(&clip);
-	return blurred != NULL;
+	return true;
 }
 
 static const char *reset_status_str(GLenum status) {
