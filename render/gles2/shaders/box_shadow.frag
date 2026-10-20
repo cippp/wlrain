@@ -96,9 +96,13 @@ float shadow_cutout_alpha(vec2 frag_pos) {
             get_dist(top_right, clip_radius_top_right)),
         max(get_dist(bottom_left, clip_radius_bottom_left),
             get_dist(bottom_right, clip_radius_bottom_right))
-    );
-
-    return smoothstep(0.0, 1.0, dist);
+    );	/* The cutout must cut the shadow just *inside* the window, not at
+	 * its edge: otherwise the edge pixel (where the shadow has maximum
+	 * intensity, ~50% of alpha) is attenuated by anti-aliasing and a 1 px
+	 * line almost without shadow remains between the window and its shadow.
+	 * With the window opaque on top it is never visible, so we cut from -1
+	 * (1 px inside) to 0 (the edge): the shadow is complete up to the edge. */
+	return smoothstep(-1.0, 0.0, dist);
 }
 
 void main() {
