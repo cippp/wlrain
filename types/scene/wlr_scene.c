@@ -440,6 +440,13 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 		if (!scene_buffer->buffer_is_opaque) {
 			pixman_region32_copy(opaque, &scene_buffer->opaque_region);
 			pixman_region32_intersect_rect(opaque, opaque, 0, 0, width, height);
+			// The client's own opaque region is square and covers the corners
+			// the shader punches out: without this, nothing is drawn below
+			// them and the stale framebuffer content shows through (a client
+			// with an opaque region would keep its square corner, unlike one
+			// with an opaque buffer)
+			scene_corner_region_subtract(opaque, 0, 0, width, height,
+				&scene_buffer->corners);
 			pixman_region32_translate(opaque, x, y);
 			return;
 		}
