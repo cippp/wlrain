@@ -2035,7 +2035,15 @@ static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum
 static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii,
 		struct clipped_region clipped_region, const struct render_data *data,
 		int node_x, int node_y) {
-	enum wl_output_transform transform = wlr_output_transform_invert(data->transform);
+	// The radii are named in scene coordinates, the shader needs them on the box
+	// in buffer coordinates. fx_corner_radii_transform() rotates the corners in
+	// the opposite direction to wlr_box_transform() (which is why scenefx passes
+	// it data->transform as it is, while the box mapping uses the inverse as it
+	// goes scene -> buffer). Feeding it the inverse here made 90 and 270 put the
+	// rounding on the opposite corner - one that sits on the screen edge, so a
+	// notch of rootcolor was cut into it. 180 and the mirrored transforms are
+	// self-inverse, which is why they looked right.
+	enum wl_output_transform transform = data->transform;
 
 	struct fx_corner_radii corners = radii;
 	fx_corner_radii_transform(transform, &corners);
