@@ -36,6 +36,28 @@ test(
 	),
 )
 
+test(
+	'fx',
+	executable(
+		'test-fx',
+		'test_fx.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
+test(
+	'xdg_positioner',
+	executable(
+		'test-xdg-positioner',
+		'test_xdg_positioner.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 benchmark(
 	'scene',
 	executable('bench-scene', 'bench_scene.c', dependencies: wlroots),

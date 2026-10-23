@@ -1,0 +1,233 @@
+/*
+ * Unit tests for the pure helpers the effects are built on: the corner radii
+ * and the blur parameters. No renderer, output or compositor is involved.
+ *
+ * The radii transform is the one that matters most. A compositor sets the
+ * radii in the coordinates it knows (output space), while the renderer needs
+ * them in the buffer's own space; fx_corner_radii_transform() is that mapping.
+ * On an upright output it is the identity, so a wrong mapping for a rotated or
+ * flipped output is invisible in every test that only uses the normal
+ * orientation. Here it is checked as a rotation/flip of the corners, against
+ * wlr_output_transform_compose(), so the check does not depend on the
+ * convention (clockwise vs counter-clockwise) of the enum.
+ */
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <wlr/types/fx/blur_data.h>
+#include <wlr/types/fx/clipped_region.h>
+#include <wlr/util/transform.h>
+#include <types/fx.h>	// struct fx_corner_fradii, fx_corner_radii_scale()
+
+static const enum wl_output_transform transforms[] = {
+	WL_OUTPUT_TRANSFORM_NORMAL,
+	WL_OUTPUT_TRANSFORM_90,
+	WL_OUTPUT_TRANSFORM_180,
+	WL_OUTPUT_TRANSFORM_270,
+	WL_OUTPUT_TRANSFORM_FLIPPED,
+	WL_OUTPUT_TRANSFORM_FLIPPED_90,
+	WL_OUTPUT_TRANSFORM_FLIPPED_180,
+	WL_OUTPUT_TRANSFORM_FLIPPED_270,
+};
+
+#define TRANSFORM_COUNT (sizeof(transforms) / sizeof(transforms[0]))
+
+static void assert_radii_eq(struct fx_corner_radii got,
+		struct fx_corner_radii expected) {
+	assert(got.top_left == expected.top_left);
+	assert(got.top_right == expected.top_right);
+	assert(got.bottom_right == expected.bottom_right);
+	assert(got.bottom_left == expected.bottom_left);
+}
+
+// The four radii are distinct so that a wrong permutation cannot go unnoticed
+static struct fx_corner_radii sample_radii(void) {
+	return corner_radii_new(1, 2, 4, 8);
+}
+
+static void test_corner_radius_clamp(void) {
+	assert(corner_radius_clamp(-1) == 0);
+	assert(corner_radius_clamp(0) == 0);
+	assert(corner_radius_clamp(12) == 12);
+	assert(corner_radius_clamp(CORNER_RADIUS_MAX) == CORNER_RADIUS_MAX);
+	assert(corner_radius_clamp(CORNER_RADIUS_MAX + 1) == CORNER_RADIUS_MAX);
+}
+
+static void test_corner_radii_presets(void) {
+	struct fx_corner_radii all = corner_radii_all(12);
+	assert_radii_eq(all, corner_radii_new(12, 12, 12, 12));
+	assert(fx_corner_radii_eq(all, corner_radii_all(12)));
+
+	// Rounding only the corners of one side is what a client that does not
+	// reach a screen edge gets
+	assert_radii_eq(corner_radii_top(12), corner_radii_new(12, 12, 0, 0));
+	assert_radii_eq(corner_radii_bottom(12), corner_radii_new(0, 0, 12, 12));
+	assert_radii_eq(corner_radii_left(12), corner_radii_new(12, 0, 0, 12));
+	assert_radii_eq(corner_radii_right(12), corner_radii_new(0, 12, 12, 0));
+
+	struct fx_corner_radii none = corner_radii_none();
+	assert(fx_corner_radii_is_empty(&none));
+	assert(!fx_corner_radii_is_empty(&all));
+
+	// A zero radius is not "drawn as a zero-size corner": it is no radii at all
+	struct fx_corner_radii zero = corner_radii_all(0);
+	assert(fx_corner_radii_is_empty(&zero));
+}
+
+static void test_corner_radii_scale(void) {
+	struct fx_corner_fradii scaled = fx_corner_radii_scale(sample_radii(), 2.0f);
+	assert(scaled.top_left == 2.0f);
+	assert(scaled.top_right == 4.0f);
+	assert(scaled.bottom_right == 8.0f);
+	assert(scaled.bottom_left == 16.0f);
+	assert(!fx_corner_fradii_is_empty(&scaled));
+
+	struct fx_corner_fradii zero = fx_corner_radii_scale(sample_radii(), 0.0f);
+	assert(fx_corner_fradii_is_empty(&zero));
+}
+
+static void test_corner_radii_transform_upright(void) {
+	struct fx_corner_radii corners = sample_radii();
+	fx_corner_radii_transform(WL_OUTPUT_TRANSFORM_NORMAL, &corners);
+	assert_radii_eq(corners, sample_radii());
+}
+
+static void test_corner_radii_transform_flip_and_180(void) {
+	// The buffer is displayed mirrored horizontally: its left edge is what
+	// the user sees on the right, so the radii swap side
+	struct fx_corner_radii corners = sample_radii();
+	fx_corner_radii_transform(WL_OUTPUT_TRANSFORM_FLIPPED, &corners);
+	assert_radii_eq(corners, corner_radii_new(2, 1, 8, 4));
+
+	// Upside down: every radius goes to the opposite corner
+	corners = sample_radii();
+	fx_corner_radii_transform(WL_OUTPUT_TRANSFORM_180, &corners);
+	assert_radii_eq(corners, corner_radii_new(4, 8, 1, 2));
+}
+
+// Applying a and then b has to be the same as applying their composition, for
+// every pair of transforms. This pins the mapping down without assuming which
+// way the rotation goes.
+static void test_corner_radii_transform_composes(void) {
+	for (size_t a = 0; a < TRANSFORM_COUNT; a++) {
+		for (size_t b = 0; b < TRANSFORM_COUNT; b++) {
+			struct fx_corner_radii expected = sample_radii();
+			fx_corner_radii_transform(transforms[a], &expected);
+			fx_corner_radii_transform(transforms[b], &expected);
+
+			struct fx_corner_radii got = sample_radii();
+			enum wl_output_transform composed =
+				wlr_output_transform_compose(transforms[a], transforms[b]);
+			fx_corner_radii_transform(composed, &got);
+
+			if (!fx_corner_radii_eq(got, expected)) {
+				fprintf(stderr, "radii transform: %d then %d != %d\n",
+					transforms[a], transforms[b], composed);
+				assert(false);
+			}
+		}
+	}
+}
+
+// Rotating keeps the four radii, it only moves them to other corners
+static void test_corner_radii_transform_permutes(void) {
+	struct fx_corner_radii reference = sample_radii();
+	uint16_t values[4] = {reference.top_left, reference.top_right,
+		reference.bottom_right, reference.bottom_left};
+
+	for (size_t i = 0; i < TRANSFORM_COUNT; i++) {
+		struct fx_corner_radii corners = reference;
+		fx_corner_radii_transform(transforms[i], &corners);
+
+		uint16_t got[4] = {corners.top_left, corners.top_right,
+			corners.bottom_right, corners.bottom_left};
+		for (int v = 0; v < 4; v++) {
+			bool found = false;
+			for (int w = 0; w < 4; w++) {
+				if (values[v] == got[w]) {
+					found = true;
+				}
+			}
+			assert(found);
+		}
+	}
+}
+
+static void test_blur_data_default(void) {
+	struct blur_data data = blur_data_get_default();
+	assert(is_scene_blur_enabled(&data));
+	// Dual Kawase: 2^(passes + 1) samples the two directions, times the radius
+	assert(blur_data_calc_size(&data) == 80);
+	// The default look is not the identity: the post effects are applied
+	assert(blur_data_should_parameters_blur_effects(&data));
+}
+
+static void test_blur_data_disabled(void) {
+	struct blur_data data = blur_data_get_default();
+	data.num_passes = 0;
+	assert(!is_scene_blur_enabled(&data));
+
+	data = blur_data_get_default();
+	data.radius = 0;
+	assert(!is_scene_blur_enabled(&data));
+	// No radius also means no pixels sampled around the node, so the blur
+	// damage extension is empty
+	assert(blur_data_calc_size(&data) == 0);
+}
+
+static void test_blur_data_strength(void) {
+	struct blur_data reference = blur_data_get_default();
+	int reference_size = blur_data_calc_size(&reference);
+
+	struct blur_data full = blur_data_apply_strength(&reference, 1.0f);
+	assert(full.num_passes == reference.num_passes);
+	assert(full.radius == reference.radius);
+	assert(blur_data_calc_size(&full) == reference_size);
+
+	struct blur_data none = blur_data_apply_strength(&reference, 0.0f);
+	assert(!is_scene_blur_enabled(&none));
+	assert(none.brightness == 1.0f && none.contrast == 1.0f);
+	assert(none.saturation == 1.0f && none.noise == 0.0f);
+
+	struct blur_data half = blur_data_apply_strength(&reference, 0.5f);
+	assert(is_scene_blur_enabled(&half));
+	assert(half.num_passes <= reference.num_passes);
+	assert(half.radius <= reference.radius);
+	assert(blur_data_calc_size(&half) <= reference_size);
+	assert(blur_data_calc_size(&half) >= 1);
+
+	// Half strength is halfway between the neutral look and the reference one
+	assert(half.brightness > reference.brightness && half.brightness < 1.0f);
+	assert(half.noise > 0.0f && half.noise < reference.noise);
+
+	// The reference is taken by pointer but must not be modified
+	struct blur_data original = blur_data_get_default();
+	assert(reference.radius == original.radius);
+	assert(reference.num_passes == original.num_passes);
+}
+
+static void test_blur_data_neutral_parameters(void) {
+	struct blur_data data = blur_data_get_default();
+	data.brightness = 1.0f;
+	data.contrast = 1.0f;
+	data.saturation = 1.0f;
+	data.noise = 0.0f;
+	// Nothing to apply after the blur passes: the extra shader work is skipped
+	assert(!blur_data_should_parameters_blur_effects(&data));
+}
+
+int main(void) {
+	test_corner_radius_clamp();
+	test_corner_radii_presets();
+	test_corner_radii_scale();
+	test_corner_radii_transform_upright();
+	test_corner_radii_transform_flip_and_180();
+	test_corner_radii_transform_composes();
+	test_corner_radii_transform_permutes();
+	test_blur_data_default();
+	test_blur_data_disabled();
+	test_blur_data_strength();
+	test_blur_data_neutral_parameters();
+	return 0;
+}
