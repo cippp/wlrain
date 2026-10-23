@@ -2839,6 +2839,14 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
 		return SCANOUT_INELIGIBLE;
 	}
 
+	// The radii are attributes of the buffer node, not separate nodes, so the
+	// single-entry check above does not catch them: scanning the buffer out
+	// would put its square corners on screen. Empty radii (radius 0) keep the
+	// upstream path untouched.
+	if (!fx_corner_radii_is_empty(&buffer->corners)) {
+		return SCANOUT_INELIGIBLE;
+	}
+
 	// The native size of the buffer after any transform is applied
 	int default_width = buffer->buffer->width;
 	int default_height = buffer->buffer->height;
