@@ -11,7 +11,11 @@ static const uint32_t SUPPORTED_OUTPUT_STATE =
 	WLR_OUTPUT_STATE_BACKEND_OPTIONAL |
 	WLR_OUTPUT_STATE_BUFFER |
 	WLR_OUTPUT_STATE_ENABLED |
-	WLR_OUTPUT_STATE_MODE;
+	WLR_OUTPUT_STATE_MODE |
+	// The buffer is rendered turned around, nothing else to do: the generic
+	// output code applies the transform and recreates the swapchain. Without
+	// it a headless session cannot test the rendering of a rotated output.
+	WLR_OUTPUT_STATE_TRANSFORM;
 
 static size_t last_output_num = 0;
 
