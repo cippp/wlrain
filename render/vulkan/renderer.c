@@ -23,8 +23,11 @@
 #include "render/pixel_format.h"
 #include "render/vulkan.h"
 #include "render/vulkan/shaders/common.vert.h"
+#include "render/vulkan/shaders/fx.vert.h"
 #include "render/vulkan/shaders/texture.frag.h"
+#include "render/vulkan/shaders/texture.frag.fx.h"
 #include "render/vulkan/shaders/quad.frag.h"
+#include "render/vulkan/shaders/quad.frag.fx.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 
@@ -1283,8 +1286,11 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	}
 
 	vkDestroyShaderModule(dev->dev, renderer->vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->fx_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->tex_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->tex_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
 
 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
@@ -1888,6 +1894,10 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 		return false;
 	}
 
+	if (a->fx != b->fx) {
+		return false;
+	}
+
 	return true;
 }
 
@@ -1908,6 +1918,36 @@ static const VkPipelineVertexInputStateCreateInfo instance_vert_input = {
 	.pVertexBindingDescriptions = &instance_vert_binding,
 	.vertexAttributeDescriptionCount = 1,
 	.pVertexAttributeDescriptions = &instance_vert_attr,
+};
+
+// The fx pipelines take four more attributes per instance: the box whose
+// corners are rounded (in output pixels), its radii, the clipped-region box and
+// its radii. They are per instance because the instance data is the only thing
+// the render pass writes per draw - the push constants are already at 120 of the
+// 128 bytes guaranteed by the spec, so they have nowhere to go.
+#define FX_INSTANCE_ATTRS 4
+static const VkVertexInputBindingDescription fx_instance_vert_binding = {
+	.binding = 0,
+	.stride = sizeof(float) * WLR_VK_FX_INSTANCE_FLOATS,
+	.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+};
+static const VkVertexInputAttributeDescription fx_instance_vert_attrs[1 + FX_INSTANCE_ATTRS] = {
+	{ .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0 },
+	{ .location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 4 },
+	{ .location = 2, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 8 },
+	{ .location = 3, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 12 },
+	{ .location = 4, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 16 },
+};
+static const VkPipelineVertexInputStateCreateInfo fx_instance_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 1,
+	.pVertexBindingDescriptions = &fx_instance_vert_binding,
+	.vertexAttributeDescriptionCount = 1 + FX_INSTANCE_ATTRS,
+	.pVertexAttributeDescriptions = fx_instance_vert_attrs,
 };
 
 // Initializes the pipeline for rendering textures and using the given
@@ -1961,7 +2001,7 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = renderer->vert_module,
+		.module = key->fx ? renderer->fx_vert_module : renderer->vert_module,
 		.pName = "main",
 	};
 
@@ -1970,15 +2010,18 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = renderer->quad_frag_module,
+			.module = key->fx ? renderer->quad_fx_frag_module :
+				renderer->quad_frag_module,
 			.pName = "main",
+			.pSpecializationInfo = &specialization,
 		};
 		break;
 	case WLR_VK_SHADER_SOURCE_TEXTURE:
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = renderer->tex_frag_module,
+			.module = key->fx ? renderer->tex_fx_frag_module :
+				renderer->tex_frag_module,
 			.pName = "main",
 			.pSpecializationInfo = &specialization,
 		};
@@ -2055,7 +2098,7 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = &instance_vert_input,
+		.pVertexInputState = key->fx ? &fx_instance_vert_input : &instance_vert_input,
 	};
 
 	VkPipelineCache cache = VK_NULL_HANDLE;
@@ -2423,6 +2466,17 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 
 	sinfo = (VkShaderModuleCreateInfo){
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(fx_vert_data),
+		.pCode = fx_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->fx_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create fx vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 		.codeSize = sizeof(texture_frag_data),
 		.pCode = texture_frag_data,
 	};
@@ -2434,12 +2488,34 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 
 	sinfo = (VkShaderModuleCreateInfo){
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(texture_frag_fx_data),
+		.pCode = texture_frag_fx_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->tex_fx_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create fx tex fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 		.codeSize = sizeof(quad_frag_data),
 		.pCode = quad_frag_data,
 	};
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->quad_frag_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create quad fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(quad_frag_fx_data),
+		.pCode = quad_frag_fx_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->quad_fx_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create fx quad fragment shader module", res);
 		return false;
 	}
 

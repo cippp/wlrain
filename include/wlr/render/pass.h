@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <wayland-server-core.h>
 #include <wlr/render/color.h>
+#include <wlr/types/fx/clipped_region.h>
 #include <wlr/util/box.h>
 
 struct wlr_renderer;
@@ -122,6 +123,14 @@ struct wlr_render_texture_options {
 	 */
 	struct wlr_drm_syncobj_timeline *wait_timeline;
 	uint64_t wait_point;
+
+	/* Rounded corners of the destination box: per-corner radii in output
+	 * buffer pixels, already mapped for the output transform. All zero (the
+	 * default) for square corners. */
+	struct fx_corner_fradii corners;
+	/* Area cut out of the destination box, in output buffer pixels. An empty
+	 * area (the default) means no cutout. */
+	struct clipped_fregion clipped_region;
 };
 
 /**
@@ -149,6 +158,13 @@ struct wlr_render_rect_options {
 	const pixman_region32_t *clip;
 	/* Blend mode */
 	enum wlr_render_blend_mode blend_mode;
+	/* Rounded corners of the box: per-corner radii in output buffer pixels,
+	 * already mapped for the output transform. All zero (the default) for a
+	 * plain rectangle. */
+	struct fx_corner_fradii corners;
+	/* Area cut out of the box (e.g. the hole of a rounded border), in output
+	 * buffer pixels. An empty area (the default) means no cutout. */
+	struct clipped_fregion clipped_region;
 };
 
 /**

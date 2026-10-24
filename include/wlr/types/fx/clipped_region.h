@@ -10,6 +10,7 @@
 #ifndef WLR_TYPES_FX_CLIPPED_REGION_H
 #define WLR_TYPES_FX_CLIPPED_REGION_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <wlr/util/box.h>
 
@@ -53,6 +54,31 @@ static inline struct fx_corner_radii corner_radii_all(int radius) {
 static inline struct fx_corner_radii corner_radii_none(void) {
 	return corner_radii_all(0);
 }
+
+/*
+ * Float precision, used when rendering: the radii are scaled and mapped for
+ * the output transform, which the integer type cannot carry.
+ */
+struct fx_corner_fradii {
+	float top_left;
+	float top_right;
+	float bottom_right;
+	float bottom_left;
+};
+
+bool fx_corner_fradii_is_empty(const struct fx_corner_fradii *corners);
+
+struct fx_corner_fradii fx_corner_radii_scale(struct fx_corner_radii, float scale);
+
+/* An area cut out of a box, e.g. the hole of a rounded border */
+struct clipped_fregion {
+	struct wlr_box area;
+	struct fx_corner_fradii corners;
+};
+
+static inline bool clipped_fregion_is_valid(const struct clipped_fregion *fregion) {
+	return !fx_corner_fradii_is_empty(&fregion->corners) && !wlr_box_empty(&fregion->area);
+};
 
 #define corner_radii_func(name, tl, tr, br, bl) \
 	static inline struct fx_corner_radii corner_radii_##name(int radius) { \
