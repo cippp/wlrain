@@ -372,14 +372,38 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 	pop_gles2_debug(renderer);
 }
 
+/* The fx data of the generic options, as the fx functions want it. The blur and
+ * the shadow do not come through here: they build their own, because they need
+ * the extra clip_box (the drawn box is bigger than the effect's area). */
+static bool fx_from_options(const struct fx_corner_fradii *corners,
+		const struct clipped_fregion *clipped_region,
+		struct wlr_gles2_fx_options *fx) {
+	if (fx_corner_fradii_is_empty(corners) &&
+			!clipped_fregion_is_valid(clipped_region)) {
+		return false;
+	}
+
+	*fx = (struct wlr_gles2_fx_options) {
+		.corners = *corners,
+		.clipped_region = *clipped_region,
+	};
+	return true;
+}
+
 static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options) {
-	render_pass_add_texture_(wlr_pass, options, NULL);
+	struct wlr_gles2_fx_options fx;
+
+	render_pass_add_texture_(wlr_pass, options,
+		fx_from_options(&options->corners, &options->clipped_region, &fx) ? &fx : NULL);
 }
 
 static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_rect_options *options) {
-	render_pass_add_rect_(wlr_pass, options, NULL);
+	struct wlr_gles2_fx_options fx;
+
+	render_pass_add_rect_(wlr_pass, options,
+		fx_from_options(&options->corners, &options->clipped_region, &fx) ? &fx : NULL);
 }
 
 static const struct wlr_render_pass_impl render_pass_impl = {

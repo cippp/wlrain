@@ -612,10 +612,47 @@ static void render_pass_mark_box_updated(struct wlr_vk_render_pass *pass,
 	rect_union_add(&pass->updated_region, box);
 }
 
+/* Whether the draw has to round its corners or cut the clipped region out */
+static bool fx_is_active(const struct fx_corner_fradii *corners,
+		const struct clipped_fregion *clipped_region) {
+	return !fx_corner_fradii_is_empty(corners) ||
+		clipped_fregion_is_valid(clipped_region);
+}
+
+/* The fx parameters that follow the instance rectangle (see common.vert): the
+ * box whose corners are rounded, its radii, the clipped-region box and its
+ * radii. All in output pixels, which is the space gl_FragCoord is in. */
+static void fill_fx_instance(float *inst, const struct wlr_box *box,
+		const struct fx_corner_fradii *corners,
+		const struct clipped_fregion *clipped_region) {
+	inst[0] = box->x;
+	inst[1] = box->y;
+	inst[2] = box->width;
+	inst[3] = box->height;
+	inst[4] = corners->top_left;
+	inst[5] = corners->top_right;
+	inst[6] = corners->bottom_left;
+	inst[7] = corners->bottom_right;
+	inst[8] = clipped_region->area.x;
+	inst[9] = clipped_region->area.y;
+	inst[10] = clipped_region->area.width;
+	inst[11] = clipped_region->area.height;
+	inst[12] = clipped_region->corners.top_left;
+	inst[13] = clipped_region->corners.top_right;
+	inst[14] = clipped_region->corners.bottom_left;
+	inst[15] = clipped_region->corners.bottom_right;
+}
+
 static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_rect_options *options) {
 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
 	VkCommandBuffer cb = pass->command_buffer->vk;
+	bool fx = fx_is_active(&options->corners, &options->clipped_region);
+	// Rounded corners need blending to punch holes in the destination (the
+	// same rule the GLES2 renderer follows), and the clear path cannot round
+	// anything, so an fx rectangle always goes through the pipeline
+	enum wlr_render_blend_mode blend_mode = fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
+		options->blend_mode;
 
 	// Input color values are given in sRGB space, shader expects
 	// them in linear space. The shader does all computation in linear
@@ -649,7 +686,7 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		return;
 	}
 
-	switch (options->blend_mode) {
+	switch (blend_mode) {
 	case WLR_RENDER_BLEND_MODE_PREMULTIPLIED:;
 		float proj[9], matrix[9];
 		wlr_matrix_identity(proj);
@@ -661,13 +698,16 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 			&(struct wlr_vk_pipeline_key) {
 				.source = WLR_VK_SHADER_SOURCE_SINGLE_COLOR,
 				.layout = {0},
+				.blend_mode = blend_mode,
+				.fx = fx,
 			});
 		if (!pipe) {
 			pass->failed = true;
 			break;
 		}
 
-		const VkDeviceSize instance_size = 4 * sizeof(float);
+		const size_t instance_floats = fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
+		const VkDeviceSize instance_size = instance_floats * sizeof(float);
 		struct wlr_vk_buffer_span span = vulkan_get_stage_span(pass->renderer,
 			clip_rects_len * instance_size, 16);
 		if (!span.buffer) {
@@ -677,11 +717,16 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		float *instance_data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
 		for (int i = 0; i < clip_rects_len; i++) {
 			const pixman_box32_t *rect = &clip_rects[i];
+			float *inst = instance_data + i * instance_floats;
 			render_pass_mark_box_updated(pass, rect);
-			instance_data[i * 4 + 0] = (float)(rect->x1 - box.x) / box.width;
-			instance_data[i * 4 + 1] = (float)(rect->y1 - box.y) / box.height;
-			instance_data[i * 4 + 2] = (float)(rect->x2 - rect->x1) / box.width;
-			instance_data[i * 4 + 3] = (float)(rect->y2 - rect->y1) / box.height;
+			inst[0] = (float)(rect->x1 - box.x) / box.width;
+			inst[1] = (float)(rect->y1 - box.y) / box.height;
+			inst[2] = (float)(rect->x2 - rect->x1) / box.width;
+			inst[3] = (float)(rect->y2 - rect->y1) / box.height;
+			if (fx) {
+				fill_fx_instance(inst + 4, &box, &options->corners,
+					&options->clipped_region);
+			}
 		}
 
 		struct wlr_vk_vert_pcr_data vert_pcr_data = {
@@ -732,6 +777,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	VkCommandBuffer cb = pass->command_buffer->vk;
+	bool fx = fx_is_active(&options->corners, &options->clipped_region);
 
 	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
 	assert(texture->renderer == renderer);
@@ -776,7 +822,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		return;
 	}
 
-	const VkDeviceSize instance_size = 4 * sizeof(float);
+	const size_t instance_floats = fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
+	const VkDeviceSize instance_size = instance_floats * sizeof(float);
 	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
 		clip_rects_len * instance_size, 16);
 	if (!span.buffer) {
@@ -851,8 +898,12 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 				.filter_mode = options->filter_mode,
 			},
 			.texture_transform = tex_transform,
-			.blend_mode = !texture->has_alpha && alpha == 1.0 ?
-				WLR_RENDER_BLEND_MODE_NONE : options->blend_mode,
+			// Rounded corners need blending to punch holes in the
+			// destination, exactly like the GLES2 renderer
+			.blend_mode = fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
+				(!texture->has_alpha && alpha == 1.0 ?
+				WLR_RENDER_BLEND_MODE_NONE : options->blend_mode),
+			.fx = fx,
 		});
 	if (!pipe) {
 		pixman_region32_fini(&clip);
@@ -917,10 +968,15 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 			wlr_fbox_transform(&norm, &norm, options->transform, 1.0, 1.0);
 		}
 
-		instance_data[i * 4 + 0] = (float)norm.x;
-		instance_data[i * 4 + 1] = (float)norm.y;
-		instance_data[i * 4 + 2] = (float)norm.width;
-		instance_data[i * 4 + 3] = (float)norm.height;
+		float *inst = instance_data + i * instance_floats;
+		inst[0] = (float)norm.x;
+		inst[1] = (float)norm.y;
+		inst[2] = (float)norm.width;
+		inst[3] = (float)norm.height;
+		if (fx) {
+			fill_fx_instance(inst + 4, &dst_box, &options->corners,
+				&options->clipped_region);
+		}
 	}
 	pixman_region32_fini(&clip);
 

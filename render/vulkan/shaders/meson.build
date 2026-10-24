@@ -1,5 +1,6 @@
 vulkan_shaders_src = [
 	'common.vert',
+	'fx.vert',
 	'texture.frag',
 	'quad.frag',
 	'output.frag',
@@ -15,6 +16,26 @@ foreach shader : vulkan_shaders_src
 	header = custom_target(
 		shader + '_spv',
 		output: shader + '.h',
+		input: shader,
+		command: args)
+
+	vulkan_shaders += [header]
+endforeach
+
+# The fx variants: the same fragment sources, compiled with FX defined, so the
+# corner math and the extra inputs exist only there. A specialization constant
+# could not do this - the interface of a module is fixed when it is compiled, and
+# a shader input that the pipeline's vertex input does not provide is invalid
+# (VUID-VkGraphicsPipelineCreateInfo-Input-07904).
+foreach shader : ['texture.frag', 'quad.frag']
+	name = shader.underscorify() + '_fx_data'
+	args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@', '--vn', name, '-DFX']
+	if glslang_version.version_compare('>=11.0.0')
+		args += '--quiet'
+	endif
+	header = custom_target(
+		shader + '_fx_spv',
+		output: shader + '.fx.h',
 		input: shader,
 		command: args)
 

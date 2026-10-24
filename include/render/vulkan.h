@@ -188,6 +188,11 @@ enum wlr_vk_output_transform {
 	WLR_VK_OUTPUT_TRANSFORM_INVERSE_BT1886 = 5,
 };
 
+// Floats per instance in the vertex buffer of an fx pipeline: the rectangle the
+// instance covers, then the box whose corners are rounded, its radii, the
+// clipped-region box and its radii (four vec4s).
+#define WLR_VK_FX_INSTANCE_FLOATS 20
+
 struct wlr_vk_pipeline_key {
 	struct wlr_vk_pipeline_layout_key layout;
 	enum wlr_vk_shader_source source;
@@ -195,6 +200,10 @@ struct wlr_vk_pipeline_key {
 
 	// only used if source is texture
 	enum wlr_vk_texture_transform texture_transform;
+
+	// Rounded corners / clipped region: the pipeline takes the extra
+	// per-instance attributes and its shaders run the corner math
+	bool fx;
 };
 
 struct wlr_vk_pipeline {
@@ -307,8 +316,14 @@ struct wlr_vk_renderer {
 	VkCommandPool command_pool;
 
 	VkShaderModule vert_module;
+	// common.vert plus the per-instance fx parameters (rounded corners); see
+	// shaders/fx.vert for why it is a module of its own
+	VkShaderModule fx_vert_module;
 	VkShaderModule tex_frag_module;
 	VkShaderModule quad_frag_module;
+	// The same two, compiled with FX defined (see shaders/meson.build)
+	VkShaderModule tex_fx_frag_module;
+	VkShaderModule quad_fx_frag_module;
 	VkShaderModule output_module;
 
 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link

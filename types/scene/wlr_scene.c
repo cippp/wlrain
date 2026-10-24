@@ -2119,16 +2119,18 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.clip = &render_region,
 		};
 
-		// The non-GLES renderers ignore corner radii and clipped regions
-		if (wlr_renderer_is_gles2(data->output->output->renderer) &&
-				(!fx_corner_radii_is_empty(&scene_rect->corners) ||
-				!wlr_box_empty(&scene_rect->clipped_region.area))) {
+		/* Rounded corners and the cutout go through the generic options: every
+		 * renderer applies them (they used to be GLES2-only, which left the
+		 * other renderers drawing the plain box - a rounded border became a
+		 * filled rectangle). */
+		if (!fx_corner_radii_is_empty(&scene_rect->corners) ||
+				!wlr_box_empty(&scene_rect->clipped_region.area)) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(scene_rect->corners,
 				scene_rect->clipped_region, data, entry->x, entry->y);
-			wlr_gles2_render_pass_add_fx_rect(data->render_pass, &rect_options, &fx);
-		} else {
-			wlr_render_pass_add_rect(data->render_pass, &rect_options);
+			rect_options.corners = fx.corners;
+			rect_options.clipped_region = fx.clipped_region;
 		}
+		wlr_render_pass_add_rect(data->render_pass, &rect_options);
 		break;
 	case WLR_SCENE_NODE_BLUR:;
 		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
@@ -2301,16 +2303,13 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.wait_point = scene_buffer->wait_point,
 		};
 
-		// The non-GLES renderers ignore corner radii
-		if (wlr_renderer_is_gles2(data->output->output->renderer) &&
-				!fx_corner_radii_is_empty(&scene_buffer->corners)) {
+		if (!fx_corner_radii_is_empty(&scene_buffer->corners)) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(
 				scene_buffer->corners, clipped_region_get_default(),
 				data, entry->x, entry->y);
-			wlr_gles2_render_pass_add_fx_texture(data->render_pass, &tex_options, &fx);
-		} else {
-			wlr_render_pass_add_texture(data->render_pass, &tex_options);
+			tex_options.corners = fx.corners;
 		}
+		wlr_render_pass_add_texture(data->render_pass, &tex_options);
 
 		struct wlr_scene_output_sample_event sample_event = {
 			.output = data->output,
