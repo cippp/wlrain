@@ -99,7 +99,7 @@ struct wlr_gles2_fx_buffers {
 	struct wlr_buffer *effects_buffer_swapped;
 
 	// Copy of the pixels around a re-rendered blur (see
-	// wlr_gles2_render_pass_save_region())
+	// wlr_render_pass_save_region())
 	struct wlr_buffer *saved_pixels_buffer;
 
 	// Cached blurred backdrop of the output (the optimized blur node) plus the
@@ -121,7 +121,7 @@ void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers);
 
 // Whether the output has a cached optimized blur the blur nodes may sample.
 // False until the optimized blur node has rendered its cache once at the
-// output's current size (see wlr_gles2_render_pass_add_optimized_blur()).
+// output's current size (see wlr_render_pass_add_optimized_blur()).
 bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output);
 
 // Optional post-processing of the blurred texture

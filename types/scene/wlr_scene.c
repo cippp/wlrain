@@ -3071,7 +3071,7 @@ cleanup_transforms:
 // nodes are re-rendered too, and collect in blur_padding_region the pixels the
 // re-rendered blur reads but that did not change themselves: they are copied
 // aside before the render and put back after it, so only the damage ends up
-// looking different (see wlr_gles2_render_pass_save_region()).
+// looking different (see wlr_render_pass_save_region()).
 // Whether this frame has a visible blur node (or an optimized blur node, which
 // refreshes its cache by itself when it is dirty). Rendered blur nodes mean the
 // optimized blur cache may have to be refreshed before they sample it, and the
