@@ -62,6 +62,10 @@ struct wlr_render_pass_impl {
 	/* Implementers are also guaranteed that options->box is nonempty */
 	void (*add_rect)(struct wlr_render_pass *pass,
 		const struct wlr_render_rect_options *options);
+	/* Optional: NULL for a renderer that cannot draw a soft shadow. The
+	 * public entry point then draws nothing. */
+	void (*add_box_shadow)(struct wlr_render_pass *pass,
+		const struct wlr_box_shadow_options *options);
 };
 
 struct wlr_render_timer {

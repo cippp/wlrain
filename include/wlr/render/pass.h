@@ -173,4 +173,28 @@ struct wlr_render_rect_options {
 void wlr_render_pass_add_rect(struct wlr_render_pass *render_pass,
 	const struct wlr_render_rect_options *options);
 
+/**
+ * A box shadow: the soft, blurred outline a window casts on what is behind it.
+ *
+ * `base.box` is the box the shadow is cast from, not the area it covers: the
+ * shadow is drawn over that box, grown by the blur on each side, which is why
+ * a caller sizes the node like that (dwl grows the shadow node by the sigma).
+ * The shadow is cut out where `base.clipped_region` is, so it does not show
+ * under the window it belongs to, and `base.corners` rounds it like the window
+ * it belongs to.
+ */
+struct wlr_box_shadow_options {
+	struct wlr_render_rect_options base;
+	/* Standard deviation of the Gaussian falloff, in output buffer pixels.
+	 * Leave 0 for a plain rounded rect (wlr_render_pass_add_box_shadow then
+	 * draws nothing: a shadow without a blur is the box itself). */
+	float blur_sigma;
+};
+
+/**
+ * Render a box shadow. Renderers without a shadow implementation ignore it.
+ */
+void wlr_render_pass_add_box_shadow(struct wlr_render_pass *render_pass,
+	const struct wlr_box_shadow_options *options);
+
 #endif

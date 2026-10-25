@@ -406,10 +406,14 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		fx_from_options(&options->corners, &options->clipped_region, &fx) ? &fx : NULL);
 }
 
+static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+		const struct wlr_box_shadow_options *options);
+
 static const struct wlr_render_pass_impl render_pass_impl = {
 	.submit = render_pass_submit,
 	.add_texture = render_pass_add_texture,
 	.add_rect = render_pass_add_rect,
+	.add_box_shadow = render_pass_add_box_shadow,
 };
 
 void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
@@ -885,8 +889,8 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 	return pass;
 }
 
-void wlr_gles2_render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
-		const struct wlr_gles2_box_shadow_options *options) {
+static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+		const struct wlr_box_shadow_options *options) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 
@@ -906,14 +910,14 @@ void wlr_gles2_render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 	glUniform4f(renderer->shaders.box_shadow.color,
 		color->r, color->g, color->b, color->a);
 
-	const struct fx_corner_fradii *radii = &options->corners;
+	const struct fx_corner_fradii *radii = &options->base.corners;
 	glUniform2f(renderer->shaders.box_shadow.size, box.width, box.height);
 	glUniform2f(renderer->shaders.box_shadow.position, box.x, box.y);
 	glUniform1f(renderer->shaders.box_shadow.blur_sigma, options->blur_sigma);
 	glUniform1f(renderer->shaders.box_shadow.corner_radius,
 		radii->top_left);
 
-	const struct clipped_fregion *clip = &options->clipped_region;
+	const struct clipped_fregion *clip = &options->base.clipped_region;
 	glUniform2f(renderer->shaders.box_shadow.clip_size, clip->area.width, clip->area.height);
 	glUniform2f(renderer->shaders.box_shadow.clip_position, clip->area.x, clip->area.y);
 	glUniform1f(renderer->shaders.box_shadow.clip_radius_top_left, clip->corners.top_left);

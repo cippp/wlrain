@@ -193,6 +193,12 @@ enum wlr_vk_output_transform {
 // clipped-region box and its radii (four vec4s).
 #define WLR_VK_FX_INSTANCE_FLOATS 20
 
+// The shadow pipeline adds a fifth vec4: .x is the Gaussian sigma. It goes in
+// the instance buffer rather than in the push constants for the reason the fx
+// data does - the fragment range is already at 120 of the 128 bytes the spec
+// guarantees - and the instance buffer is written per draw anyway.
+#define WLR_VK_SHADOW_INSTANCE_FLOATS (WLR_VK_FX_INSTANCE_FLOATS + 4)
+
 struct wlr_vk_pipeline_key {
 	struct wlr_vk_pipeline_layout_key layout;
 	enum wlr_vk_shader_source source;
@@ -204,6 +210,10 @@ struct wlr_vk_pipeline_key {
 	// Rounded corners / clipped region: the pipeline takes the extra
 	// per-instance attributes and its shaders run the corner math
 	bool fx;
+
+	// The box shadow pipeline: its own vertex/fragment shaders and one more
+	// per-instance attribute (the sigma). Implies the fx attributes.
+	bool box_shadow;
 };
 
 struct wlr_vk_pipeline {
@@ -324,6 +334,9 @@ struct wlr_vk_renderer {
 	// The same two, compiled with FX defined (see shaders/meson.build)
 	VkShaderModule tex_fx_frag_module;
 	VkShaderModule quad_fx_frag_module;
+	// The analytic box shadow (see shaders/box_shadow.*)
+	VkShaderModule box_shadow_vert_module;
+	VkShaderModule box_shadow_frag_module;
 	VkShaderModule output_module;
 
 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link
