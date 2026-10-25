@@ -324,41 +324,4 @@ void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 	const struct wlr_render_texture_options *options,
 	const struct wlr_gles2_fx_options *fx);
 
-// Blurs whatever is already in the pass' buffer and draws the result over the
-// options->base.dst_box, rounding the result like the fx texture path does.
-// The source of the blur is the current content of that buffer, so the caller
-// has to draw the blur before anything that must not appear in it (dwl keeps
-// the blur node below the surface it blurs the backdrop of).
-struct wlr_gles2_blur_options {
-	struct wlr_render_texture_options base;
-	struct fx_corner_fradii corners;
-	struct clipped_fregion clipped_region;
-	const struct blur_data *blur_data;
-	float blur_strength;
-	// Sample the cached blurred backdrop (the optimized blur node) instead of
-	// re-blurring the framebuffer; with a strength below 1 the clean source is
-	// re-blurred instead.
-	bool use_optimized_blur;
-};
-
-void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
-	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
-
-// Refreshes the cached blurred backdrop of the output: blurs the pass buffer
-// over options->base.dst_box and stores it, together with the clean source, in
-// the optimized blur buffers. Returns true on success.
-bool wlr_gles2_render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
-	const struct wlr_gles2_blur_options *options, struct wlr_output *output);
-
-// Copies the pixels of `region` (framebuffer coordinates) aside, so that
-// wlr_gles2_render_pass_restore_region() can put them back after the blur
-// around them has been re-rendered. The blur samples further out than the box
-// it draws, so re-rendering it costs those pixels their original content even
-// though they did not change; holding a copy of them keeps the result identical
-// outside the damage.
-void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
-	const pixman_region32_t *region, struct wlr_output *output);
-void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
-	const pixman_region32_t *region, struct wlr_output *output);
-
 #endif

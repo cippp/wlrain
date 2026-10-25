@@ -66,6 +66,16 @@ struct wlr_render_pass_impl {
 	 * public entry point then draws nothing. */
 	void (*add_box_shadow)(struct wlr_render_pass *pass,
 		const struct wlr_box_shadow_options *options);
+	/* Optional: NULL for a renderer without a blur. The public entry points
+	 * then draw nothing and report a cache that is not valid. */
+	void (*add_blur)(struct wlr_render_pass *pass,
+		const struct wlr_blur_options *options, struct wlr_output *output);
+	bool (*add_optimized_blur)(struct wlr_render_pass *pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output);
+	void (*save_region)(struct wlr_render_pass *pass,
+		const pixman_region32_t *region, struct wlr_output *output);
+	void (*restore_region)(struct wlr_render_pass *pass,
+		const pixman_region32_t *region, struct wlr_output *output);
 };
 
 struct wlr_render_timer {
