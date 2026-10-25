@@ -622,7 +622,7 @@ static bool fx_is_active(const struct fx_corner_fradii *corners,
 /* The fx parameters that follow the instance rectangle (see common.vert): the
  * box whose corners are rounded, its radii, the clipped-region box and its
  * radii. All in output pixels, which is the space gl_FragCoord is in. */
-static void fill_fx_instance(float *inst, const struct wlr_box *box,
+void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 		const struct fx_corner_fradii *corners,
 		const struct clipped_fregion *clipped_region) {
 	inst[0] = box->x;
@@ -738,7 +738,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			inst[2] = (float)(rect->x2 - rect->x1) / box.width;
 			inst[3] = (float)(rect->y2 - rect->y1) / box.height;
 			if (fx) {
-				fill_fx_instance(inst + 4, &box, &options->corners,
+				vulkan_fill_fx_instance(inst + 4, &box, &options->corners,
 					&options->clipped_region);
 			}
 			if (shadow) {
@@ -1006,7 +1006,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		inst[2] = (float)norm.width;
 		inst[3] = (float)norm.height;
 		if (fx) {
-			fill_fx_instance(inst + 4, &dst_box, &options->corners,
+			vulkan_fill_fx_instance(inst + 4, &dst_box, &options->corners,
 				&options->clipped_region);
 		}
 	}
@@ -1041,11 +1041,36 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	}
 }
 
+static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
+	vulkan_fx_add_blur(get_render_pass(wlr_pass), options, output);
+}
+
+static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
+	return vulkan_fx_add_optimized_blur(get_render_pass(wlr_pass), options,
+		output);
+}
+
+static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	vulkan_fx_save_region(get_render_pass(wlr_pass), region, output);
+}
+
+static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	vulkan_fx_restore_region(get_render_pass(wlr_pass), region, output);
+}
+
 static const struct wlr_render_pass_impl render_pass_impl = {
 	.submit = render_pass_submit,
 	.add_rect = render_pass_add_rect,
 	.add_texture = render_pass_add_texture,
 	.add_box_shadow = render_pass_add_box_shadow,
+	.add_blur = render_pass_add_blur,
+	.add_optimized_blur = render_pass_add_optimized_blur,
+	.save_region = render_pass_save_region,
+	.restore_region = render_pass_restore_region,
 };
 
 
