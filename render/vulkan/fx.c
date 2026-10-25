@@ -510,16 +510,15 @@ static bool pass_suspend(struct wlr_vk_render_pass *pass) {
 	}
 
 	VkCommandBuffer cb = pass->command_buffer->vk;
-	VkImage blend = pass->render_buffer->two_pass.blend_image;
 
+	// The two-pass render pass has two subpasses: the scene is drawn into
+	// the blend image in subpass 0 and subpass 1 blends it to the output.
+	// vkCmdEndRenderPass() is only legal from the final subpass, so advance
+	// to subpass 1 first. This also leaves the blend image in
+	// SHADER_READ_ONLY_OPTIMAL (its layout as an input attachment in
+	// subpass 1), which is exactly what the effects need to sample it.
+	vkCmdNextSubpass(cb, VK_SUBPASS_CONTENTS_INLINE);
 	vkCmdEndRenderPass(cb);
-
-	vulkan_change_layout(cb, blend,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
 	return true;
 }
