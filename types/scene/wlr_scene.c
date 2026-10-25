@@ -3482,9 +3482,15 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
 		&render_data.damage);
 
+	// The blur is a feature of the render pass: the renderers that can read
+	// their own composition back implement its hooks (GLES2 and Vulkan do,
+	// pixman does not)
+	bool renderer_has_blur = render_pass->impl->add_blur != NULL &&
+		render_pass->impl->save_region != NULL;
+
 	// Decided from the render list before anything is rendered: the optimized
 	// blur cache is drawn below the nodes that sample it
-	render_data.has_blur = wlr_renderer_is_gles2(output->renderer) &&
+	render_data.has_blur = renderer_has_blur &&
 		scene_output_has_blur(scene_output, list_data, list_len);
 
 	// A blur node re-reads the pixels it already drew around it, so damage next
@@ -3495,7 +3501,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	pixman_region32_t blur_padding_region;
 	pixman_region32_init(&blur_padding_region);
 	bool compensate_blur = false;
-	if (wlr_renderer_is_gles2(output->renderer)) {
+	if (renderer_has_blur) {
 		const pixman_box32_t buffer_box = {
 			.x1 = 0, .y1 = 0, .x2 = buffer->width, .y2 = buffer->height,
 		};

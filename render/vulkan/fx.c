@@ -1,0 +1,1204 @@
+/*
+ * Effects that read back what the render pass has drawn so far: the blur, the
+ * cached (optimized) blur and the save/restore of a region around a redraw.
+ *
+ * GLES2 reads the framebuffer it is drawing into, which Vulkan does not allow:
+ * an attachment cannot be sampled while it is bound for rendering. The two-pass
+ * render pass already keeps the composition in a 16F blend image (see
+ * vulkan_setup_two_pass_framebuffer), so a blur suspends the render pass, reads
+ * the blend image as a texture, runs the chain in offscreen images and then
+ * draws the result back into the blend image. The command buffer keeps
+ * recording: the pass is ended and begun again on the same buffer, with LOAD,
+ * so nothing that was already drawn is lost.
+ *
+ * The chain itself is the dual-Kawase filter of render/gles2/shaders/blur*.frag
+ * ported one to one (see shaders/blur*.frag): every image is the size of the
+ * target, the downsampling comes from sampling at twice the written position,
+ * and the clip is scaled per level.
+ *
+ * The renderer only takes this path for the two-pass render pass, whose blend
+ * image is created with VK_IMAGE_USAGE_SAMPLED_BIT. The one-pass paths render
+ * straight onto the output image, which the compositor allocates without a
+ * sampled usage, so a blur there is skipped instead of failing the frame.
+ */
+
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pixman.h>
+#include <wlr/render/pass.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/util/addon.h>
+#include <wlr/util/box.h>
+#include <wlr/util/log.h>
+#include <wlr/util/region.h>
+
+#include "render/vulkan.h"
+#include "util/matrix.h"
+
+#define FX_FORMAT VK_FORMAT_R16G16B16A16_SFLOAT
+
+static const struct wlr_addon_interface fx_addon_impl;
+
+/* An offscreen image the effects render into, with everything needed to draw
+ * into it and to sample it. The images stay in VK_IMAGE_LAYOUT_GENERAL (the
+ * layout wlroots keeps imported buffers in), so a chain step only needs a
+ * barrier, never a transition. */
+struct wlr_vk_fx_target {
+	VkImage image;
+	VkImageView view;
+	VkDeviceMemory memory;
+	VkFramebuffer framebuffer;
+	VkDescriptorSet ds;
+	struct wlr_vk_descriptor_pool *ds_pool;
+	bool transitioned;
+};
+
+/* Everything the effects need for one output, attached to it with a wlr_addon
+ * so it is destroyed with the output the way the GLES2 buffers are. */
+struct wlr_vk_fx {
+	struct wlr_vk_renderer *renderer;
+	struct wlr_addon addon;
+
+	int width, height;
+
+	/* The chain ping-pongs between these two */
+	struct wlr_vk_fx_target chain[2];
+	/* Copy of a region around a redraw (wlr_render_pass_save_region) */
+	struct wlr_vk_fx_target saved;
+	/* The cached blurred backdrop and the clean source for a partial re-blur */
+	struct wlr_vk_fx_target optimized_blur;
+	struct wlr_vk_fx_target optimized_no_blur;
+	bool optimized_valid;
+
+	VkRenderPass render_pass;
+	struct wlr_vk_pipeline_layout *layout;
+	VkPipeline pipe_down;
+	VkPipeline pipe_up;
+	VkPipeline pipe_effects;
+	/* The same state with the plain texture shader: copies a region */
+	VkPipeline pipe_copy;
+};
+
+static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
+	struct wlr_output *output, int width, int height);
+
+/* struct wlr_vk_frag_blur_pcr_data: the parameters of a chain step, in the
+ * texture pipeline's fragment push constant range (48 bytes into it, where the
+ * color matrix of a texture draw would be). See shaders/blur1.frag. */
+struct wlr_vk_frag_blur_pcr_data {
+	float radius;
+	float _padding;
+	float halfpixel[2];
+	float uv_min[2];
+	float uv_max[2];
+};
+
+/* struct wlr_vk_frag_blur_effects_pcr_data: brightness, contrast, saturation,
+ * noise, at the same offsets. See shaders/blur_effects.frag. */
+struct wlr_vk_frag_blur_effects_pcr_data {
+	float brightness;
+	float contrast;
+	float saturation;
+	float noise;
+};
+
+static struct wlr_vk_fx *get_fx(struct wlr_addon *addon) {
+	struct wlr_vk_fx *fx;
+	return wl_container_of(addon, fx, addon);
+}
+
+/* ---- images ---- */
+
+/* The blend image of the render buffer, as a texture the effects can sample. The
+ * set lives with the buffer: freeing it while a recorded draw still binds it
+ * would let the pool hand it out again before the GPU is done with it. */
+static VkDescriptorSet blend_sampled_set(struct wlr_vk_fx *fx,
+		struct wlr_vk_render_buffer *buffer) {
+	if (buffer->two_pass.blend_sampled_set != VK_NULL_HANDLE) {
+		return buffer->two_pass.blend_sampled_set;
+	}
+
+	VkDescriptorSet ds;
+	struct wlr_vk_descriptor_pool *pool = vulkan_alloc_texture_ds(fx->renderer,
+		fx->layout->ds, &ds);
+	if (pool == NULL) {
+		wlr_log(WLR_ERROR, "Failed to allocate the blur's source descriptor");
+		return VK_NULL_HANDLE;
+	}
+
+	VkDescriptorImageInfo image_info = {
+		.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		.imageView = buffer->two_pass.blend_image_view,
+		.sampler = VK_NULL_HANDLE,
+	};
+	VkWriteDescriptorSet write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.dstSet = ds,
+		.dstBinding = 0,
+		.pImageInfo = &image_info,
+	};
+	vkUpdateDescriptorSets(fx->renderer->dev->dev, 1, &write, 0, NULL);
+
+	buffer->two_pass.blend_sampled_set = ds;
+	buffer->two_pass.blend_sampled_pool = pool;
+	return ds;
+}
+
+static void destroy_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target) {
+	VkDevice dev = fx->renderer->dev->dev;
+
+	if (target->framebuffer != VK_NULL_HANDLE) {
+		vkDestroyFramebuffer(dev, target->framebuffer, NULL);
+	}
+	if (target->ds != VK_NULL_HANDLE) {
+		vulkan_free_ds(fx->renderer, target->ds_pool, target->ds);
+	}
+	if (target->view != VK_NULL_HANDLE) {
+		vkDestroyImageView(dev, target->view, NULL);
+	}
+	if (target->image != VK_NULL_HANDLE) {
+		vkDestroyImage(dev, target->image, NULL);
+	}
+	if (target->memory != VK_NULL_HANDLE) {
+		vkFreeMemory(dev, target->memory, NULL);
+	}
+
+	*target = (struct wlr_vk_fx_target){0};
+}
+
+static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target) {
+	struct wlr_vk_renderer *renderer = fx->renderer;
+	VkDevice dev = renderer->dev->dev;
+	VkResult res;
+
+	*target = (struct wlr_vk_fx_target){0};
+
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = FX_FORMAT,
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.extent = (VkExtent3D) { .width = fx->width, .height = fx->height, .depth = 1 },
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+	};
+
+	res = vkCreateImage(dev, &image_info, NULL, &target->image);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkCreateImage (effect target)", res);
+		return false;
+	}
+
+	VkMemoryRequirements mem_reqs;
+	vkGetImageMemoryRequirements(dev, target->image, &mem_reqs);
+
+	int mem_type = vulkan_find_mem_type(renderer->dev,
+		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem_reqs.memoryTypeBits);
+	if (mem_type < 0) {
+		wlr_log(WLR_ERROR, "Failed to find a memory type for an effect target");
+		destroy_target(fx, target);
+		return false;
+	}
+
+	VkMemoryAllocateInfo mem_info = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = mem_reqs.size,
+		.memoryTypeIndex = mem_type,
+	};
+
+	res = vkAllocateMemory(dev, &mem_info, NULL, &target->memory);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkAllocateMemory (effect target)", res);
+		destroy_target(fx, target);
+		return false;
+	}
+
+	res = vkBindImageMemory(dev, target->image, target->memory, 0);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkBindImageMemory (effect target)", res);
+		destroy_target(fx, target);
+		return false;
+	}
+
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = target->image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = FX_FORMAT,
+		.subresourceRange = (VkImageSubresourceRange) {
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.levelCount = 1,
+			.layerCount = 1,
+		},
+	};
+
+	res = vkCreateImageView(dev, &view_info, NULL, &target->view);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkCreateImageView (effect target)", res);
+		destroy_target(fx, target);
+		return false;
+	}
+
+	VkFramebufferCreateInfo fb_info = {
+		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+		.renderPass = fx->render_pass,
+		.attachmentCount = 1,
+		.pAttachments = &target->view,
+		.width = fx->width,
+		.height = fx->height,
+		.layers = 1,
+	};
+
+	res = vkCreateFramebuffer(dev, &fb_info, NULL, &target->framebuffer);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkCreateFramebuffer (effect target)", res);
+		destroy_target(fx, target);
+		return false;
+	}
+
+	target->ds_pool = vulkan_alloc_texture_ds(renderer, fx->layout->ds, &target->ds);
+	if (target->ds_pool == NULL) {
+		wlr_log(WLR_ERROR, "Failed to allocate an effect target descriptor");
+		destroy_target(fx, target);
+		return false;
+	}
+
+	VkDescriptorImageInfo image_info_ds = {
+		.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.imageView = target->view,
+		.sampler = VK_NULL_HANDLE,
+	};
+	VkWriteDescriptorSet ds_write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.dstSet = target->ds,
+		.dstBinding = 0,
+		.pImageInfo = &image_info_ds,
+	};
+	vkUpdateDescriptorSets(dev, 1, &ds_write, 0, NULL);
+
+	return true;
+}
+
+/* The image is created with an undefined layout; the first time it is used it
+ * is moved to the layout the effect render pass expects. */
+static void target_ensure_ready(struct wlr_vk_fx *fx,
+		struct wlr_vk_fx_target *target, VkCommandBuffer cb) {
+	if (target->transitioned) {
+		return;
+	}
+	target->transitioned = true;
+
+	vulkan_change_layout(cb, target->image,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+		VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+		VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
+
+/* Makes what a step drew available to the next step, which samples it */
+static void target_publish(VkCommandBuffer cb, struct wlr_vk_fx_target *target) {
+	vulkan_change_layout(cb, target->image,
+		VK_IMAGE_LAYOUT_GENERAL,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		VK_ACCESS_SHADER_READ_BIT);
+}
+
+/* ---- render pass and pipelines ---- */
+
+static bool create_render_pass(struct wlr_vk_fx *fx) {
+	VkDevice dev = fx->renderer->dev->dev;
+
+	VkAttachmentDescription attachment = {
+		.format = FX_FORMAT,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+		.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+		.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+		.initialLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.finalLayout = VK_IMAGE_LAYOUT_GENERAL,
+	};
+
+	VkAttachmentReference color_ref = {
+		.attachment = 0,
+		.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	};
+
+	VkSubpassDescription subpass = {
+		.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &color_ref,
+	};
+
+	VkSubpassDependency deps[] = {
+		{
+			.srcSubpass = VK_SUBPASS_EXTERNAL,
+			.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+				VK_ACCESS_SHADER_READ_BIT,
+			.dstSubpass = 0,
+			.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+				VK_ACCESS_SHADER_READ_BIT,
+		},
+		{
+			.srcSubpass = 0,
+			.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+			.dstSubpass = VK_SUBPASS_EXTERNAL,
+			.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+			.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+		},
+	};
+
+	VkRenderPassCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &attachment,
+		.subpassCount = 1,
+		.pSubpasses = &subpass,
+		.dependencyCount = sizeof(deps) / sizeof(deps[0]),
+		.pDependencies = deps,
+	};
+
+	VkResult res = vkCreateRenderPass(dev, &info, NULL, &fx->render_pass);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkCreateRenderPass (effects)", res);
+		return false;
+	}
+
+	return true;
+}
+
+/* The chain steps share everything but the fragment shader: a single quad per
+ * instance, no blending (each step replaces its target). */
+static VkPipeline create_fx_pipeline(struct wlr_vk_fx *fx,
+		VkShaderModule frag_module, const VkSpecializationInfo *spec) {
+	struct wlr_vk_renderer *renderer = fx->renderer;
+	VkDevice dev = renderer->dev->dev;
+
+	static const VkVertexInputBindingDescription binding = {
+		.binding = 0,
+		.stride = sizeof(float) * 4,
+		.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+	};
+	static const VkVertexInputAttributeDescription attribute = {
+		.location = 0,
+		.binding = 0,
+		.format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = 0,
+	};
+	VkPipelineVertexInputStateCreateInfo vertex_input = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+		.vertexBindingDescriptionCount = 1,
+		.pVertexBindingDescriptions = &binding,
+		.vertexAttributeDescriptionCount = 1,
+		.pVertexAttributeDescriptions = &attribute,
+	};
+
+	VkPipelineShaderStageCreateInfo stages[] = {
+		{
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_VERTEX_BIT,
+			.module = renderer->vert_module,
+			.pName = "main",
+		},
+		{
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+			.module = frag_module,
+			.pName = "main",
+			.pSpecializationInfo = spec,
+		},
+	};
+
+	VkPipelineInputAssemblyStateCreateInfo assembly = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
+	};
+
+	VkPipelineRasterizationStateCreateInfo rasterization = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+		.polygonMode = VK_POLYGON_MODE_FILL,
+		.cullMode = VK_CULL_MODE_NONE,
+		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+		.lineWidth = 1.f,
+	};
+
+	VkPipelineColorBlendAttachmentState blend_attachment = {
+		.blendEnable = VK_FALSE,
+		.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+			VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+	};
+
+	VkPipelineColorBlendStateCreateInfo blend = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &blend_attachment,
+	};
+
+	VkPipelineMultisampleStateCreateInfo multisample = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+	};
+
+	VkPipelineViewportStateCreateInfo viewport = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+		.viewportCount = 1,
+		.scissorCount = 1,
+	};
+
+	VkDynamicState dyn_states[] = {
+		VK_DYNAMIC_STATE_VIEWPORT,
+		VK_DYNAMIC_STATE_SCISSOR,
+	};
+	VkPipelineDynamicStateCreateInfo dynamic = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+		.dynamicStateCount = sizeof(dyn_states) / sizeof(dyn_states[0]),
+		.pDynamicStates = dyn_states,
+	};
+
+	VkGraphicsPipelineCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+		.layout = fx->layout->vk,
+		.renderPass = fx->render_pass,
+		.subpass = 0,
+		.stageCount = sizeof(stages) / sizeof(stages[0]),
+		.pStages = stages,
+		.pVertexInputState = &vertex_input,
+		.pInputAssemblyState = &assembly,
+		.pRasterizationState = &rasterization,
+		.pColorBlendState = &blend,
+		.pMultisampleState = &multisample,
+		.pViewportState = &viewport,
+		.pDynamicState = &dynamic,
+	};
+
+	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkResult res = vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &info, NULL,
+		&pipeline);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkCreateGraphicsPipelines (effects)", res);
+		return VK_NULL_HANDLE;
+	}
+
+	return pipeline;
+}
+
+/* ---- the pass-facing suspend/resume ---- */
+
+/* Ends the pass' render pass so that its target can be read. Only the two-pass
+ * render pass is handled: its target is the blend image, which the pass owns
+ * and which the effects can sample. */
+static bool pass_suspend(struct wlr_vk_render_pass *pass) {
+	if (!pass->two_pass) {
+		return false;
+	}
+
+	VkCommandBuffer cb = pass->command_buffer->vk;
+	VkImage blend = pass->render_buffer->two_pass.blend_image;
+
+	vkCmdEndRenderPass(cb);
+
+	vulkan_change_layout(cb, blend,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+	return true;
+}
+
+/* Re-opens the render pass the pass was drawing with, with LOAD: what was drawn
+ * before the suspension is still there. The blend image comes back as the color
+ * attachment it was, so the two-pass render pass finds the layout it expects. */
+static void pass_resume(struct wlr_vk_render_pass *pass) {
+	VkCommandBuffer cb = pass->command_buffer->vk;
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+
+	vulkan_change_layout(cb, buffer->two_pass.blend_image,
+		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+	VkRenderPassBeginInfo begin_info = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+		.renderPass = pass->render_setup->render_pass,
+		.framebuffer = pass->render_buffer_out->framebuffer,
+		.renderArea = {
+			.extent = { .width = buffer->wlr_buffer->width,
+				.height = buffer->wlr_buffer->height },
+		},
+	};
+	vkCmdBeginRenderPass(cb, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
+
+	// The render pass invalidated the pipeline and the viewport
+	pass->bound_pipeline = VK_NULL_HANDLE;
+	vkCmdSetViewport(cb, 0, 1, &(VkViewport){
+		.width = buffer->wlr_buffer->width,
+		.height = buffer->wlr_buffer->height,
+		.maxDepth = 1,
+	});
+	VkRect2D rect = { .extent = { .width = buffer->wlr_buffer->width,
+		.height = buffer->wlr_buffer->height } };
+	vkCmdSetScissor(cb, 0, 1, &rect);
+}
+
+/* The matrix of the whole buffer, in the same space the pass uses for its own
+ * draws (see pack_proj_matrix) */
+static void full_buffer_matrix(struct wlr_vk_render_pass *pass,
+		float packed[6]) {
+	struct wlr_box box = {
+		.width = pass->render_buffer->wlr_buffer->width,
+		.height = pass->render_buffer->wlr_buffer->height,
+	};
+
+	float proj[9], matrix[9];
+	wlr_matrix_identity(proj);
+	wlr_matrix_project_box(matrix, &box, WL_OUTPUT_TRANSFORM_NORMAL, proj);
+	wlr_matrix_multiply(matrix, pass->projection, matrix);
+
+	for (int i = 0; i < 6; i++) {
+		packed[i] = matrix[i];
+	}
+}
+
+/* Writes one instance per clip rectangle and draws them. The effect shaders
+ * cover the part of the buffer that holds valid data; the instance rectangle is
+ * in the normalized space common.vert expects, so uv ends up being that same
+ * position in the buffer. */
+static bool draw_instances(VkCommandBuffer cb, struct wlr_vk_renderer *renderer,
+		VkPipelineLayout layout, VkPipeline pipeline, VkDescriptorSet ds,
+		int width, int height, const float packed_proj[6],
+		const void *frag_data, size_t frag_size,
+		const pixman_region32_t *clip) {
+	int rects_len;
+	const pixman_box32_t *rects = pixman_region32_rectangles(
+		(pixman_region32_t *)clip, &rects_len);
+	if (rects_len == 0) {
+		return true;
+	}
+
+	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
+		rects_len * 4 * sizeof(float), 16);
+	if (span.buffer == NULL) {
+		return false;
+	}
+
+	float *data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
+	for (int i = 0; i < rects_len; i++) {
+		const pixman_box32_t *rect = &rects[i];
+		float *inst = data + i * 4;
+		inst[0] = (float)rect->x1 / width;
+		inst[1] = (float)rect->y1 / height;
+		inst[2] = (float)(rect->x2 - rect->x1) / width;
+		inst[3] = (float)(rect->y2 - rect->y1) / height;
+	}
+
+	struct wlr_vk_vert_pcr_data vert = {
+		.uv_off = { 0, 0 },
+		.uv_size = { 1, 1 },
+	};
+	memcpy(vert.proj_packed, packed_proj, sizeof(vert.proj_packed));
+
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+		&ds, 0, NULL);
+	vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+		sizeof(vert), &vert);
+	vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert),
+		frag_size, frag_data);
+
+	VkDeviceSize offset = span.offset;
+	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
+	vkCmdDraw(cb, 4, rects_len, 0, 0);
+	return true;
+}
+
+/* One draw into one of the offscreen images, replacing its content */
+static bool fx_draw(struct wlr_vk_fx *fx, struct wlr_vk_render_pass *pass,
+		struct wlr_vk_fx_target *target, VkPipeline pipeline,
+		VkDescriptorSet source_ds, const float packed_proj[6],
+		const void *frag_data, size_t frag_size,
+		const pixman_region32_t *clip) {
+	VkCommandBuffer cb = pass->command_buffer->vk;
+
+	target_ensure_ready(fx, target, cb);
+
+	VkRenderPassBeginInfo begin_info = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+		.renderPass = fx->render_pass,
+		.framebuffer = target->framebuffer,
+		.renderArea = { .extent = { .width = fx->width, .height = fx->height } },
+	};
+	vkCmdBeginRenderPass(cb, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
+	vkCmdSetViewport(cb, 0, 1, &(VkViewport){
+		.width = fx->width,
+		.height = fx->height,
+		.maxDepth = 1,
+	});
+	VkRect2D scissor = { .extent = { .width = fx->width, .height = fx->height } };
+	vkCmdSetScissor(cb, 0, 1, &scissor);
+
+	bool ok = draw_instances(cb, fx->renderer, fx->layout->vk, pipeline,
+		source_ds, fx->width, fx->height, packed_proj, frag_data, frag_size, clip);
+
+	vkCmdEndRenderPass(cb);
+	target_publish(cb, target);
+	return ok;
+}
+
+/* The parameters of a chain step at the source level `src_level` (see
+ * blur_step() in render/gles2/pass.c, which passes the same values). */
+static struct wlr_vk_frag_blur_pcr_data blur_step_params(struct wlr_vk_fx *fx,
+		const struct blur_data *blur_data, int src_level, bool downsample) {
+	float width = fx->width, height = fx->height;
+	// blur1 reads two texels per written texel, blur2 half a texel
+	float divisor = downsample ? 2.0f : -2.0f;
+	float level = (float)(1 << src_level);
+
+	return (struct wlr_vk_frag_blur_pcr_data){
+		.radius = blur_data->radius,
+		.halfpixel = {
+			0.5f / (width / divisor),
+			0.5f / (height / divisor),
+		},
+		// Clamp the samples to the level that has been rendered so far, so the
+		// edges of the buffer are extended instead of sampling stale contents
+		.uv_min = { 0.5f / width, 0.5f / height },
+		.uv_max = {
+			(ceilf(width / level) - 0.5f) / width,
+			(ceilf(height / level) - 0.5f) / height,
+		},
+	};
+}
+
+/* Runs the dual-Kawase chain starting from an image that is already readable
+ * and returns the image holding the blurred result, or NULL. */
+static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
+		struct wlr_vk_render_pass *pass, VkDescriptorSet source_ds,
+		const struct blur_data *blur_data, const pixman_region32_t *clip) {
+	float proj[6];
+	full_buffer_matrix(pass, proj);
+
+	pixman_region32_t scaled;
+	pixman_region32_init(&scaled);
+
+	// Every step writes into the buffer the previous one did not read, the way
+	// the GLES2 chain ping-pongs between its two effect buffers
+	struct wlr_vk_fx_target *current = NULL;
+	VkDescriptorSet current_ds = source_ds;
+
+	for (int i = 0; i < blur_data->num_passes; i++) {
+		struct wlr_vk_fx_target *target = current == &fx->chain[0]
+			? &fx->chain[1] : &fx->chain[0];
+		struct wlr_vk_frag_blur_pcr_data params =
+			blur_step_params(fx, blur_data, i, true);
+
+		wlr_region_scale(&scaled, clip, 1.0f / (1 << (i + 1)));
+		if (!fx_draw(fx, pass, target, fx->pipe_down, current_ds, proj,
+				&params, sizeof(params), &scaled)) {
+			pixman_region32_fini(&scaled);
+			return NULL;
+		}
+		current = target;
+		current_ds = target->ds;
+	}
+
+	for (int i = blur_data->num_passes - 1; i >= 0; i--) {
+		struct wlr_vk_fx_target *target = current == &fx->chain[0]
+			? &fx->chain[1] : &fx->chain[0];
+		struct wlr_vk_frag_blur_pcr_data params =
+			blur_step_params(fx, blur_data, i + 1, false);
+
+		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
+		if (!fx_draw(fx, pass, target, fx->pipe_up, current_ds, proj,
+				&params, sizeof(params), &scaled)) {
+			pixman_region32_fini(&scaled);
+			return NULL;
+		}
+		current = target;
+		current_ds = target->ds;
+	}
+
+	pixman_region32_fini(&scaled);
+
+	if (blur_data_should_parameters_blur_effects((struct blur_data *)blur_data)) {
+		struct wlr_vk_fx_target *target = current == &fx->chain[0]
+			? &fx->chain[1] : &fx->chain[0];
+		struct wlr_vk_frag_blur_effects_pcr_data params = {
+			.brightness = blur_data->brightness,
+			.contrast = blur_data->contrast,
+			.saturation = blur_data->saturation,
+			.noise = blur_data->noise,
+		};
+
+		if (!fx_draw(fx, pass, target, fx->pipe_effects, current_ds, proj,
+				&params, sizeof(params), clip)) {
+			return NULL;
+		}
+		current = target;
+	}
+
+	return current;
+}
+
+/* ---- drawing back into the pass ---- */
+
+/* Draws an image over the whole of the pass' target, one to one. The record of
+ * what was written goes to the pass' updated region, so the blend-to-output
+ * subpass redraws it. */
+static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
+		VkDescriptorSet source_ds, const pixman_region32_t *clip,
+		enum wlr_render_blend_mode blend_mode,
+		const struct fx_corner_fradii *corners,
+		const struct clipped_fregion *clipped_region,
+		const struct wlr_box *fx_box) {
+	struct wlr_vk_renderer *renderer = pass->renderer;
+	VkCommandBuffer cb = pass->command_buffer->vk;
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+	int width = buffer->wlr_buffer->width;
+	int height = buffer->wlr_buffer->height;
+
+	bool use_fx = corners != NULL &&
+		(!fx_corner_fradii_is_empty(corners) ||
+			clipped_fregion_is_valid(clipped_region));
+
+	struct wlr_vk_pipeline *pipe = setup_get_or_create_pipeline(pass->render_setup,
+		&(struct wlr_vk_pipeline_key) {
+			.source = WLR_VK_SHADER_SOURCE_TEXTURE,
+			.layout = { .filter_mode = WLR_SCALE_FILTER_BILINEAR },
+			// Rounded corners need blending to punch holes in the
+			// destination, exactly like a rounded texture
+			.blend_mode = use_fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : blend_mode,
+			.texture_transform = WLR_VK_TEXTURE_TRANSFORM_IDENTITY,
+			.fx = use_fx,
+		});
+	if (pipe == NULL) {
+		pass->failed = true;
+		return;
+	}
+
+	VkDescriptorSet ds = source_ds;
+
+	int rects_len;
+	const pixman_box32_t *rects = pixman_region32_rectangles(
+		(pixman_region32_t *)clip, &rects_len);
+	if (rects_len == 0) {
+		return;
+	}
+
+	const size_t instance_floats = use_fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
+	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
+		rects_len * instance_floats * sizeof(float), 16);
+	if (span.buffer == NULL) {
+		pass->failed = true;
+		return;
+	}
+
+	float *data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
+	for (int i = 0; i < rects_len; i++) {
+		const pixman_box32_t *rect = &rects[i];
+		float *inst = data + i * instance_floats;
+		inst[0] = (float)rect->x1 / width;
+		inst[1] = (float)rect->y1 / height;
+		inst[2] = (float)(rect->x2 - rect->x1) / width;
+		inst[3] = (float)(rect->y2 - rect->y1) / height;
+		if (use_fx) {
+			vulkan_fill_fx_instance(inst + 4, fx_box, corners, clipped_region);
+		}
+		if (pass->two_pass) {
+			rect_union_add(&pass->updated_region, rect);
+		}
+	}
+
+	float proj[6];
+	full_buffer_matrix(pass, proj);
+
+	struct wlr_vk_vert_pcr_data vert = {
+		.uv_off = { 0, 0 },
+		.uv_size = { 1, 1 },
+	};
+	memcpy(vert.proj_packed, proj, sizeof(vert.proj_packed));
+
+	// The image is drawn one to one and is already in the pass' color space
+	struct wlr_vk_frag_texture_pcr_data frag = {
+		.alpha = 1.0f,
+		.luminance_multiplier = 1.0f,
+	};
+	frag.matrix[0][0] = frag.matrix[1][1] = frag.matrix[2][2] = 1.0f;
+
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->vk);
+	pass->bound_pipeline = pipe->vk;
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->layout->vk,
+		0, 1, &ds, 0, NULL);
+	vkCmdPushConstants(cb, pipe->layout->vk, VK_SHADER_STAGE_VERTEX_BIT, 0,
+		sizeof(vert), &vert);
+	vkCmdPushConstants(cb, pipe->layout->vk, VK_SHADER_STAGE_FRAGMENT_BIT,
+		sizeof(vert), sizeof(frag), &frag);
+
+	VkDeviceSize offset = span.offset;
+	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
+	vkCmdDraw(cb, 4, rects_len, 0, 0);
+}
+
+/* Copies a region of the pass' target into one of the offscreen images */
+static bool copy_region_to_target(struct wlr_vk_fx *fx,
+		struct wlr_vk_render_pass *pass, struct wlr_vk_fx_target *target,
+		VkDescriptorSet source_ds, const pixman_region32_t *region) {
+	float proj[6];
+	full_buffer_matrix(pass, proj);
+
+	struct wlr_vk_frag_texture_pcr_data frag = {
+		.alpha = 1.0f,
+		.luminance_multiplier = 1.0f,
+	};
+	frag.matrix[0][0] = frag.matrix[1][1] = frag.matrix[2][2] = 1.0f;
+
+	return fx_draw(fx, pass, target, fx->pipe_copy, source_ds, proj,
+		&frag, sizeof(frag), region);
+}
+
+/* ---- the effects the pass asks for ---- */
+
+void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
+	struct wlr_vk_renderer *renderer = pass->renderer;
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+	int width = buffer->wlr_buffer->width;
+	int height = buffer->wlr_buffer->height;
+
+	// A blur with 0 passes or radius is disabled entirely: no offscreen image
+	// is touched and the pass keeps going exactly as without the effect
+	struct blur_data blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, options->blur_strength);
+	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+		return;
+	}
+
+	// The effects read the composition back from the blend image, which only
+	// the two-pass render pass has. The one-pass paths render straight onto the
+	// output image, allocated by the compositor without a sampled usage: there
+	// is no blur there, and the pass keeps drawing as if it was disabled.
+	if (!pass->two_pass) {
+		return;
+	}
+
+	struct wlr_vk_fx *fx = fx_try_get(renderer, output, width, height);
+	if (fx == NULL) {
+		return;
+	}
+
+	// The blur reads pixels from further out than the node it is drawn for, so
+	// the region that has to be valid is the clip expanded by the blur size
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	if (options->base.clip != NULL) {
+		pixman_region32_copy(&damage, options->base.clip);
+	} else {
+		pixman_region32_init_rect(&damage, 0, 0, width, height);
+	}
+	wlr_region_expand(&damage, &damage, blur_data_calc_size(&blur_data));
+	pixman_region32_intersect_rect(&damage, &damage, 0, 0, width, height);
+
+	if (pixman_region32_not_empty(&damage) && pass_suspend(pass)) {
+		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+
+		// The optimized blur is a cached blurred backdrop: at full strength
+		// just sample it; at a partial strength re-blur its clean source, so
+		// the result stays what the cached backdrop was made of
+		bool use_optimized = options->use_optimized_blur && fx->optimized_valid;
+
+		struct wlr_vk_fx_target *result = NULL;
+		if (use_optimized && options->blur_strength >= 1.0f) {
+			result = &fx->optimized_blur;
+		} else if (use_optimized) {
+			result = run_chain(fx, pass, fx->optimized_no_blur.ds, &blur_data,
+				&damage);
+		} else if (blend_ds != VK_NULL_HANDLE) {
+			result = run_chain(fx, pass, blend_ds, &blur_data, &damage);
+		}
+
+		pass_resume(pass);
+
+		if (result != NULL) {
+			// The blurred copy of the buffer, rounded and cut like the node it
+			// is drawn for: the corners are relative to the node's box, not to
+			// the buffer that is drawn, exactly like the GLES2 path
+			pixman_region32_t full;
+			const pixman_region32_t *clip = options->base.clip;
+			if (clip == NULL) {
+				pixman_region32_init_rect(&full, 0, 0, width, height);
+				clip = &full;
+			}
+
+			draw_image_in_pass(pass, result->ds, clip,
+				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
+				&options->base.clipped_region, &options->base.dst_box);
+
+			if (options->base.clip == NULL) {
+				pixman_region32_fini(&full);
+			}
+		}
+	}
+
+	pixman_region32_fini(&damage);
+}
+
+bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+	int width = buffer->wlr_buffer->width;
+	int height = buffer->wlr_buffer->height;
+
+	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output, width, height);
+	if (fx == NULL) {
+		return false;
+	}
+
+	struct blur_data blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, 1.0f);
+	if (!is_scene_blur_enabled(&blur_data)) {
+		return false;
+	}
+
+	struct wlr_box box;
+	wlr_render_texture_options_get_dst_box(&options->base, &box);
+	if (wlr_box_empty(&box)) {
+		return false;
+	}
+
+	pixman_region32_t clip;
+	pixman_region32_init_rect(&clip, box.x, box.y, box.width, box.height);
+
+	bool ok = false;
+	if (pass_suspend(pass)) {
+		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+
+		struct wlr_vk_fx_target *blurred =
+			blend_ds == VK_NULL_HANDLE ? NULL :
+			run_chain(fx, pass, blend_ds, &blur_data, &clip);
+
+		// The blurred backdrop, and the clean source for a partial re-blur
+		ok = blurred != NULL &&
+			copy_region_to_target(fx, pass, &fx->optimized_blur,
+				blurred->ds, &clip) &&
+			copy_region_to_target(fx, pass, &fx->optimized_no_blur,
+				blend_ds, &clip);
+		if (ok) {
+			// The source is copied before the cached backdrop is sampled, so
+			// both are in the chain's images by now
+			fx->optimized_valid = true;
+		}
+
+		pass_resume(pass);
+	}
+
+	if (!ok) {
+		// The cache holds no backdrop the blur nodes could sample
+		fx->optimized_valid = false;
+	}
+
+	pixman_region32_fini(&clip);
+	return ok;
+}
+
+void vulkan_fx_save_region(struct wlr_vk_render_pass *pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	if (!pass->two_pass) {
+		return;
+	}
+
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+
+	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output,
+		buffer->wlr_buffer->width, buffer->wlr_buffer->height);
+	if (fx == NULL) {
+		return;
+	}
+
+	if (pass_suspend(pass)) {
+		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+		if (blend_ds != VK_NULL_HANDLE) {
+			copy_region_to_target(fx, pass, &fx->saved, blend_ds, region);
+		}
+		pass_resume(pass);
+	}
+}
+
+void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	if (!pass->two_pass) {
+		return;
+	}
+
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+
+	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output,
+		buffer->wlr_buffer->width, buffer->wlr_buffer->height);
+	if (fx == NULL) {
+		return;
+	}
+
+	// Replacing what is there, not blending into it: the copy is the content
+	// the region had before the redraw
+	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
+		NULL, NULL, NULL);
+}
+
+/* ---- per-output state ---- */
+
+static bool fx_setup(struct wlr_vk_fx *fx) {
+	fx->layout = get_or_create_pipeline_layout(fx->renderer,
+		&(struct wlr_vk_pipeline_layout_key) {
+			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+		});
+	if (fx->layout == NULL) {
+		return false;
+	}
+
+	if (!create_render_pass(fx)) {
+		return false;
+	}
+
+	fx->pipe_down = create_fx_pipeline(fx, fx->renderer->blur_down_module, NULL);
+	fx->pipe_up = create_fx_pipeline(fx, fx->renderer->blur_up_module, NULL);
+	fx->pipe_effects = create_fx_pipeline(fx,
+		fx->renderer->blur_effects_module, NULL);
+	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
+			fx->pipe_effects == VK_NULL_HANDLE) {
+		return false;
+	}
+
+	// The same pipelines' state, with the plain texture shader: it copies a
+	// region from one image to another (save/restore and the blur cache)
+	VkSpecializationMapEntry spec_entry = {
+		.constantID = 0,
+		.offset = 0,
+		.size = sizeof(uint32_t),
+	};
+	uint32_t transform = WLR_VK_TEXTURE_TRANSFORM_IDENTITY;
+	VkSpecializationInfo specialization = {
+		.mapEntryCount = 1,
+		.pMapEntries = &spec_entry,
+		.dataSize = sizeof(uint32_t),
+		.pData = &transform,
+	};
+
+	fx->pipe_copy = create_fx_pipeline(fx, fx->renderer->tex_frag_module,
+		&specialization);
+	if (fx->pipe_copy == VK_NULL_HANDLE) {
+		return false;
+	}
+
+	for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
+		if (!create_target(fx, &fx->chain[i])) {
+			return false;
+		}
+	}
+
+	return create_target(fx, &fx->saved) &&
+		create_target(fx, &fx->optimized_blur) &&
+		create_target(fx, &fx->optimized_no_blur);
+}
+
+static void fx_destroy(struct wlr_vk_fx *fx) {
+	struct wlr_vk_renderer *renderer = fx->renderer;
+	VkDevice dev = renderer->dev->dev;
+
+	for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
+		destroy_target(fx, &fx->chain[i]);
+	}
+	destroy_target(fx, &fx->saved);
+	destroy_target(fx, &fx->optimized_blur);
+	destroy_target(fx, &fx->optimized_no_blur);
+
+	if (fx->render_pass != VK_NULL_HANDLE) {
+		vkDestroyRenderPass(dev, fx->render_pass, NULL);
+	}
+	if (fx->pipe_down != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_down, NULL);
+	}
+	if (fx->pipe_up != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_up, NULL);
+	}
+	if (fx->pipe_effects != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_effects, NULL);
+	}
+	if (fx->pipe_copy != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_copy, NULL);
+	}
+
+	wlr_addon_finish(&fx->addon);
+	free(fx);
+}
+
+static void fx_handle_output_destroy(struct wlr_addon *addon) {
+	fx_destroy(get_fx(addon));
+}
+
+static const struct wlr_addon_interface fx_addon_impl = {
+	.name = "wlr_vk_fx",
+	.destroy = fx_handle_output_destroy,
+};
+
+/* The state of the effects for an output of this size, created on first use
+ * and recreated when the output is resized. */
+static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
+		struct wlr_output *output, int width, int height) {
+	if (output == NULL || width <= 0 || height <= 0) {
+		return NULL;
+	}
+
+	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
+		&fx_addon_impl);
+	if (addon != NULL) {
+		struct wlr_vk_fx *fx = get_fx(addon);
+		if (fx->renderer == renderer &&
+				fx->width == width && fx->height == height) {
+			return fx;
+		}
+		// The output was resized (or another renderer took it over): the images
+		// and their framebuffers are the wrong size. The cached backdrop goes
+		// with them, so the optimized blur has to be rendered again.
+		fx_destroy(fx);
+	}
+
+	struct wlr_vk_fx *fx = calloc(1, sizeof(*fx));
+	if (fx == NULL) {
+		wlr_log_errno(WLR_ERROR, "Allocation failed");
+		return NULL;
+	}
+	fx->renderer = renderer;
+	fx->width = width;
+	fx->height = height;
+	// Initialized before anything can fail, so that fx_destroy() always has an
+	// addon to remove
+	wlr_addon_init(&fx->addon, &output->addons, output, &fx_addon_impl);
+
+	if (!fx_setup(fx)) {
+		wlr_log(WLR_ERROR, "Failed to set up the effects of output '%s'",
+			output->name);
+		fx_destroy(fx);
+		return NULL;
+	}
+
+	return fx;
+}

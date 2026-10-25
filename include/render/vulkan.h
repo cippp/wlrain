@@ -177,6 +177,15 @@ enum wlr_vk_shader_source {
 	WLR_VK_SHADER_SOURCE_SINGLE_COLOR,
 };
 
+// Which step of the dual-Kawase chain a pipeline draws (see
+// shaders/blur1.frag, blur2.frag and blur_effects.frag).
+enum wlr_vk_blur_pass {
+	WLR_VK_BLUR_NONE = 0,
+	WLR_VK_BLUR_DOWN,
+	WLR_VK_BLUR_UP,
+	WLR_VK_BLUR_EFFECTS,
+};
+
 // Constants used to pick the color transform for the blend-to-output
 // fragment shader. Must match those in shaders/output.frag
 enum wlr_vk_output_transform {
@@ -214,6 +223,12 @@ struct wlr_vk_pipeline_key {
 	// The box shadow pipeline: its own vertex/fragment shaders and one more
 	// per-instance attribute (the sigma). Implies the fx attributes.
 	bool box_shadow;
+
+	// Which step of the dual-Kawase chain the pipeline draws; NONE is every
+	// other pipeline. The blur draws a single quad, so it keeps the plain
+	// vertex input and passes its parameters in the (otherwise unused)
+	// fragment push constant range of the texture layout.
+	enum wlr_vk_blur_pass blur;
 };
 
 struct wlr_vk_pipeline {
@@ -291,6 +306,10 @@ struct wlr_vk_render_buffer {
 		VkDeviceMemory blend_memory;
 		VkDescriptorSet blend_descriptor_set;
 		struct wlr_vk_descriptor_pool *blend_attachment_pool;
+		// The same image, as a texture the effects sample (created on the first
+		// blur, see render/vulkan/fx.c)
+		VkDescriptorSet blend_sampled_set;
+		struct wlr_vk_descriptor_pool *blend_sampled_pool;
 		bool blend_transitioned;
 	} two_pass;
 };
@@ -337,6 +356,10 @@ struct wlr_vk_renderer {
 	// The analytic box shadow (see shaders/box_shadow.*)
 	VkShaderModule box_shadow_vert_module;
 	VkShaderModule box_shadow_frag_module;
+	// The dual-Kawase blur, one module per step (see shaders/blur*.frag)
+	VkShaderModule blur_down_module;
+	VkShaderModule blur_up_module;
+	VkShaderModule blur_effects_module;
 	VkShaderModule output_module;
 
 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link
@@ -482,6 +505,24 @@ struct wlr_vk_render_pass {
 
 struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
 	struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options);
+
+// The fx parameters that follow the instance rectangle (see shaders/fx.vert):
+// the box whose corners are rounded, its radii, the clipped-region box and its
+// radii. All in output pixels.
+void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
+	const struct fx_corner_fradii *corners,
+	const struct clipped_fregion *clipped_region);
+
+// The effects on top of the pass (render/vulkan/fx.c). They only do anything
+// for the two-pass render pass, whose blend image can be sampled.
+void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
+	const struct wlr_blur_options *options, struct wlr_output *output);
+bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
+	const struct wlr_blur_cache_options *options, struct wlr_output *output);
+void vulkan_fx_save_region(struct wlr_vk_render_pass *pass,
+	const pixman_region32_t *region, struct wlr_output *output);
+void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
+	const pixman_region32_t *region, struct wlr_output *output);
 
 // Suballocates a buffer span with the given size from the staging ring buffer
 // that is mapped for CPU access. vulkan_stage_mark_submit must be called after

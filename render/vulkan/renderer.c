@@ -30,6 +30,9 @@
 #include "render/vulkan/shaders/quad.frag.fx.h"
 #include "render/vulkan/shaders/box_shadow.vert.h"
 #include "render/vulkan/shaders/box_shadow.frag.h"
+#include "render/vulkan/shaders/blur1.frag.h"
+#include "render/vulkan/shaders/blur2.frag.h"
+#include "render/vulkan/shaders/blur_effects.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 
@@ -746,6 +749,10 @@ static void destroy_render_buffer(struct wlr_vk_render_buffer *buffer) {
 		vulkan_free_ds(buffer->renderer, buffer->two_pass.blend_attachment_pool,
 			buffer->two_pass.blend_descriptor_set);
 	}
+	if (buffer->two_pass.blend_sampled_pool) {
+		vulkan_free_ds(buffer->renderer, buffer->two_pass.blend_sampled_pool,
+			buffer->two_pass.blend_sampled_set);
+	}
 
 	vkDestroyImage(dev, buffer->image, NULL);
 	for (size_t i = 0u; i < buffer->mem_count; ++i) {
@@ -818,7 +825,11 @@ bool vulkan_setup_two_pass_framebuffer(struct wlr_vk_render_buffer *buffer,
 		.tiling = VK_IMAGE_TILING_OPTIMAL,
 		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 		.extent = (VkExtent3D) { dmabuf->width, dmabuf->height, 1 },
-		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+		// SAMPLED: the blur reads the composition back as a texture, which an
+		// input attachment alone cannot do (only the blend-to-output subpass
+		// may read it, and only through an input attachment)
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+			VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 	};
 
 	res = vkCreateImage(dev, &img_info, NULL, &buffer->two_pass.blend_image);
@@ -1295,6 +1306,9 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_down_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_up_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_effects_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
 
 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
@@ -1898,7 +1912,8 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 		return false;
 	}
 
-	if (a->fx != b->fx || a->box_shadow != b->box_shadow) {
+	if (a->fx != b->fx || a->box_shadow != b->box_shadow ||
+			a->blur != b->blur) {
 		return false;
 	}
 
@@ -2040,7 +2055,31 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pName = "main",
 	};
 
-	switch (key->source) {
+	/* The blur steps share the vertex shader of the plain pipelines (the quad
+	 * and its uv) and differ only in the fragment shader. */
+	VkShaderModule blur_module = NULL;
+	switch (key->blur) {
+	case WLR_VK_BLUR_NONE:
+		break;
+	case WLR_VK_BLUR_DOWN:
+		blur_module = renderer->blur_down_module;
+		break;
+	case WLR_VK_BLUR_UP:
+		blur_module = renderer->blur_up_module;
+		break;
+	case WLR_VK_BLUR_EFFECTS:
+		blur_module = renderer->blur_effects_module;
+		break;
+	}
+
+	if (blur_module != NULL) {
+		stages[1] = (VkPipelineShaderStageCreateInfo) {
+			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+			.module = blur_module,
+			.pName = "main",
+		};
+	} else switch (key->source) {
 	case WLR_VK_SHADER_SOURCE_SINGLE_COLOR:
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -2575,6 +2614,39 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->box_shadow_frag_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create box shadow fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur1_frag_data),
+		.pCode = blur1_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_down_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create blur downsample shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur2_frag_data),
+		.pCode = blur2_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_up_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create blur upsample shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur_effects_frag_data),
+		.pCode = blur_effects_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_effects_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create blur effects shader module", res);
 		return false;
 	}
 
