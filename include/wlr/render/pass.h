@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <wayland-server-core.h>
 #include <wlr/render/color.h>
+#include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/util/box.h>
 
@@ -196,5 +197,64 @@ struct wlr_box_shadow_options {
  */
 void wlr_render_pass_add_box_shadow(struct wlr_render_pass *render_pass,
 	const struct wlr_box_shadow_options *options);
+
+struct wlr_output;
+
+/**
+ * A blur of what is already in the pass' buffer, drawn over `base.dst_box`.
+ *
+ * The source is the current content of that buffer, so the caller has to draw
+ * the blur before anything that must not appear in it: dwl keeps the blur node
+ * below the surface whose backdrop it blurs. The result is rounded and cut like
+ * any other draw (`base.corners`, `base.clipped_region`), and only the node's
+ * region (`base.clip`) is affected.
+ *
+ * `output` is where the offscreen buffers of the effect live: they come from
+ * the output's allocator and die with it.
+ */
+struct wlr_blur_options {
+	struct wlr_render_texture_options base;
+	/* Parameters of the dual-Kawase chain: the number of passes, the radius and
+	 * the post-blur effects (see wlr/types/fx/blur_data.h). */
+	const struct blur_data *blur_data;
+	/* 0 disables the effect entirely; 1 is the strength the parameters were
+	 * tuned for. In between, fewer passes and a smaller radius are used, so the
+	 * cost follows the effect. */
+	float blur_strength;
+	/* Sample the cached backdrop of the optimized blur node (wlr_scene's
+	 * OPTIMIZED_BLUR) instead of blurring the pass' own buffer; below full
+	 * strength the clean source saved with the cache is re-blurred. */
+	bool use_optimized_blur;
+};
+
+void wlr_render_pass_add_blur(struct wlr_render_pass *render_pass,
+	const struct wlr_blur_options *options, struct wlr_output *output);
+
+/**
+ * Refresh the cached blurred backdrop of an output: blur the pass' buffer over
+ * `base.dst_box` and keep the result, together with the clean source, so that
+ * blur nodes can sample it instead of blurring again. Returns true when the
+ * cache holds a valid backdrop afterwards.
+ */
+struct wlr_blur_cache_options {
+	struct wlr_render_texture_options base;
+	const struct blur_data *blur_data;
+};
+
+bool wlr_render_pass_add_optimized_blur(struct wlr_render_pass *render_pass,
+	const struct wlr_blur_cache_options *options, struct wlr_output *output);
+
+/**
+ * Copy `region` of the pass' buffer aside, so that wlr_render_pass_restore_region()
+ * can put it back.
+ *
+ * A blur samples further out than the box it draws, so re-rendering it costs the
+ * pixels around it their content even though they did not change; holding a
+ * copy of them keeps the result identical outside the damage.
+ */
+void wlr_render_pass_save_region(struct wlr_render_pass *render_pass,
+	const pixman_region32_t *region, struct wlr_output *output);
+void wlr_render_pass_restore_region(struct wlr_render_pass *render_pass,
+	const pixman_region32_t *region, struct wlr_output *output);
 
 #endif

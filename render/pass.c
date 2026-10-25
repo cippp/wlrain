@@ -45,6 +45,43 @@ void wlr_render_pass_add_box_shadow(struct wlr_render_pass *render_pass,
 	render_pass->impl->add_box_shadow(render_pass, options);
 }
 
+void wlr_render_pass_add_blur(struct wlr_render_pass *render_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
+	/* The blur costs two offscreen renders per pass; a strength of 0 or
+	 * parameters that disable it must not touch any of them. */
+	if (options->blur_strength <= 0.0f ||
+			!is_scene_blur_enabled((struct blur_data *)options->blur_data) ||
+			render_pass->impl->add_blur == NULL) {
+		return;
+	}
+	render_pass->impl->add_blur(render_pass, options, output);
+}
+
+bool wlr_render_pass_add_optimized_blur(struct wlr_render_pass *render_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
+	if (!is_scene_blur_enabled((struct blur_data *)options->blur_data) ||
+			render_pass->impl->add_optimized_blur == NULL) {
+		return false;
+	}
+	return render_pass->impl->add_optimized_blur(render_pass, options, output);
+}
+
+void wlr_render_pass_save_region(struct wlr_render_pass *render_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	if (render_pass->impl->save_region == NULL) {
+		return;
+	}
+	render_pass->impl->save_region(render_pass, region, output);
+}
+
+void wlr_render_pass_restore_region(struct wlr_render_pass *render_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+	if (render_pass->impl->restore_region == NULL) {
+		return;
+	}
+	render_pass->impl->restore_region(render_pass, region, output);
+}
+
 void wlr_render_texture_options_get_src_box(const struct wlr_render_texture_options *options,
 		struct wlr_fbox *box) {
 	*box = options->src_box;

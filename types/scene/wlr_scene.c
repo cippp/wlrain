@@ -2135,15 +2135,12 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 	case WLR_SCENE_NODE_BLUR:;
 		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
 
-		// Blurring needs the GLES2 renderer, the others just skip the node
-		if (!wlr_renderer_is_gles2(data->output->output->renderer)) {
-			break;
-		}
-
+		/* The renderers without a blur draw nothing for this node, which is
+		 * what they did before the entry point existed. */
 		struct wlr_gles2_fx_options blur_fx = scene_fx_options(scene_blur->corners,
 			scene_blur->clipped_region, data, entry->x, entry->y);
 
-		struct wlr_gles2_blur_options blur_options = {
+		struct wlr_blur_options blur_options = {
 			.base = (struct wlr_render_texture_options) {
 				.dst_box = dst_box,
 				// The blur is read from the framebuffer, never transformed
@@ -2152,14 +2149,14 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				.alpha = &scene_blur->alpha,
 				.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 				.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+				.corners = blur_fx.corners,
+				.clipped_region = blur_fx.clipped_region,
 			},
-			.corners = blur_fx.corners,
-			.clipped_region = blur_fx.clipped_region,
 			.blur_data = &data->output->scene->blur_data,
 			.blur_strength = scene_blur->strength,
 			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer,
 		};
-		wlr_gles2_render_pass_add_blur(data->render_pass, &blur_options,
+		wlr_render_pass_add_blur(data->render_pass, &blur_options,
 			data->output->output);
 		break;
 	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
@@ -2168,19 +2165,17 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 
 		// The optimized blur is a cached blurred backdrop: it is refreshed only
 		// when there is an active blur node in the frame and it is dirty
-		if (wlr_renderer_is_gles2(data->output->output->renderer) && data->has_blur
-				&& scene_oblur->dirty
+		if (data->has_blur && scene_oblur->dirty
 				&& is_scene_blur_enabled(&data->output->scene->blur_data)) {
-			struct wlr_gles2_blur_options blur_options = {
+			struct wlr_blur_cache_options blur_options = {
 				.base = (struct wlr_render_texture_options) {
 					.dst_box = dst_box,
 					// The backdrop is read from the framebuffer, never transformed
 					.transform = WL_OUTPUT_TRANSFORM_NORMAL,
 				},
 				.blur_data = &data->output->scene->blur_data,
-				.blur_strength = 1.0f,
 			};
-			if (wlr_gles2_render_pass_add_optimized_blur(data->render_pass,
+			if (wlr_render_pass_add_optimized_blur(data->render_pass,
 					&blur_options, data->output->output)) {
 				scene_oblur->dirty = false;
 			}
@@ -3524,7 +3519,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		pixman_region32_intersect_rect(&render_data.damage, &render_data.damage,
 			0, 0, buffer->width, buffer->height);
 
-		wlr_gles2_render_pass_save_region(render_pass, &blur_padding_region, output);
+		wlr_render_pass_save_region(render_pass, &blur_padding_region, output);
 	}
 
 	pixman_region32_t background;
@@ -3610,7 +3605,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 
 	if (compensate_blur) {
 		// Put the untouched pixels back over the blurred padding
-		wlr_gles2_render_pass_restore_region(render_pass, &blur_padding_region, output);
+		wlr_render_pass_restore_region(render_pass, &blur_padding_region, output);
 	}
 	pixman_region32_fini(&blur_padding_region);
 

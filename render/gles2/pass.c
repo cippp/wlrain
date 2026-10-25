@@ -408,12 +408,24 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 
 static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 		const struct wlr_box_shadow_options *options);
+static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output);
+static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output);
+static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output);
+static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output);
 
 static const struct wlr_render_pass_impl render_pass_impl = {
 	.submit = render_pass_submit,
 	.add_texture = render_pass_add_texture,
 	.add_rect = render_pass_add_rect,
 	.add_box_shadow = render_pass_add_box_shadow,
+	.add_blur = render_pass_add_blur,
+	.add_optimized_blur = render_pass_add_optimized_blur,
+	.save_region = render_pass_save_region,
+	.restore_region = render_pass_restore_region,
 };
 
 void wlr_gles2_render_pass_add_fx_rect(struct wlr_render_pass *wlr_pass,
@@ -482,7 +494,7 @@ static void render_pass_copy_region(struct wlr_render_pass *wlr_pass,
 	wlr_texture_destroy(texture);
 }
 
-void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
+static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_output *output) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
@@ -497,7 +509,7 @@ void wlr_gles2_render_pass_save_region(struct wlr_render_pass *wlr_pass,
 		pass_buffer);
 }
 
-void wlr_gles2_render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_output *output) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
@@ -690,8 +702,8 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	return current;
 }
 
-void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
-		const struct wlr_gles2_blur_options *options, struct wlr_output *output) {
+static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
@@ -769,8 +781,8 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 				tex_options.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
 
 				struct wlr_gles2_fx_options fx = {
-					.corners = options->corners,
-					.clipped_region = options->clipped_region,
+					.corners = options->base.corners,
+					.clipped_region = options->base.clipped_region,
 					.clip_box = options->base.dst_box,
 				};
 				wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
@@ -782,8 +794,8 @@ void wlr_gles2_render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 	pixman_region32_fini(&damage);
 }
 
-bool wlr_gles2_render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
-		const struct wlr_gles2_blur_options *options, struct wlr_output *output) {
+static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
 
