@@ -1,8 +1,10 @@
 vulkan_shaders_src = [
 	'common.vert',
 	'fx.vert',
+	'box_shadow.vert',
 	'texture.frag',
 	'quad.frag',
+	'box_shadow.frag',
 	'output.frag',
 ]
 

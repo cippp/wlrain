@@ -2189,12 +2189,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 	case WLR_SCENE_NODE_SHADOW:;
 		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
 
-		if (!wlr_renderer_is_gles2(data->output->output->renderer)) {
-			break;
-		}
-
-		// Render the shadow as a rounded rect (box_shadow shader handles
-		// the blur analytically, no offscreen rendering needed)
+		/* The blur is analytic (the box_shadow shader integrates a Gaussian
+		 * over the box), so no offscreen pass is needed. The renderers that
+		 * have no shadow path simply draw nothing. */
 		struct wlr_render_rect_options shadow_rect = {
 			.box = dst_box,
 			.color = {
@@ -2207,38 +2204,28 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 		};
 
-		if (scene_shadow->blur_sigma > 0.0f) {
-			// With a positive blur sigma, use the box_shadow shader
-			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(
-				(struct fx_corner_radii){
-					.top_left = scene_shadow->corner_radius,
-					.top_right = scene_shadow->corner_radius,
-					.bottom_right = scene_shadow->corner_radius,
-					.bottom_left = scene_shadow->corner_radius,
-				},
-				scene_shadow->clipped_region, data, entry->x, entry->y);
+		struct fx_corner_radii shadow_corners =
+			corner_radii_all(scene_shadow->corner_radius);
 
-			struct wlr_gles2_box_shadow_options shadow_options = {
-				.base = shadow_rect,
-				.corners = shadow_fx.corners,
-				// Already translated to output coordinates by
-				// scene_fx_options(), like position/size
-				.clipped_region = shadow_fx.clipped_region,
-				.blur_sigma = scene_shadow->blur_sigma,
-			};
-			wlr_gles2_render_pass_add_box_shadow(data->render_pass, &shadow_options);
-		} else {
-			// Zero sigma: plain rounded rect, no blur
-			wlr_gles2_render_pass_add_fx_rect(data->render_pass, &shadow_rect,
-				&(struct wlr_gles2_fx_options){
-					.corners = fx_corner_radii_scale(
-						(struct fx_corner_radii){
-							.top_left = scene_shadow->corner_radius,
-							.top_right = scene_shadow->corner_radius,
-							.bottom_right = scene_shadow->corner_radius,
-							.bottom_left = scene_shadow->corner_radius,
-						}, data->scale),
+		if (scene_shadow->blur_sigma > 0.0f) {
+			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(
+				shadow_corners, scene_shadow->clipped_region, data,
+				entry->x, entry->y);
+
+			/* The cutout is already in output coordinates, like the box the
+			 * shadow is drawn over (scene_fx_options() translated it). */
+			shadow_rect.corners = shadow_fx.corners;
+			shadow_rect.clipped_region = shadow_fx.clipped_region;
+			wlr_render_pass_add_box_shadow(data->render_pass,
+				&(struct wlr_box_shadow_options) {
+					.base = shadow_rect,
+					.blur_sigma = scene_shadow->blur_sigma,
 				});
+		} else {
+			/* Zero sigma: a shadow without falloff is the box itself, drawn
+			 * as a plain rounded rect. */
+			shadow_rect.corners = fx_corner_radii_scale(shadow_corners, data->scale);
+			wlr_render_pass_add_rect(data->render_pass, &shadow_rect);
 		}
 		break;
 	case WLR_SCENE_NODE_BUFFER:;

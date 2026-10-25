@@ -28,6 +28,8 @@
 #include "render/vulkan/shaders/texture.frag.fx.h"
 #include "render/vulkan/shaders/quad.frag.h"
 #include "render/vulkan/shaders/quad.frag.fx.h"
+#include "render/vulkan/shaders/box_shadow.vert.h"
+#include "render/vulkan/shaders/box_shadow.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 
@@ -1291,6 +1293,8 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->tex_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
 
 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
@@ -1894,7 +1898,7 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 		return false;
 	}
 
-	if (a->fx != b->fx) {
+	if (a->fx != b->fx || a->box_shadow != b->box_shadow) {
 		return false;
 	}
 
@@ -1950,6 +1954,36 @@ static const VkPipelineVertexInputStateCreateInfo fx_instance_vert_input = {
 	.pVertexAttributeDescriptions = fx_instance_vert_attrs,
 };
 
+// The shadow takes the fx attributes plus one more vec4 (the sigma), so it has
+// a binding of its own: the stride is part of the input state, not of the
+// shader, and an instance buffer holding 20 floats cannot be read as 24.
+#define SHADOW_INSTANCE_ATTRS 5
+static const VkVertexInputBindingDescription shadow_instance_vert_binding = {
+	.binding = 0,
+	.stride = sizeof(float) * WLR_VK_SHADOW_INSTANCE_FLOATS,
+	.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+};
+static const VkVertexInputAttributeDescription shadow_instance_vert_attrs[1 + SHADOW_INSTANCE_ATTRS] = {
+	{ .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0 },
+	{ .location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 4 },
+	{ .location = 2, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 8 },
+	{ .location = 3, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 12 },
+	{ .location = 4, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 16 },
+	{ .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 20 },
+};
+static const VkPipelineVertexInputStateCreateInfo shadow_instance_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 1,
+	.pVertexBindingDescriptions = &shadow_instance_vert_binding,
+	.vertexAttributeDescriptionCount = 1 + SHADOW_INSTANCE_ATTRS,
+	.pVertexAttributeDescriptions = shadow_instance_vert_attrs,
+};
+
 // Initializes the pipeline for rendering textures and using the given
 // VkRenderPass and VkPipelineLayout.
 struct wlr_vk_pipeline *setup_get_or_create_pipeline(
@@ -2001,7 +2035,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->fx ? renderer->fx_vert_module : renderer->vert_module,
+		.module = key->box_shadow ? renderer->box_shadow_vert_module :
+			key->fx ? renderer->fx_vert_module : renderer->vert_module,
 		.pName = "main",
 	};
 
@@ -2010,7 +2045,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = key->fx ? renderer->quad_fx_frag_module :
+			.module = key->box_shadow ? renderer->box_shadow_frag_module :
+				key->fx ? renderer->quad_fx_frag_module :
 				renderer->quad_frag_module,
 			.pName = "main",
 			.pSpecializationInfo = &specialization,
@@ -2098,7 +2134,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->fx ? &fx_instance_vert_input : &instance_vert_input,
+		.pVertexInputState = key->box_shadow ? &shadow_instance_vert_input :
+			key->fx ? &fx_instance_vert_input : &instance_vert_input,
 	};
 
 	VkPipelineCache cache = VK_NULL_HANDLE;
@@ -2516,6 +2553,28 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->quad_fx_frag_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create fx quad fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(box_shadow_vert_data),
+		.pCode = box_shadow_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->box_shadow_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create box shadow vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(box_shadow_frag_data),
+		.pCode = box_shadow_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->box_shadow_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create box shadow fragment shader module", res);
 		return false;
 	}
 

@@ -78,7 +78,7 @@ struct clipped_fregion {
 
 static inline bool clipped_fregion_is_valid(const struct clipped_fregion *fregion) {
 	return !fx_corner_fradii_is_empty(&fregion->corners) && !wlr_box_empty(&fregion->area);
-};
+}
 
 #define corner_radii_func(name, tl, tr, br, bl) \
 	static inline struct fx_corner_radii corner_radii_##name(int radius) { \

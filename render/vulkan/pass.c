@@ -643,11 +643,14 @@ static void fill_fx_instance(float *inst, const struct wlr_box *box,
 	inst[15] = clipped_region->corners.bottom_right;
 }
 
-static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
-		const struct wlr_render_rect_options *options) {
-	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
+/* The rect path, and the shadow as a variant of it: a box shadow is the same
+ * draw (the box, its rounded corners, the cutout) plus the analytic Gaussian
+ * its fragment shader integrates. `blur_sigma` 0 draws a rectangle. */
+static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
+		const struct wlr_render_rect_options *options, float blur_sigma) {
 	VkCommandBuffer cb = pass->command_buffer->vk;
-	bool fx = fx_is_active(&options->corners, &options->clipped_region);
+	bool shadow = blur_sigma > 0.0f;
+	bool fx = shadow || fx_is_active(&options->corners, &options->clipped_region);
 	// Rounded corners need blending to punch holes in the destination (the
 	// same rule the GLES2 renderer follows), and the clear path cannot round
 	// anything, so an fx rectangle always goes through the pipeline
@@ -659,10 +662,19 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 	// space and expects in inputs in linear space since it outputs
 	// colors in linear space as well (and vulkan then automatically
 	// does the conversion for out sRGB render targets).
+	/* The shadow is the one draw whose alpha is not the color's: its coverage
+	 * is the Gaussian mask, and the color only gives the tint (the GLES2
+	 * shadow writes `color.rgb * mask` with `mask` as the alpha). The channels
+	 * are therefore linearized as they are, without the premultiply split the
+	 * rect path does, so that the same config color casts the same shadow on
+	 * both renderers. */
 	float linear_color[] = {
-		color_to_linear_premult(options->color.r, options->color.a),
-		color_to_linear_premult(options->color.g, options->color.a),
-		color_to_linear_premult(options->color.b, options->color.a),
+		shadow ? color_to_linear(options->color.r) :
+			color_to_linear_premult(options->color.r, options->color.a),
+		shadow ? color_to_linear(options->color.g) :
+			color_to_linear_premult(options->color.g, options->color.a),
+		shadow ? color_to_linear(options->color.b) :
+			color_to_linear_premult(options->color.b, options->color.a),
 		options->color.a, // no conversion for alpha
 	};
 
@@ -700,13 +712,15 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 				.layout = {0},
 				.blend_mode = blend_mode,
 				.fx = fx,
+				.box_shadow = shadow,
 			});
 		if (!pipe) {
 			pass->failed = true;
 			break;
 		}
 
-		const size_t instance_floats = fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
+		const size_t instance_floats = shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
+			fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
 		const VkDeviceSize instance_size = instance_floats * sizeof(float);
 		struct wlr_vk_buffer_span span = vulkan_get_stage_span(pass->renderer,
 			clip_rects_len * instance_size, 16);
@@ -726,6 +740,13 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 			if (fx) {
 				fill_fx_instance(inst + 4, &box, &options->corners,
 					&options->clipped_region);
+			}
+			if (shadow) {
+				/* .x is the sigma, the rest is reserved: the shadow shader
+				 * reads the box, the radii and the cutout from the fx
+				 * attributes, exactly like the rect path. */
+				inst[20] = blur_sigma;
+				inst[21] = inst[22] = inst[23] = 0.0f;
 			}
 		}
 
@@ -770,6 +791,17 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 	}
 
 	pixman_region32_fini(&clip);
+}
+
+static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_rect_options *options) {
+	render_pass_add_rect_blurred(get_render_pass(wlr_pass), options, 0.0f);
+}
+
+static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+		const struct wlr_box_shadow_options *options) {
+	render_pass_add_rect_blurred(get_render_pass(wlr_pass), &options->base,
+		options->blur_sigma);
 }
 
 static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
@@ -1013,6 +1045,7 @@ static const struct wlr_render_pass_impl render_pass_impl = {
 	.submit = render_pass_submit,
 	.add_rect = render_pass_add_rect,
 	.add_texture = render_pass_add_texture,
+	.add_box_shadow = render_pass_add_box_shadow,
 };
 
 
