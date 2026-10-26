@@ -349,9 +349,13 @@ static bool create_render_pass(struct wlr_vk_fx *fx) {
 			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
 				VK_ACCESS_SHADER_READ_BIT,
 			.dstSubpass = 0,
+			// COLOR_ATTACHMENT_READ is the LOAD of a step that samples what the
+			// previous step wrote; COLOR_ATTACHMENT_WRITE the store and the
+			// layout transitions of the images, which all stay in GENERAL
 			.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 			.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+				VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
 				VK_ACCESS_SHADER_READ_BIT,
 		},
 		{
@@ -359,9 +363,15 @@ static bool create_render_pass(struct wlr_vk_fx *fx) {
 			.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 			.dstSubpass = VK_SUBPASS_EXTERNAL,
+			// The store leaves the image in GENERAL for the next step to sample
+			// (fragment shader) and for the barrier that publishes it, which
+			// transitions the layout: that is a color attachment write again
 			.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-				VK_PIPELINE_STAGE_TRANSFER_BIT,
-			.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT |
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+				VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 		},
 	};
 
@@ -530,12 +540,19 @@ static void pass_resume(struct wlr_vk_render_pass *pass) {
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
 
+	// Both of the accesses the image had in the meantime: the scene was drawn
+	// into it as a color attachment (before the pass was ended for the effects)
+	// and the effects sampled it. The barrier has to wait for both, or the
+	// resumed pass reads / redisplays a half-written image.
 	vulkan_change_layout(cb, buffer->two_pass.blend_image,
 		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
 
 	VkRenderPassBeginInfo begin_info = {
 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,

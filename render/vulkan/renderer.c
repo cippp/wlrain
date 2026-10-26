@@ -2757,18 +2757,33 @@ static struct wlr_vk_render_format_setup *find_or_create_render_setup(
 					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 				.dstSubpass = 0,
 				.dstStageMask = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+				// The color attachment accesses too: the effects end and begin
+				// this pass in the middle of a frame (see render/vulkan/fx.c),
+				// so the load and the store of the blend image are not the only
+				// accesses that have to be ordered after something written
+				// outside of the pass - the layout transitions in between are
+				// writes as well.
 				.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT |
 					VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
 					VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
-					VK_ACCESS_SHADER_READ_BIT,
+					VK_ACCESS_SHADER_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 			},
 			{
 				.srcSubpass = 0,
 				.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 				.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 				.dstSubpass = 1,
-				.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-				.dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+				// The blend image is read as an input attachment here and written
+				// again by the transition the pass does on its way out (store with
+				// SHADER_READ_ONLY as the final layout), so the second subpass
+				// needs the color attachment accesses too
+				.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 				.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
 			},
 			{
@@ -2776,10 +2791,19 @@ static struct wlr_vk_render_format_setup *find_or_create_render_setup(
 				.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 				.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 				.dstSubpass = VK_SUBPASS_EXTERNAL,
+				// FRAGMENT_SHADER/SHADER_READ picks up the blend image the
+				// effects sample as soon as the pass is ended, and the color
+				// attachment accesses cover the transition back for the
+				// resumed pass (fx.c bars it, this covers the ones it cannot
+				// see: the store of a pass that was ended for the effects)
 				.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
-					VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+					VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT |
+					VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 				.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT |
-					VK_ACCESS_MEMORY_READ_BIT,
+					VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 			},
 		};
 
