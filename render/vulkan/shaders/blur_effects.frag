@@ -62,9 +62,16 @@ float noise_amount(vec2 p) {
 }
 
 void main() {
+	// The matrices are the ones of the GLES2 shader, which works on display
+	// values: encode, apply, decode (see blur1.frag). A contrast of 0.9 has to
+	// pull towards 128, the middle of the display range, not towards 188, which
+	// is what 0.5 means once the output subpass has encoded it
 	vec4 color = texture(tex, uv_in);
+	vec4 display = vec4(pow(max(color.rgb, vec3(0.0)), vec3(1.0 / 2.2)),
+		color.a);
 	// Do *not* transpose the combined matrix when multiplying
-	color = brightness_matrix() * contrast_matrix() * saturation_matrix() * color;
-	color.xyz += noise_amount(uv_in);
-	out_color = color;
+	display = brightness_matrix() * contrast_matrix() * saturation_matrix() *
+		display;
+	display.xyz += noise_amount(uv_in);
+	out_color = vec4(pow(max(display.rgb, vec3(0.0)), vec3(2.2)), color.a);
 }
