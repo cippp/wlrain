@@ -22,8 +22,19 @@ layout(push_constant) uniform UBO {
 	layout(offset = 72) vec2 uv_max;
 } data;
 
+// The taps are averaged in the space of the display, like in blur1.frag (see
+// there for why): encoded on the way in, decoded on the way out
+vec3 to_display(vec3 c) {
+	return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+}
+
+vec3 to_linear(vec3 c) {
+	return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
 vec4 sample_tex(vec2 p) {
-	return texture(tex, clamp(p, data.uv_min, data.uv_max));
+	vec4 c = texture(tex, clamp(p, data.uv_min, data.uv_max));
+	return vec4(to_display(c.rgb), c.a);
 }
 
 void main() {
@@ -39,5 +50,5 @@ void main() {
 	sum += sample_tex(uv + vec2(0.0, -data.halfpixel.y * 2.0) * data.radius);
 	sum += sample_tex(uv + vec2(-data.halfpixel.x, -data.halfpixel.y) * data.radius) * 2.0;
 
-	out_color = sum / 12.0;
+	out_color = vec4(to_linear(sum.rgb / 12.0), sum.a / 12.0);
 }
