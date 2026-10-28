@@ -6,7 +6,7 @@ Reasons for the choices: `../docs/design-decisions/`.
 
 ## Base
 
-- upstream: `master`, commit `f9d2520f` (0.20.0-rc4+188); meson version
+- upstream: `master`, commit `26114cea` (0.20.0-rc4+192); meson version
   `0.21.0-dev` → `versioned_name` = `wlroots-0.21` (pc `wlroots-0.21`,
   `libwlroots-0.21.so`, `meson-uninstalled/wlroots-0.21-uninstalled.pc`).
   dwl links `wlroots-0.21`.
