@@ -1147,6 +1147,18 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 	struct wlr_vk_renderer *renderer = fx->renderer;
 	VkDevice dev = renderer->dev->dev;
 
+	// The effects of an output are per size and live in an addon on it:
+	// `fx_try_get()` destroys them when the output changes size, in the middle
+	// of a session, and the teardown of the output destroys them too. The
+	// commands of the last frames may still refer to the images, framebuffers,
+	// render passes, pipelines and descriptor sets destroyed below, so wait for
+	// them first - without this the validation layer reports each of them as
+	// destroyed while in use.
+	VkResult res = vkDeviceWaitIdle(dev);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkDeviceWaitIdle", res);
+	}
+
 	for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
 		destroy_target(fx, &fx->chain[i]);
 	}
