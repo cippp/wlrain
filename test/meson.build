@@ -47,6 +47,18 @@ test(
 	),
 )
 
+# Pixels through a headless output: the pass, the scene and the effects, without
+# a compositor and without golden images (see render_fixture.h).
+test(
+	'render_pixels',
+	executable(
+		'test-render-pixels',
+		'test_render_pixels.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+	),
+)
+
 test(
 	'xdg_positioner',
 	executable(
