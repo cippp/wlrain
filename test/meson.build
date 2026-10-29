@@ -74,6 +74,17 @@ test(
 	),
 )
 
+test(
+	'abi',
+	executable(
+		'test-abi',
+		'abi.c',
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+		c_args: '-DABI_PROBE_HEADER=<wlr/types/wlr_scene.h>',
+	),
+)
+
 # Pixels through a headless output: the pass, the scene and the effects, without
 # a compositor and without golden images (see render_fixture.h).
 test(
