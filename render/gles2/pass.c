@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wlr/render/drm_syncobj.h>
+#include <wlr/types/wlr_output.h>
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 
@@ -713,6 +714,10 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 	struct blur_data blur_data = blur_data_apply_strength(
 		(struct blur_data *)options->blur_data, options->blur_strength);
 	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+		struct wlr_frame_stats *stats = wlr_output_frame_stats(output);
+		if (stats != NULL) {
+			stats->blur_zero_radius++;
+		}
 		return;
 	}
 

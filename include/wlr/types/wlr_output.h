@@ -702,4 +702,14 @@ bool wlr_output_configure_primary_swapchain(struct wlr_output *output,
 struct wlr_render_pass *wlr_output_begin_render_pass(struct wlr_output *output,
 	struct wlr_output_state *state, struct wlr_buffer_pass_options *render_options);
 
+struct wlr_frame_stats {
+	struct wlr_addon addon;
+	uint64_t blur_no_blend;
+	uint64_t blur_zero_radius;
+	uint64_t shadow_no_node;
+	uint64_t corner_no_round;
+};
+
+struct wlr_frame_stats *wlr_output_frame_stats(struct wlr_output *output);
+
 #endif
