@@ -906,6 +906,10 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 	struct blur_data blur_data = blur_data_apply_strength(
 		(struct blur_data *)options->blur_data, options->blur_strength);
 	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+		struct wlr_frame_stats *stats = wlr_output_frame_stats(output);
+		if (stats != NULL) {
+			stats->blur_zero_radius++;
+		}
 		return;
 	}
 
@@ -914,6 +918,10 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 	// output image, allocated by the compositor without a sampled usage: there
 	// is no blur there, and the pass keeps drawing as if it was disabled.
 	if (!pass->two_pass) {
+		struct wlr_frame_stats *stats = wlr_output_frame_stats(output);
+		if (stats != NULL) {
+			stats->blur_no_blend++;
+		}
 		return;
 	}
 

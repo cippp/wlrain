@@ -13,6 +13,7 @@ wlr_files += files(
 	'set.c',
 	'shm.c',
 	'time.c',
+	'frame_stats.c',
 	'token.c',
 	'transform.c',
 	'utf8.c',

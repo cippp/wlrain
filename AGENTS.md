@@ -15,13 +15,14 @@ Reasons for the choices: `../docs/design-decisions/`.
 
 ## What is specific to this fork
 
-- The effects live at the **scene + GLES renderer** level; nothing at the pass level is
-  public (`fx_*` remains in the private header `include/render/gles2.h`).
+- The effects live at the **scene + renderer** level (GLES2 and Vulkan); the pass
+  level entry points are public (`fx_*` lives in `include/wlr/render/pass.h` after the port moved it there).
 - Public scenefx-compatible API: `wlr_scene_blur_*`, `wlr_scene_shadow_*`,
   `wlr_scene_rect_set_corner_radii`, the types in `include/wlr/types/fx/`.
 - Each effect **stops completely** at 0 (empty radii / sigma ≤ 0 / radius == 0
   or num_passes == 0) → the upstream path (`quad`/`tex_rgba`, with no extra steps).
-- Non-GLES renderers ignore the effects until parity (GLES first).
+- Non-GLES renderers (Vulkan, pixman) implement the effects as well now; the
+  GLES2-first ordering only decided which renderer landed first.
 - Active effects directly disable scanout; blur damage is extended by
   `blur_data_calc_size()`.
 
@@ -32,7 +33,7 @@ Reasons for the choices: `../docs/design-decisions/`.
 3. `scene`: shadow nodes + `box_shadow.frag` — done.
 4. `scene`: dual-Kawase blur (nodes, offscreen buffers, damage) — done.
 5. `scene`: damage extended only on the sampling ring — done.
-6. `OPTIMIZED_BLUR` and blur on layer surfaces — done. Remaining: Vulkan parity.
+6. `OPTIMIZED_BLUR` and blur on layer surfaces — done, on both renderers.
 
 One commit per effect, independent (see
 `../docs/design-decisions/one-commit-per-effect.md`).
