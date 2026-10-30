@@ -20,6 +20,8 @@
 
 #include "render/gles2.h"
 
+#include <wlr/types/wlr_scene.h>
+
 struct wlr_fx_effect_shader {
 	struct wlr_gles2_renderer *renderer;
 	enum fx_effect_kind kind;
@@ -255,4 +257,220 @@ struct wlr_gles2_renderer *wlr_fx_get_renderer(struct wlr_renderer *wlr_renderer
 struct wlr_gles2_render_pass *wlr_fx_get_render_pass(struct wlr_render_pass *render_pass) {
 	struct wlr_gles2_render_pass *pass = wl_container_of(render_pass, pass, base);
 	return pass;
+}
+
+/* ---- Animation pass ---- */
+
+/* ---- Animation pass ---- */
+
+/* Apply a single animation effect: bind the shader, upload uniforms, sample
+ * the current framebuffer, and draw over the box. */
+static void fx_render_pass_apply_effect(struct wlr_gles2_render_pass *pass,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *params,
+		const struct wlr_box *box);
+
+/* Recursively walk the scene tree and draw animation effects for nodes with
+ * slots. @lx and @ly are the accumulated offset of this node relative to the
+ * scene output origin. */
+static void fx_render_node_animation(struct wlr_gles2_render_pass *pass,
+		struct wlr_scene_node *node, int lx, int ly) {
+	if (!node->enabled) {
+		return;
+	}
+
+	lx += node->x;
+	ly += node->y;
+
+	/* Draw animation slots for this node */
+	struct fx_slot slots[FX_ANIMATION_SLOTS];
+	unsigned count = wlr_scene_node_animation_slots(node, slots, FX_ANIMATION_SLOTS);
+
+	if (count > 0) {
+		struct wlr_box box = {lx, ly, 0, 0};
+
+		/* Get node geometry */
+		if (node->type == WLR_SCENE_NODE_BUFFER) {
+			struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(node);
+			box.width = sb->buffer->width;
+			box.height = sb->buffer->height;
+		} else if (node->type == WLR_SCENE_NODE_TREE) {
+			/* For tree nodes, use the bounding box if valid */
+			struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+			if (tree->bounding_box_valid) {
+				box.x = lx + tree->bounding_box.x;
+				box.y = ly + tree->bounding_box.y;
+				box.width = tree->bounding_box.width;
+				box.height = tree->bounding_box.height;
+			}
+		}
+
+		if (box.width > 0 && box.height > 0) {
+			for (unsigned i = 0; i < count; i++) {
+				/* Apply the effect over the node's region */
+				fx_render_pass_apply_effect(pass, slots[i].shader,
+					&slots[i].parameters, &box);
+				if (slots[i].shader != NULL) {
+					wlr_fx_effect_shader_unref(slots[i].shader);
+				}
+			}
+		}
+	}
+
+	/* Recurse into children (only tree nodes have children) */
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &tree->children, link) {
+			fx_render_node_animation(pass, child, lx, ly);
+		}
+	}
+}
+
+/* Apply a single animation effect: bind the shader, upload uniforms, sample
+ * the current framebuffer, and draw over the box. */
+static void fx_render_pass_apply_effect(struct wlr_gles2_render_pass *pass,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *params,
+		const struct wlr_box *box) {
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	int buf_w = pass->buffer->buffer->width;
+	int buf_h = pass->buffer->buffer->height;
+
+	/* Capture the current framebuffer contents into a texture */
+	GLuint tex = 0;
+	glGenTextures(1, &tex);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, buf_w, buf_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, buf_w, buf_h);
+
+	push_gles2_debug(renderer);
+	glUseProgram(shader->program);
+
+	/* Bind the snapshot texture to unit 0 */
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, tex);
+
+	GLint tex_loc = glGetUniformLocation(shader->program, "umbriel_sample_tex");
+	if (tex_loc >= 0) {
+		glUniform1i(tex_loc, 0);
+	}
+
+	/* Upload uniforms */
+	GLint time_loc = glGetUniformLocation(shader->program, "umbriel_time");
+	if (time_loc >= 0) {
+		glUniform4f(time_loc, 0.0f, 0.0f, 0.0f, 1.0f);
+	}
+
+	GLint progress_loc = glGetUniformLocation(shader->program, "umbriel_progress");
+	if (progress_loc >= 0 && params) {
+		glUniform1f(progress_loc, params->progress);
+	}
+
+	GLint clamped_loc = glGetUniformLocation(shader->program, "umbriel_clamped_progress");
+	if (clamped_loc >= 0 && params) {
+		glUniform1f(clamped_loc, params->linear_progress);
+	}
+
+	GLint pointer_loc = glGetUniformLocation(shader->program, "umbriel_pointer");
+	if (pointer_loc >= 0) {
+		glUniform2f(pointer_loc, 0.0f, 0.0f);
+	}
+
+	GLint scale_loc = glGetUniformLocation(shader->program, "umbriel_scale");
+	if (scale_loc >= 0) {
+		glUniform2f(scale_loc, 1.0f, 1.0f);
+	}
+
+	GLint expand_loc = glGetUniformLocation(shader->program, "umbriel_expand");
+	if (expand_loc >= 0 && params) {
+		glUniform2f(expand_loc, (float)params->expand, (float)params->expand);
+	}
+
+	/* Upload custom uniforms */
+	if (params) {
+		for (unsigned i = 0; i < params->uniform_count; i++) {
+			const struct fx_uniform *u = &params->uniforms[i];
+			GLint u_loc = glGetUniformLocation(shader->program, u->name);
+			if (u_loc < 0) continue;
+
+			switch (u->type) {
+			case FX_UNIFORM_FLOAT:
+				glUniform1fv(u_loc, u->count, u->floats);
+				break;
+			case FX_UNIFORM_VEC2:
+				glUniform2fv(u_loc, u->count, u->floats);
+				break;
+			case FX_UNIFORM_VEC3:
+				glUniform3fv(u_loc, u->count, u->floats);
+				break;
+			case FX_UNIFORM_VEC4:
+				glUniform4fv(u_loc, u->count, u->floats);
+				break;
+			case FX_UNIFORM_INT:
+				glUniform1iv(u_loc, u->count, u->ints);
+				break;
+			case FX_UNIFORM_BOOL:
+				glUniform1iv(u_loc, u->count, u->ints);
+				break;
+			}
+		}
+	}
+
+	/* Draw a quad covering the box in clip space */
+	float x1 = 2.0f * box->x / buf_w - 1.0f;
+	float y1 = 1.0f - 2.0f * box->y / buf_h;
+	float x2 = 2.0f * (box->x + box->width) / buf_w - 1.0f;
+	float y2 = 1.0f - 2.0f * (box->y + box->height) / buf_h;
+
+	float uv_x1 = (float)box->x / buf_w;
+	float uv_y1 = (float)box->y / buf_h;
+	float uv_x2 = (float)(box->x + box->width) / buf_w;
+	float uv_y2 = (float)(box->y + box->height) / buf_h;
+
+	GLfloat verts[] = {
+		x1, y1,   uv_x1, uv_y1,
+		x2, y1,   uv_x2, uv_y1,
+		x1, y2,   uv_x1, uv_y2,
+		x2, y1,   uv_x2, uv_y1,
+		x2, y2,   uv_x2, uv_y2,
+		x1, y2,   uv_x1, uv_y2,
+	};
+
+	GLint pos_attrib = glGetAttribLocation(shader->program, "position");
+	GLint uv_attrib = glGetAttribLocation(shader->program, "uv");
+
+	glEnableVertexAttribArray(pos_attrib);
+	glEnableVertexAttribArray(uv_attrib);
+	glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts);
+	glVertexAttribPointer(uv_attrib, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts + 2);
+
+	glDrawArrays(GL_TRIANGLES, 0, 6);
+
+	glDisableVertexAttribArray(pos_attrib);
+	glDisableVertexAttribArray(uv_attrib);
+
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glDeleteTextures(1, &tex);
+
+	pop_gles2_debug(renderer);
+}
+
+void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
+		struct wlr_scene_output *scene_output) {
+	if (wlr_pass == NULL || scene_output == NULL) {
+		return;
+	}
+
+	struct wlr_gles2_render_pass *pass = wlr_fx_get_render_pass(wlr_pass);
+	if (pass == NULL) {
+		return;
+	}
+
+	/* Walk the scene tree from the root */
+	fx_render_node_animation(pass, &scene_output->scene->tree.node, 0, 0);
 }

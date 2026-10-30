@@ -16,7 +16,7 @@
 #include <wlr/util/addon.h>
 #include <wlr/util/log.h>
 
-struct fx_slot {
+struct fx_slot_internal {
 	unsigned slot;
 	struct wlr_fx_effect_shader *shader;
 	struct fx_animation_parameters parameters;
@@ -25,11 +25,11 @@ struct fx_slot {
 
 struct fx_node_state {
 	struct wlr_addon addon;
-	struct wl_list slots; /* struct fx_slot */
+	struct wl_list slots; /* struct fx_slot_internal */
 };
 
 static void fx_node_state_destroy(struct fx_node_state *state) {
-	struct fx_slot *slot, *tmp;
+	struct fx_slot_internal *slot, *tmp;
 	wl_list_for_each_safe(slot, tmp, &state->slots, link) {
 		wl_list_remove(&slot->link);
 		wlr_fx_effect_shader_unref(slot->shader);
@@ -71,9 +71,9 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 
 	struct fx_node_state *state = fx_node_state_get(node);
 
-	struct fx_slot *old = NULL;
+	struct fx_slot_internal *old = NULL;
 	if (state != NULL) {
-		struct fx_slot *iter;
+		struct fx_slot_internal *iter;
 		wl_list_for_each(iter, &state->slots, link) {
 			if (iter->slot == slot) {
 				old = iter;
@@ -106,11 +106,11 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 		wlr_addon_init(&state->addon, &node->addons, NULL, &fx_node_state_impl);
 	}
 
-	struct fx_slot *slot_entry = calloc(1, sizeof(*slot_entry));
+	struct fx_slot_internal *slot_entry = calloc(1, sizeof(*slot_entry));
 	if (slot_entry == NULL) {
 		return;
 	}
-	*slot_entry = (struct fx_slot){
+	*slot_entry = (struct fx_slot_internal){
 		.slot = slot,
 		.shader = wlr_fx_effect_shader_ref(shader),
 	};
@@ -120,7 +120,7 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 
 	// Ascending slot order is the composition order.
 	struct wl_list *before = &state->slots;
-	struct fx_slot *iter;
+	struct fx_slot_internal *iter;
 	wl_list_for_each(iter, &state->slots, link) {
 		if (iter->slot > slot) {
 			before = &iter->link;
@@ -149,7 +149,7 @@ struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scen
 		return requirements;
 	}
 
-	struct fx_slot *slot;
+	struct fx_slot_internal *slot;
 	wl_list_for_each(slot, &state->slots, link) {
 		requirements.persistent |= fx_slot_persistent(slot->slot);
 		requirements.in_place |= fx_slot_in_place(slot->slot);
@@ -164,7 +164,7 @@ int wlr_scene_node_animation_expand(struct wlr_scene_node *node) {
 	}
 
 	int expand = 0;
-	struct fx_slot *slot;
+	struct fx_slot_internal *slot;
 	wl_list_for_each(slot, &state->slots, link) {
 		if (slot->parameters.expand > expand) {
 			expand = slot->parameters.expand;
@@ -182,4 +182,36 @@ void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_outpu
 		scene_output->output->width, scene_output->output->height);
 	wlr_scene_output_damage(scene_output, &region);
 	pixman_region32_fini(&region);
+}
+
+unsigned wlr_scene_node_animation_slots(struct wlr_scene_node *node,
+		struct fx_slot *slots, unsigned max_slots) {
+	if (node == NULL || slots == NULL || max_slots == 0) {
+		return 0;
+	}
+
+	struct fx_node_state *state = fx_node_state_get(node);
+	if (state == NULL) {
+		return 0;
+	}
+
+	unsigned count = 0;
+	struct fx_slot_internal *iter;
+	wl_list_for_each(iter, &state->slots, link) {
+		if (count < max_slots) {
+			slots[count] = (struct fx_slot){
+				.slot = iter->slot,
+				.shader = iter->shader,
+				.parameters = iter->parameters,
+			};
+			// Take a reference so the caller's copy stays valid
+			if (slots[count].shader != NULL) {
+				wlr_fx_effect_shader_ref(slots[count].shader);
+			}
+			count++;
+		} else {
+			break;
+		}
+	}
+	return count;
 }
