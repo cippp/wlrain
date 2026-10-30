@@ -192,7 +192,51 @@ struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scen
 /* The largest expand among the slots on this node; 0 without any. */
 int wlr_scene_node_animation_expand(struct wlr_scene_node *node);
 
-/* Exists for tests: damage the whole output without naming its size. */
+struct wlr_scene_node;
+struct wlr_scene_output;
+
+struct wlr_fx_effect_shader;
+
+/* ---- Scene nodes ---- */
+
+/* Slots on one node compose in ascending slot order; a NULL shader removes the
+ * slot and frees its parameters. The node holds its own reference to the
+ * program. State lives in the node's addon set, so it is freed with the node and
+ * `node->data` stays the compositor's. */
+void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
+	struct wlr_fx_effect_shader *shader,
+	const struct fx_animation_parameters *parameters);
+void wlr_scene_node_clear_animations(struct wlr_scene_node *node);
+
+/* What the programs bound on this node require: a persistent slot means the
+ * subtree cannot be culled, an in-place one means it cannot be captured. */
+struct fx_effect_requirements {
+	bool persistent;
+	bool in_place;
+};
+struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scene_node *node);
+
+/* The largest expand among the slots on this node; 0 without any. */
+int wlr_scene_node_animation_expand(struct wlr_scene_node *node);
+
+/* A slot on a scene node: slot number, shader, and parameters. */
+struct fx_slot {
+	unsigned slot;
+	struct wlr_fx_effect_shader *shader;
+	struct fx_animation_parameters parameters;
+};
+
+/* Iterate over animation slots on a node. Returns the number of slots and
+ * fills @slots (up to @max_slots) with slot data. */
+unsigned wlr_scene_node_animation_slots(struct wlr_scene_node *node,
+	struct fx_slot *slots, unsigned max_slots);
 void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_output);
+
+/* Apply animation effects (slots on scene nodes) to the render pass buffer.
+ * Called after all scene content has been rendered but before
+ * wlr_render_pass_submit. Walks the scene tree for @scene_output, finds nodes
+ * with animation slots, and draws their effect programs over their regions. */
+void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
+		struct wlr_scene_output *scene_output);
 
 #endif
