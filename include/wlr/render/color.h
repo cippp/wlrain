@@ -270,4 +270,13 @@ void wlr_color_primaries_transform_absolute_colorimetric(
 	const struct wlr_color_primaries *source,
 	const struct wlr_color_primaries *destination, float matrix[static 9]);
 
+/**
+ * Compute the matrix to convert between two linear RGB color spaces with
+ * Bradford chromatic adaptation. Equal white points fall back to absolute
+ * colorimetric conversion.
+ */
+void wlr_color_primaries_transform_relative_colorimetric(
+	const struct wlr_color_primaries *source,
+	const struct wlr_color_primaries *destination, float matrix[static 9]);
+
 #endif
