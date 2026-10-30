@@ -117,10 +117,6 @@ struct wlr_scene {
 
 	bool restack_xwayland_surfaces;
 
-	// Parameters of every blur node of this scene. Zeroed (= no blur) until
-	// wlr_scene_set_blur_data() is called.
-	struct blur_data blur_data;
-
 	struct {
 		struct wl_listener linux_dmabuf_v1_destroy;
 		struct wl_listener gamma_control_manager_v1_destroy;
@@ -132,6 +128,11 @@ struct wlr_scene {
 		bool calculate_visibility;
 		bool highlight_transparent_region;
 	} WLR_PRIVATE;
+
+	// Parameters of every blur node of this scene. Zeroed (= no blur) until
+	// wlr_scene_set_blur_data() is called. Appended after the upstream fields,
+	// so their offsets stay what upstream's headers say (see test/abi.c).
+	struct blur_data blur_data;
 };
 
 /** A scene-graph node displaying a single surface. */
@@ -267,9 +268,6 @@ struct wlr_scene_buffer {
 	enum wlr_color_encoding color_encoding;
 	enum wlr_color_range color_range;
 
-	// Per-corner radii in logical pixels, 0 = square corner
-	struct fx_corner_radii corners;
-
 	struct {
 		uint64_t active_outputs;
 		struct wlr_texture *texture;
@@ -291,6 +289,11 @@ struct wlr_scene_buffer {
 		// as {R, G, B, A} where the max value of each component is UINT32_MAX
 		uint32_t single_pixel_buffer_color[4];
 	} WLR_PRIVATE;
+
+	// Per-corner radii in logical pixels, 0 = square corner. Appended after the
+	// upstream fields, so their offsets stay what upstream's headers say (see
+	// test/abi.c).
+	struct fx_corner_radii corners;
 };
 
 /** A viewport for an output in the scene-graph */
