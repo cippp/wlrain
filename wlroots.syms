@@ -1,6 +1,7 @@
 {
 	global:
 		wlr_*;
+		fx_*;
 		_wlr_*;
 	local:
 		*;

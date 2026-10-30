@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wayland-server-core.h>
 
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
@@ -265,7 +266,7 @@ struct wlr_gles2_render_pass *wlr_fx_get_render_pass(struct wlr_render_pass *ren
 
 /* Apply a single animation effect: bind the shader, upload uniforms, sample
  * the current framebuffer, and draw over the box. */
-static void fx_render_pass_apply_effect(struct wlr_gles2_render_pass *pass,
+void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		struct wlr_fx_effect_shader *shader,
 		const struct fx_animation_parameters *params,
 		const struct wlr_box *box);
@@ -308,7 +309,7 @@ static void fx_render_node_animation(struct wlr_gles2_render_pass *pass,
 		if (box.width > 0 && box.height > 0) {
 			for (unsigned i = 0; i < count; i++) {
 				/* Apply the effect over the node's region */
-				fx_render_pass_apply_effect(pass, slots[i].shader,
+				wlr_fx_render_pass_apply_effect(&pass->base, slots[i].shader,
 					&slots[i].parameters, &box);
 				if (slots[i].shader != NULL) {
 					wlr_fx_effect_shader_unref(slots[i].shader);
@@ -329,10 +330,11 @@ static void fx_render_node_animation(struct wlr_gles2_render_pass *pass,
 
 /* Apply a single animation effect: bind the shader, upload uniforms, sample
  * the current framebuffer, and draw over the box. */
-static void fx_render_pass_apply_effect(struct wlr_gles2_render_pass *pass,
+void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		struct wlr_fx_effect_shader *shader,
 		const struct fx_animation_parameters *params,
 		const struct wlr_box *box) {
+	struct wlr_gles2_render_pass *pass = wl_container_of(wlr_pass, pass, base);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	int buf_w = pass->buffer->buffer->width;
 	int buf_h = pass->buffer->buffer->height;
