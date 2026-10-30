@@ -9,6 +9,10 @@
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 
+#ifdef TRACY_ENABLE
+#include <wlr/render/tracy.h>
+#endif
+
 #define CHECK_GL_UNIFORM(loc, name) do { \
 \tGLenum _err = glGetError(); \
 \tif (_err != GL_NO_ERROR) { \
@@ -35,6 +39,13 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	struct wlr_gles2_render_timer *timer = pass->timer;
 	bool ok = false;
+
+#ifdef TRACY_ENABLE
+	TRACY_FRAME_MARK;
+	TRACY_ZONE_BEGIN(submit_ctx, "render_pass_submit");
+	TRACY_ZONE_COLOR(submit_ctx, 0x00ff00);
+	wlr_gles2_tracy_gpu_context_collect(renderer->tracy);
+#endif
 
 	push_gles2_debug(renderer);
 
@@ -82,6 +93,10 @@ out:
 	wlr_drm_syncobj_timeline_unref(pass->signal_timeline);
 	wlr_buffer_unlock(pass->buffer->buffer);
 	free(pass);
+
+#ifdef TRACY_ENABLE
+	TRACY_ZONE_END(submit_ctx);
+#endif
 
 	return ok;
 }
@@ -566,6 +581,12 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 		return false;
 	}
 
+#ifdef TRACY_ENABLE
+	struct tracy_gpu_zone_context step_zone;
+	wlr_gles2_tracy_gpu_zone_begin(&step_zone, renderer,
+		shader == &renderer->shaders.blur1 ? "blur_downscale" : "blur_upscale");
+#endif
+
 	struct wlr_box buffer_box = {
 		.x = 0, .y = 0,
 		.width = target->width, .height = target->height,
@@ -616,6 +637,11 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 
 	wlr_texture_destroy(texture);
 	*current = target;
+
+#ifdef TRACY_ENABLE
+	wlr_gles2_tracy_gpu_zone_end(&step_zone);
+#endif
+
 	return true;
 }
 
@@ -641,6 +667,11 @@ static void blur_effects_step(struct wlr_gles2_render_pass *pass,
 		wlr_texture_destroy(texture);
 		return;
 	}
+
+#ifdef TRACY_ENABLE
+	struct tracy_gpu_zone_context effects_zone;
+	wlr_gles2_tracy_gpu_zone_begin(&effects_zone, renderer, "blur_effects");
+#endif
 
 	struct wlr_box buffer_box = {
 		.x = 0, .y = 0,
@@ -677,6 +708,10 @@ static void blur_effects_step(struct wlr_gles2_render_pass *pass,
 
 	wlr_texture_destroy(texture);
 	*current = target;
+
+#ifdef TRACY_ENABLE
+	wlr_gles2_tracy_gpu_zone_end(&effects_zone);
+#endif
 }
 
 // Runs the dual-Kawase chain starting from `current` (a buffer the pass can
@@ -690,22 +725,37 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	pixman_region32_t scaled_damage;
 	pixman_region32_init(&scaled_damage);
 
+#ifdef TRACY_ENABLE
+	TRACY_ZONE_BEGIN(blur_ctx, "run_blur_chain");
+	TRACY_ZONE_COLOR(blur_ctx, 0xff00ff);
+	struct tracy_gpu_zone_context chain_zone;
+	wlr_gles2_tracy_gpu_zone_begin(&chain_zone, renderer, "blur_chain");
+#endif
+
 	// Downscale, then upscale again: the classic dual-Kawase ping-pong
 	for (int i = 0; i < blur_data->num_passes; i++) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << (i + 1)));
-		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
+	if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
 				i, blur_data, &scaled_damage)) {
-			pixman_region32_fini(&scaled_damage);
-			return NULL;
-		}
+#ifdef TRACY_ENABLE
+		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+		TRACY_ZONE_END(blur_ctx);
+#endif
+		pixman_region32_fini(&scaled_damage);
+		return NULL;
+	}
 	}
 	for (int i = blur_data->num_passes - 1; i >= 0; i--) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << i));
-		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
+	if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
 				i + 1, blur_data, &scaled_damage)) {
-			pixman_region32_fini(&scaled_damage);
-			return NULL;
-		}
+#ifdef TRACY_ENABLE
+		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+		TRACY_ZONE_END(blur_ctx);
+#endif
+		pixman_region32_fini(&scaled_damage);
+		return NULL;
+	}
 	}
 
 	pixman_region32_fini(&scaled_damage);
@@ -713,6 +763,11 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	if (blur_data_should_parameters_blur_effects((struct blur_data *)blur_data)) {
 		blur_effects_step(pass, fx_buffers, &current, blur_data, clip);
 	}
+
+#ifdef TRACY_ENABLE
+	wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+	TRACY_ZONE_END(blur_ctx);
+#endif
 
 	return current;
 }

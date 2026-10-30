@@ -1,6 +1,7 @@
 project(
 	'wlroots',
 	'c',
+	'cpp',
 	version: '0.21.0-dev',
 	license: 'MIT',
 	meson_version: '>=1.3',
@@ -29,6 +30,25 @@ add_project_arguments([
 ], language: 'c')
 
 cc = meson.get_compiler('c')
+
+if get_option('tracy-profiler')
+	add_project_arguments('-DTRACY_ENABLE', language: 'c')
+	# Tracy is third-party code and its client does not build warning-free with
+	# the fork's -Werror; built-in options cannot be scoped to a subproject, so
+	# relax -Werror for C++ (wlroots itself is C) in profiling builds only.
+	# Must be called before dependency() configures the subproject.
+	add_global_arguments('-Wno-error', language: 'cpp')
+	# The Tracy client is linked into libwlroots, so a compositor only has to
+	# link against wlroots: no LD_PRELOAD and no unresolved symbols at runtime.
+	# The wrap pins the client to the profiler version used by the project.
+	# With the default 'wrap_mode=nodownload', run `meson subprojects download
+	# tracy` once (or configure with --wrap-mode=default).
+	tracy_dep = dependency('tracy',
+		fallback: ['tracy', 'tracy'],
+		default_options: ['tracy_enable=true'],
+		static: true,
+		required: true)
+endif
 
 add_project_arguments(cc.get_supported_arguments([
 	'-Wundef',
@@ -133,6 +153,12 @@ wlr_deps = [
 	rt,
 ]
 
+if get_option('tracy-profiler')
+	# Propagated to the shared library, the internal static library and every
+	# test that links either of them.
+	wlr_deps += [tracy_dep]
+endif
+
 subdir('protocol')
 subdir('render')
 
@@ -153,7 +179,7 @@ lib_wlr = library(
 	dependencies: wlr_deps,
 	include_directories: [wlr_inc],
 	install: true,
-	link_args: symbols_flag,
+	link_args: [symbols_flag],
 	link_depends: symbols_file,
 )
 

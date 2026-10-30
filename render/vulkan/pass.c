@@ -7,6 +7,9 @@
 #include <wlr/util/transform.h>
 #include <wlr/render/color.h>
 #include <wlr/render/drm_syncobj.h>
+#ifdef TRACY_ENABLE
+#include <wlr/render/tracy.h>
+#endif
 
 #include "render/color.h"
 #include "render/vulkan.h"
@@ -163,7 +166,7 @@ static bool unwrap_color_transform(struct wlr_color_transform *transform,
 	return false;
 }
 
-static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+static bool render_pass_submit_impl(struct wlr_render_pass *wlr_pass) {
 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	struct wlr_vk_command_buffer *render_cb = pass->command_buffer;
@@ -1060,6 +1063,21 @@ static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
 static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_output *output) {
 	vulkan_fx_restore_region(get_render_pass(wlr_pass), region, output);
+}
+
+static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+#ifdef TRACY_ENABLE
+	TRACY_ZONE_BEGIN(submit_ctx, "render_pass_submit");
+	TRACY_ZONE_COLOR(submit_ctx, 0x00ff00);
+#endif
+
+	bool ok = render_pass_submit_impl(wlr_pass);
+
+#ifdef TRACY_ENABLE
+	TRACY_ZONE_END(submit_ctx);
+#endif
+
+	return ok;
 }
 
 static const struct wlr_render_pass_impl render_pass_impl = {
