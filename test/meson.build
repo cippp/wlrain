@@ -124,6 +124,20 @@ test(
 	),
 )
 
+# Properties of the effects rather than golden images: they hold across Mesa and
+# across the effect parameters, and say how far off a failure is. `meson test
+# --suite property` runs only these.
+test(
+	'blur_properties',
+	executable(
+		'test-blur-properties',
+		'test_blur_properties.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+	),
+	suite: 'property',
+)
+
 test(
 	'xdg_positioner',
 	executable(

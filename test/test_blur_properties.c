@@ -1,0 +1,205 @@
+/*
+ * Properties of the blur, instead of a golden image.
+ *
+ * Two statements that hold for any correct dual-Kawase chain and do not depend on
+ * a Mesa version, on `blur_passes`/`radius`, or on the WM's config:
+ *
+ * - a uniform field is invariant: averaging equal values is a no-op, so blurring
+ *   one colour has to give that colour back. Only 8-bit rounding and the
+ *   encode/decode of the chain may move a channel by a unit;
+ * - a detailed field keeps its mean and loses its high-frequency energy: the
+ *   average of the backdrop is what a translucent window over it shows, so a
+ *   chain that shifts the mean washes the desktop out, and one that keeps the
+ *   energy has not blurred anything at all.
+ *
+ * The measured numbers are printed, so a failure says how far off it is rather
+ * than "the golden image changed". The second case also guards the first: a blur
+ * that silently draws nothing leaves a uniform field unchanged.
+ */
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <wlr/types/wlr_scene.h>
+
+#include "render_fixture.h"
+
+#define SIZE 128
+/* The extent of the chain is 2^(passes + 1) * radius, i.e. 24 pixels here. The
+ * interior stays one extent away from every edge, where the samples come from
+ * the field itself and not from the clamp at the output border. */
+#define MARGIN 24
+#define PASSES 2
+#define RADIUS 3
+
+static const float GRAY[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+static const float BLACK[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+static const float WHITE[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+
+static int luma(uint32_t px) {
+	return (render_frame_red(px) * 77 + render_frame_green(px) * 150 +
+		render_frame_blue(px) * 29) >> 8;
+}
+
+struct field_stats {
+	double mean;
+	double high_frequency;
+	int min, max;
+};
+
+/* Mean luma, and the energy of the differences between neighbours (the part of
+ * the image a blur is supposed to remove), over the interior. */
+static struct field_stats measure(const uint32_t *frame) {
+	long sum = 0, energy = 0;
+	int count = 0, min = 255, max = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			int here = luma(render_frame_pixel(frame, SIZE, x, y));
+			int right = luma(render_frame_pixel(frame, SIZE, x + 1, y));
+			int down = luma(render_frame_pixel(frame, SIZE, x, y + 1));
+			sum += here;
+			energy += (here - right) * (here - right) +
+				(here - down) * (here - down);
+			if (here < min) {
+				min = here;
+			}
+			if (here > max) {
+				max = here;
+			}
+			count++;
+		}
+	}
+	return (struct field_stats){
+		.mean = (double)sum / count,
+		.high_frequency = (double)energy / count,
+		.min = min,
+		.max = max,
+	};
+}
+
+static void neutral_blur_data(struct wlr_scene *scene) {
+	// The defaults adjust brightness, contrast and saturation and add noise,
+	// which are separate decisions from the averaging this test is about.
+	wlr_scene_set_blur_data(scene, PASSES, RADIUS, 0.0f, 1.0f, 1.0f, 1.0f);
+}
+
+/* A uniform backdrop must come back unchanged: there is nothing to average. */
+static bool test_uniform_field_is_invariant(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	wlr_scene_rect_create(&fx.scene->tree, SIZE, SIZE, GRAY);
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(blur != NULL);
+
+	// The field without the blur is the reference, not a constant: what the rect
+	// path writes is a property of the renderer, the blur must only preserve it.
+	wlr_scene_node_set_enabled(&blur->node, false);
+	uint32_t *reference = render_fixture_frame(&fx);
+	assert(reference);
+
+	wlr_scene_node_set_enabled(&blur->node, true);
+	uint32_t *blurred = render_fixture_frame(&fx);
+	assert(blurred);
+
+	int worst = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			uint32_t want = render_frame_pixel(reference, SIZE, x, y);
+			uint32_t got = render_frame_pixel(blurred, SIZE, x, y);
+			int dr = (int)render_frame_red(want) - (int)render_frame_red(got);
+			int dg = (int)render_frame_green(want) - (int)render_frame_green(got);
+			int db = (int)render_frame_blue(want) - (int)render_frame_blue(got);
+			int d = abs(dr) > abs(dg) ? abs(dr) : abs(dg);
+			if (abs(db) > d) {
+				d = abs(db);
+			}
+			if (d > worst) {
+				worst = d;
+			}
+		}
+	}
+
+	printf("blur: uniform field drifts by %d\n", worst);
+	free(reference);
+	free(blurred);
+	render_fixture_fini(&fx);
+
+	// One unit is the chain's own encode/decode and 8-bit rounding.
+	return worst <= 1;
+}
+
+/* A checkerboard keeps its average and loses its detail. */
+static bool test_detailed_field_keeps_its_mean(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	const int CELL = 16;
+	for (int cy = 0; cy < SIZE; cy += CELL) {
+		for (int cx = 0; cx < SIZE; cx += CELL) {
+			bool white = ((cx / CELL) + (cy / CELL)) % 2 == 0;
+			struct wlr_scene_rect *cell = wlr_scene_rect_create(&fx.scene->tree,
+				CELL, CELL, white ? WHITE : BLACK);
+			wlr_scene_node_set_position(&cell->node, cx, cy);
+		}
+	}
+
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(blur != NULL);
+
+	wlr_scene_node_set_enabled(&blur->node, false);
+	uint32_t *sharp_frame = render_fixture_frame(&fx);
+	assert(sharp_frame);
+	struct field_stats sharp = measure(sharp_frame);
+	free(sharp_frame);
+
+	wlr_scene_node_set_enabled(&blur->node, true);
+	uint32_t *blurred_frame = render_fixture_frame(&fx);
+	assert(blurred_frame);
+	struct field_stats blurred = measure(blurred_frame);
+	free(blurred_frame);
+
+	render_fixture_fini(&fx);
+
+	printf("blur: checkerboard mean %.1f -> %.1f, high frequency %.1f -> %.1f, "
+		"interior luma %d..%d -> %d..%d\n", sharp.mean, blurred.mean,
+		sharp.high_frequency, blurred.high_frequency,
+		sharp.min, sharp.max, blurred.min, blurred.max);
+
+	// A checkerboard that did not render would make both assertions vacuous.
+	if (sharp.high_frequency < 100.0 || sharp.mean < 100.0 || sharp.mean > 160.0) {
+		fprintf(stderr, "blur: the checkerboard did not render (mean %.1f, "
+			"high frequency %.1f)\n", sharp.mean, sharp.high_frequency);
+		return false;
+	}
+
+	double mean_drift = fabs(blurred.mean - sharp.mean) / sharp.mean;
+	if (mean_drift > 0.02) {
+		fprintf(stderr, "blur: the mean moved by %.1f%%, the backdrop's average "
+			"is what a translucent window shows\n", mean_drift * 100.0);
+		return false;
+	}
+	if (blurred.high_frequency > sharp.high_frequency * 0.25) {
+		fprintf(stderr, "blur: only %.0f%% of the high-frequency energy is gone, "
+			"the detail is still there\n",
+			(1.0 - blurred.high_frequency / sharp.high_frequency) * 100.0);
+		return false;
+	}
+	return true;
+}
+
+int main(void) {
+	bool ok = test_uniform_field_is_invariant();
+	ok = test_detailed_field_keeps_its_mean() && ok;
+
+	if (!ok) {
+		fprintf(stderr, "the blur is not a blur\n");
+		return 1;
+	}
+	printf("ok\n");
+	return 0;
+}
