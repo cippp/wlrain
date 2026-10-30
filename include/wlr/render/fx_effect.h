@@ -239,4 +239,13 @@ void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_outpu
 void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
 		struct wlr_scene_output *scene_output);
 
+/* Apply a single effect program over @box, sampling the current contents of
+ * the pass buffer through umbriel_sample(). Exists for tests and for callers
+ * that want to drive the effect pipeline directly instead of going through
+ * the scene-node slot registry. */
+void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *params,
+		const struct wlr_box *box);
+
 #endif

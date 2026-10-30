@@ -100,6 +100,17 @@ test(
 )
 
 test(
+	'effects',
+	executable(
+		'test-effects',
+		'test_effects.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+)
+
+test(
 	'render_pixels',
 	executable(
 		'test-render-pixels',
