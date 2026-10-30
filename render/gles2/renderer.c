@@ -14,6 +14,9 @@
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
+#ifdef TRACY_ENABLE
+#include <wlr/render/tracy.h>
+#endif
 #include <xf86drm.h>
 #include "render/egl.h"
 #include "render/gles2.h"
@@ -212,6 +215,10 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
 
 	wlr_egl_make_current(renderer->egl, NULL);
+
+#ifdef TRACY_ENABLE
+	wlr_gles2_tracy_gpu_context_destroy(renderer->tracy);
+#endif
 
 	struct wlr_gles2_texture *tex, *tex_tmp;
 	wl_list_for_each_safe(tex, tex_tmp, &renderer->textures, link) {
@@ -877,6 +884,10 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		glGetUniformLocation(prog, "clip_radius_bottom_right");
 
 	pop_gles2_debug(renderer);
+
+#ifdef TRACY_ENABLE
+	renderer->tracy = wlr_gles2_tracy_gpu_context_new(renderer);
+#endif
 
 	wlr_egl_unset_current(renderer->egl);
 

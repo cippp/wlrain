@@ -10,3 +10,5 @@ option('session', type: 'feature', value: 'auto', description: 'Enable session s
 option('tests', type: 'boolean', value: true, description: 'Build tests and benchmarks')
 option('icc-profile', type: 'feature', value: 'auto', description: 'Enable support for ICC profiles')
 option('libliftoff', type: 'feature', value: 'auto', description: 'Enable support for libliftoff')
+option('tracy-profiler', type: 'boolean', value: false,
+	description: 'Enable Tracy profiler integration (TRACY_ENABLE)')

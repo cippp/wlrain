@@ -221,6 +221,10 @@ struct wlr_gles2_renderer {
 	// wlr_gles2_fx_set_failures_for_test() (render/fx_failures.h)
 	bool fx_fail_effect_buffers;
 	bool fx_fail_target_copies;
+
+	// Tracy profiler context, set through wlr_gles2_tracy_gpu_context_new()
+	// when TRACY_ENABLE is defined.
+	void *tracy;
 };
 
 struct wlr_gles2_render_timer {
