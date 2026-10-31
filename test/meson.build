@@ -36,6 +36,19 @@ test(
 	),
 )
 
+# What a frame asks to be re-rendered: read from the scene's own output state,
+# which the pixel tests cannot see (they damage everything first).
+test(
+	'damage',
+	executable(
+		'test-damage',
+		'test_damage.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+)
+
 # The direct scanout decision: no pixels, but the same render data and render
 # list entry the frame builds (types/wlr_scene.h).
 test(
