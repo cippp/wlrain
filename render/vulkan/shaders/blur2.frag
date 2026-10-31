@@ -23,7 +23,9 @@ layout(push_constant) uniform UBO {
 } data;
 
 // The taps are averaged in the space of the display, like in blur1.frag (see
-// there for why): encoded on the way in, decoded on the way out
+// there for why): encoded on the way in, decoded on the way out. The four
+// texels of the footprint are fetched by hand for the same reason — the
+// sampler would mix radiance before the fragment shader could encode it.
 vec3 to_display(vec3 c) {
 	return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
 }
@@ -32,9 +34,27 @@ vec3 to_linear(vec3 c) {
 	return pow(max(c, vec3(0.0)), vec3(2.2));
 }
 
+vec4 fetch_texel(ivec2 coord, ivec2 size) {
+	return texelFetch(tex, clamp(coord, ivec2(0), size - 1), 0);
+}
+
 vec4 sample_tex(vec2 p) {
-	vec4 c = texture(tex, clamp(p, data.uv_min, data.uv_max));
-	return vec4(to_display(c.rgb), c.a);
+	ivec2 size = textureSize(tex, 0);
+	vec2 pos = clamp(p, data.uv_min, data.uv_max) * vec2(size) - 0.5;
+	vec2 base_f = floor(pos);
+	ivec2 base = ivec2(base_f);
+	vec2 f = pos - base_f;
+
+	vec4 c00 = fetch_texel(base + ivec2(0, 0), size);
+	vec4 c10 = fetch_texel(base + ivec2(1, 0), size);
+	vec4 c01 = fetch_texel(base + ivec2(0, 1), size);
+	vec4 c11 = fetch_texel(base + ivec2(1, 1), size);
+
+	vec3 top = mix(to_display(c00.rgb), to_display(c10.rgb), f.x);
+	vec3 bottom = mix(to_display(c01.rgb), to_display(c11.rgb), f.x);
+
+	return vec4(mix(top, bottom, f.y),
+		mix(mix(c00.a, c10.a, f.x), mix(c01.a, c11.a, f.x), f.y));
 }
 
 void main() {
