@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  meson-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [gles2, vulkan]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential meson ninja-build pkg-config python3 \
+            libwayland-dev wayland-protocols libpixman-1-dev libdrm-dev \
+            libxkbcommon-dev libinput-dev libudev-dev libseat-dev \
+            libdisplay-info-dev libliftoff-dev libegl-dev libgles-dev \
+            libgbm-dev libvulkan-dev glslang-tools vulkan-tools hwdata \
+            mesa-vulkan-drivers
+
+      - name: Configure
+        run: meson setup build -Dvulkan=enabled
+
+      - name: Build
+        run: ninja -C build
+
+      # The fixture picks the renderer from WLR_TEST_RENDERER, and the tests that
+      # need a device are lavapipe on the runner (no GPU: both vulkan and GL run
+      # in software, which is what makes the numbers deterministic).
+      - name: Tests (${{ matrix.renderer }})
+        env:
+          WLR_TEST_RENDERER: ${{ matrix.renderer }}
+        run: meson test -C build --print-errorlogs
