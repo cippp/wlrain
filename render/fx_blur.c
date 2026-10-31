@@ -1,0 +1,73 @@
+#include <stdbool.h>
+
+#include <wlr/render/interface.h>
+#include <wlr/render/pass.h>
+#include <wlr/types/fx/blur_data.h>
+#include <wlr/util/box.h>
+#include <wlr/util/region.h>
+
+#include "render/fx_blur.h"
+
+bool fx_blur_plan_init(struct fx_blur_plan *plan,
+		const struct wlr_blur_options *options, int width, int height) {
+	plan->want_cache = options->use_optimized_blur;
+	plan->blur_strength = options->blur_strength;
+	plan->use_cache = false;
+	plan->sample_cache = false;
+	plan->blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, options->blur_strength);
+	if (options->blur_strength <= 0.0f ||
+			!is_scene_blur_enabled(&plan->blur_data)) {
+		return false;
+	}
+
+	/* The blur reads pixels from further out than the node it is drawn for,
+	 * so the region that has to be valid is the clip expanded by the blur
+	 * size, kept inside the buffer. */
+	pixman_region32_init(&plan->damage);
+	if (options->base.clip != NULL) {
+		pixman_region32_copy(&plan->damage, options->base.clip);
+	} else {
+		pixman_region32_init_rect(&plan->damage, 0, 0, width, height);
+	}
+	wlr_region_expand(&plan->damage, &plan->damage,
+		blur_data_calc_size(&plan->blur_data));
+	pixman_region32_intersect_rect(&plan->damage, &plan->damage, 0, 0,
+		width, height);
+
+	return true;
+}
+
+void fx_blur_plan_set_cache(struct fx_blur_plan *plan, bool cache_valid) {
+	plan->use_cache = plan->want_cache && cache_valid;
+	plan->sample_cache = plan->use_cache && plan->blur_strength >= 1.0f;
+}
+
+void fx_blur_plan_finish(struct fx_blur_plan *plan) {
+	pixman_region32_fini(&plan->damage);
+}
+
+bool fx_blur_cache_plan_init(struct fx_blur_cache_plan *plan,
+		const struct wlr_blur_cache_options *options) {
+	/* The cache is always the full-strength backdrop; a node that wants less
+	 * re-blurs the clean source with its own strength. */
+	plan->blur_data = blur_data_apply_strength(
+		(struct blur_data *)options->blur_data, 1.0f);
+	if (!is_scene_blur_enabled(&plan->blur_data)) {
+		return false;
+	}
+
+	struct wlr_box box;
+	wlr_render_texture_options_get_dst_box(&options->base, &box);
+	if (wlr_box_empty(&box)) {
+		return false;
+	}
+
+	pixman_region32_init_rect(&plan->clip, box.x, box.y, box.width,
+		box.height);
+	return true;
+}
+
+void fx_blur_cache_plan_finish(struct fx_blur_cache_plan *plan) {
+	pixman_region32_fini(&plan->clip);
+}

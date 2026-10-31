@@ -21,6 +21,7 @@
 \tglGetError(); \
 } while (0)
 #include "render/egl.h"
+#include "render/fx_blur.h"
 #include "render/gles2.h"
 #include "util/matrix.h"
 
@@ -779,10 +780,11 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 	struct wlr_buffer *pass_buffer = pass->buffer->buffer;
 
 	// A blur with 0 passes or radius is disabled entirely: no offscreen buffer
-	// is touched and the pass keeps going exactly as without the effect
-	struct blur_data blur_data = blur_data_apply_strength(
-		(struct blur_data *)options->blur_data, options->blur_strength);
-	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+	// is touched and the pass keeps going exactly as without the effect. The
+	// decision itself is shared with the Vulkan path (render/fx_blur.h).
+	struct fx_blur_plan plan;
+	if (!fx_blur_plan_init(&plan, options, pass_buffer->width,
+			pass_buffer->height)) {
 		struct wlr_frame_stats *stats = wlr_output_frame_stats(output);
 		if (stats != NULL) {
 			stats->blur_zero_radius++;
@@ -793,24 +795,13 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 	struct wlr_gles2_fx_buffers *fx_buffers = wlr_gles2_fx_buffers_try_get(output,
 		pass_buffer->width, pass_buffer->height);
 	if (fx_buffers == NULL) {
+		fx_blur_plan_finish(&plan);
 		return;
 	}
+	fx_blur_plan_set_cache(&plan,
+		wlr_gles2_fx_buffers_has_optimized_blur(output));
 
-	// The blur reads pixels from further out than the node it is drawn for, so
-	// the region that has to be valid is the clip expanded by the blur size
-	pixman_region32_t damage;
-	pixman_region32_init(&damage);
-	if (options->base.clip != NULL) {
-		pixman_region32_copy(&damage, options->base.clip);
-	} else {
-		pixman_region32_init_rect(&damage, 0, 0,
-			pass_buffer->width, pass_buffer->height);
-	}
-	wlr_region_expand(&damage, &damage, blur_data_calc_size(&blur_data));
-	pixman_region32_intersect_rect(&damage, &damage, 0, 0,
-		pass_buffer->width, pass_buffer->height);
-
-	if (pixman_region32_not_empty(&damage)) {
+	if (pixman_region32_not_empty(&plan.damage)) {
 		struct wlr_buffer *current = NULL;
 
 		// The optimized blur is a cached blurred backdrop: at full strength
@@ -818,14 +809,12 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		// cache is only used once the optimized blur node has filled it for this
 		// output size: before that it holds garbage (the buffers are created
 		// lazily, and an output resize empties them).
-		bool use_optimized = options->use_optimized_blur
-			&& wlr_gles2_fx_buffers_has_optimized_blur(output);
-		if (use_optimized && options->blur_strength >= 1.0f) {
+		if (plan.sample_cache) {
 			current = fx_buffers->optimized_blur_buffer;
 		} else {
 			current = run_blur_chain(pass, fx_buffers,
-				use_optimized ? fx_buffers->optimized_no_blur_buffer : pass_buffer,
-				&blur_data, &damage);
+				plan.use_cache ? fx_buffers->optimized_no_blur_buffer : pass_buffer,
+				&plan.blur_data, &plan.damage);
 		}
 
 		// Render back into the pass' own target
@@ -865,7 +854,7 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		}
 	}
 
-	pixman_region32_fini(&damage);
+	fx_blur_plan_finish(&plan);
 }
 
 static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
@@ -880,28 +869,18 @@ static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 		return false;
 	}
 
-	struct blur_data blur_data = blur_data_apply_strength(
-		(struct blur_data *)options->blur_data, 1.0f);
-	if (!is_scene_blur_enabled(&blur_data)) {
+	struct fx_blur_cache_plan plan;
+	if (!fx_blur_cache_plan_init(&plan, options)) {
 		return false;
 	}
-
-	struct wlr_box box;
-	wlr_render_texture_options_get_dst_box(&options->base, &box);
-	if (wlr_box_empty(&box)) {
-		return false;
-	}
-
-	pixman_region32_t clip;
-	pixman_region32_init_rect(&clip, box.x, box.y, box.width, box.height);
 
 	struct wlr_buffer *blurred = run_blur_chain(pass, fx_buffers, pass_buffer,
-		&blur_data, &clip);
+		&plan.blur_data, &plan.clip);
 	if (blurred == NULL) {
 		// The blur chain failed, so the cache holds no backdrop the blur
 		// nodes could sample
 		fx_buffers->optimized_blur_valid = false;
-		pixman_region32_fini(&clip);
+		fx_blur_cache_plan_finish(&plan);
 		return false;
 	}
 
@@ -909,13 +888,13 @@ static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 	// either copy fails the cache holds the previous backdrop (or, before the
 	// first one, whatever the buffer was allocated with), so it must not be
 	// sampled: the blur nodes go back to blurring the pass' own buffer.
-	bool backdrop = render_pass_copy_region(wlr_pass, &clip,
+	bool backdrop = render_pass_copy_region(wlr_pass, &plan.clip,
 		fx_buffers->optimized_blur_buffer, blurred);
-	bool source = render_pass_copy_region(wlr_pass, &clip,
+	bool source = render_pass_copy_region(wlr_pass, &plan.clip,
 		fx_buffers->optimized_no_blur_buffer, pass_buffer);
 	fx_buffers->optimized_blur_valid = backdrop && source;
 
-	pixman_region32_fini(&clip);
+	fx_blur_cache_plan_finish(&plan);
 	return fx_buffers->optimized_blur_valid;
 }
 
