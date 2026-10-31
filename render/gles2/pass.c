@@ -444,23 +444,31 @@ void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 // Copies `region` (framebuffer coordinates) of `src` into `dst`, both of them
 // output-sized buffers, and leaves the pass rendering into its own target. The
 // copy is 1:1 and unblended: the destination pixels are replaced, not mixed.
-static void render_pass_copy_region(struct wlr_render_pass *wlr_pass,
+// Returns false when nothing was copied: what `dst` holds then is not defined,
+// so a caller that keeps the result (the optimized blur's cache) must drop it.
+static bool render_pass_copy_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_buffer *dst, struct wlr_buffer *src) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 
 	if (pixman_region32_empty(region)) {
-		return;
+		return false;
+	}
+
+	// Test-only: the failures below need allocation trouble, which no test can
+	// arrange (render/fx_failures.h)
+	if (renderer->fx_fail_target_copies) {
+		return false;
 	}
 
 	struct wlr_gles2_buffer *dst_buffer = gles2_buffer_get_or_create(renderer, dst);
 	if (dst_buffer == NULL) {
-		return;
+		return false;
 	}
 
 	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, src);
 	if (texture == NULL) {
-		return;
+		return false;
 	}
 
 	pixman_region32_t clipped;
@@ -491,8 +499,11 @@ static void render_pass_copy_region(struct wlr_render_pass *wlr_pass,
 		glViewport(0, 0, pass_buffer->width, pass_buffer->height);
 	}
 
+	bool copied = pixman_region32_not_empty(&clipped);
+
 	pixman_region32_fini(&clipped);
 	wlr_texture_destroy(texture);
+	return copied;
 }
 
 static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
@@ -506,8 +517,10 @@ static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
 		return;
 	}
 
-	render_pass_copy_region(wlr_pass, region, fx_buffers->saved_pixels_buffer,
-		pass_buffer);
+	// Best effort: if the copy fails there is nothing to restore later, and
+	// the frame is drawn as if the region had not been saved
+	(void)render_pass_copy_region(wlr_pass, region,
+		fx_buffers->saved_pixels_buffer, pass_buffer);
 }
 
 static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
@@ -521,7 +534,8 @@ static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 		return;
 	}
 
-	render_pass_copy_region(wlr_pass, region, pass_buffer,
+	// Best effort, like the save: a failed restore leaves the frame as it is
+	(void)render_pass_copy_region(wlr_pass, region, pass_buffer,
 		fx_buffers->saved_pixels_buffer);
 }
 
@@ -836,13 +850,18 @@ static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 		return false;
 	}
 
-	// The blurred backdrop, and the clean source for partial re-blurs
-	render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_blur_buffer, blurred);
-	render_pass_copy_region(wlr_pass, &clip, fx_buffers->optimized_no_blur_buffer, pass_buffer);
-	fx_buffers->optimized_blur_valid = true;
+	// The blurred backdrop, and the clean source for partial re-blurs. If
+	// either copy fails the cache holds the previous backdrop (or, before the
+	// first one, whatever the buffer was allocated with), so it must not be
+	// sampled: the blur nodes go back to blurring the pass' own buffer.
+	bool backdrop = render_pass_copy_region(wlr_pass, &clip,
+		fx_buffers->optimized_blur_buffer, blurred);
+	bool source = render_pass_copy_region(wlr_pass, &clip,
+		fx_buffers->optimized_no_blur_buffer, pass_buffer);
+	fx_buffers->optimized_blur_valid = backdrop && source;
 
 	pixman_region32_fini(&clip);
-	return true;
+	return fx_buffers->optimized_blur_valid;
 }
 
 static const char *reset_status_str(GLenum status) {

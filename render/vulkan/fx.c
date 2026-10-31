@@ -34,6 +34,7 @@
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 
+#include "render/fx_failures.h"
 #include "render/vulkan.h"
 #include "util/matrix.h"
 
@@ -116,6 +117,11 @@ static struct wlr_vk_fx *get_fx(struct wlr_addon *addon) {
  * would let the pool hand it out again before the GPU is done with it. */
 static VkDescriptorSet blend_sampled_set(struct wlr_vk_fx *fx,
 		struct wlr_vk_render_buffer *buffer) {
+	// Test-only: there is no composition to read back (render/fx_failures.h)
+	if (fx->renderer->fx_fail_effect_capture) {
+		return VK_NULL_HANDLE;
+	}
+
 	if (buffer->two_pass.blend_sampled_set != VK_NULL_HANDLE) {
 		return buffer->two_pass.blend_sampled_set;
 	}
@@ -879,6 +885,12 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 static bool copy_region_to_target(struct wlr_vk_fx *fx,
 		struct wlr_vk_render_pass *pass, struct wlr_vk_fx_target *target,
 		VkDescriptorSet source_ds, const pixman_region32_t *region) {
+	// Test-only: the copy fails, and the cache must not be claimed
+	// (render/fx_failures.h)
+	if (fx->renderer->fx_fail_target_copies) {
+		return false;
+	}
+
 	float proj[6];
 	full_buffer_matrix(pass, proj);
 
@@ -1197,9 +1209,23 @@ static const struct wlr_addon_interface fx_addon_impl = {
 
 /* The state of the effects for an output of this size, created on first use
  * and recreated when the output is resized. */
+void wlr_vk_fx_set_failures_for_test(struct wlr_renderer *wlr_renderer,
+		const struct wlr_fx_failures *failures) {
+	// wlr_renderer is the first member of wlr_vk_renderer
+	struct wlr_vk_renderer *renderer = (struct wlr_vk_renderer *)wlr_renderer;
+	renderer->fx_fail_effect_buffers = failures->effect_buffers;
+	renderer->fx_fail_effect_capture = failures->effect_capture;
+	renderer->fx_fail_target_copies = failures->target_copies;
+}
+
 static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 		struct wlr_output *output, int width, int height) {
 	if (output == NULL || width <= 0 || height <= 0) {
+		return NULL;
+	}
+
+	// Test-only: the effect targets cannot be allocated (render/fx_failures.h)
+	if (renderer->fx_fail_effect_buffers) {
 		return NULL;
 	}
 
