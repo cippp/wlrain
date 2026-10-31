@@ -414,6 +414,12 @@ struct wlr_vk_renderer {
 		VkImage dst_image;
 		VkDeviceMemory dst_img_memory;
 	} read_pixels_cache;
+
+	// Test-only failures of the effects' error paths, set through
+	// wlr_vk_fx_set_failures_for_test() (render/fx_failures.h)
+	bool fx_fail_effect_buffers;
+	bool fx_fail_effect_capture;
+	bool fx_fail_target_copies;
 };
 
 // vertex shader push constant range data

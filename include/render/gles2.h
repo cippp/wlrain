@@ -216,6 +216,11 @@ struct wlr_gles2_renderer {
 	struct wl_list buffers; // wlr_gles2_buffer.link
 	struct wl_list textures; // wlr_gles2_texture.link
 	struct wl_list fx_buffers; // wlr_gles2_fx_buffers.link
+
+	// Test-only failures of the effects' error paths, set through
+	// wlr_gles2_fx_set_failures_for_test() (render/fx_failures.h)
+	bool fx_fail_effect_buffers;
+	bool fx_fail_target_copies;
 };
 
 struct wlr_gles2_render_timer {

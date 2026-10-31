@@ -20,6 +20,7 @@
 #include <wlr/util/addon.h>
 #include <wlr/util/log.h>
 
+#include "render/fx_failures.h"
 #include "render/gles2.h"
 
 static void drop_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
@@ -93,6 +94,11 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 		return NULL;
 	}
 
+	// Test-only: the buffers cannot be allocated (render/fx_failures.h)
+	if (gles2_get_renderer(output->renderer)->fx_fail_effect_buffers) {
+		return NULL;
+	}
+
 	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
 		&fx_buffers_addon_impl);
 	if (addon != NULL) {
@@ -159,4 +165,13 @@ bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output) {
 
 	struct wlr_gles2_fx_buffers *buffers = wl_container_of(addon, buffers, addon);
 	return buffers->optimized_blur_valid;
+}
+
+void wlr_gles2_fx_set_failures_for_test(struct wlr_renderer *renderer,
+		const struct wlr_fx_failures *failures) {
+	struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer);
+	gles2_renderer->fx_fail_effect_buffers = failures->effect_buffers;
+	gles2_renderer->fx_fail_target_copies = failures->target_copies;
+	// GLES2 reads the composition from the framebuffer it draws into, so there
+	// is no capture that could fail: failures->effect_capture is ignored
 }

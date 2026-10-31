@@ -59,6 +59,21 @@ test(
 	),
 )
 
+# The effects' error paths, made to happen through the renderers' test-only
+# hooks (render/fx_failures.h) instead of waiting for driver trouble.
+test(
+	'fx_failures',
+	executable(
+		'test-fx-failures',
+		'test_fx_failures.c',
+		'render_fixture.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+		c_args: features.get('vulkan-renderer') ? '-DWLR_TEST_HAVE_VULKAN' : [],
+	),
+)
+
 test(
 	'xdg_positioner',
 	executable(
