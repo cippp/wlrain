@@ -152,6 +152,19 @@ test(
 	suite: 'property',
 )
 
+# Frame pacing of a surface two scenes draw, from umbrielfx's
+# tests/capture_pacing.c: membership, suspended outputs and cursor damage on a
+# rotated output, without a renderer.
+test(
+	'capture_pacing',
+	executable(
+		'test-capture-pacing',
+		'test_capture_pacing.c',
+		dependencies: wlroots,
+	),
+	suite: 'property',
+)
+
 test(
 	'xdg_positioner',
 	executable(
