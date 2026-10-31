@@ -17,4 +17,54 @@ bool scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
 
 void scene_surface_set_clip(struct wlr_scene_surface *surface, struct wlr_box *clip);
 
+/* ---- Direct scanout ---- */
+
+/* Everything the frame's drawing needs. Built once per frame; the scanout
+ * decision reads the transform and the scene output (and, through the render
+ * list entry, the node). Here rather than in wlr_scene.c because the test builds
+ * one by hand (test/test_scanout.c). */
+struct render_data {
+	enum wl_output_transform transform;
+	float scale;
+	struct wlr_box logical;
+	int trans_width, trans_height;
+
+	struct wlr_scene_output *output;
+
+	struct wlr_render_pass *render_pass;
+	pixman_region32_t damage;
+
+	// Set when the frame has an active blur node (or a dirty optimized blur
+	// node), so the optimized blur node knows it may refresh its cache
+	bool has_blur;
+};
+
+struct render_list_entry {
+	struct wlr_scene_node *node;
+	bool highlight_transparent_region;
+	int x, y;
+};
+
+enum scene_direct_scanout_result {
+	// This scene node is not a candidate for scanout
+	SCANOUT_INELIGIBLE,
+
+	// This scene node is a candidate for scanout, but is currently
+	// incompatible due to e.g. buffer mismatch, and if possible we'd like to
+	// resolve this incompatibility.
+	SCANOUT_CANDIDATE,
+
+	// Scanout is successful.
+	SCANOUT_SUCCESS,
+};
+
+/* Whether one entry of the render list can be handed to the backend as it is.
+ * The caller only tries this when the list holds a single entry; the function
+ * refuses everything that would look different on screen than it does in the
+ * frame, e.g. a buffer node with corner radii, which are attributes of the node
+ * and that single-entry check cannot see. */
+enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+	struct render_list_entry *entry, struct wlr_output_state *state,
+	const struct render_data *data);
+
 #endif

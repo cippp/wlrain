@@ -492,21 +492,9 @@ static void scale_region(pixman_region32_t *region, float scale, bool round_up) 
 	}
 }
 
-struct render_data {
-	enum wl_output_transform transform;
-	float scale;
-	struct wlr_box logical;
-	int trans_width, trans_height;
-
-	struct wlr_scene_output *output;
-
-	struct wlr_render_pass *render_pass;
-	pixman_region32_t damage;
-
-	// Set when the frame has an active blur node (or a dirty optimized blur
-	// node), so the optimized blur node knows it may refresh its cache
-	bool has_blur;
-};
+// The frame's render data and the entries of the render list are in
+// types/wlr_scene.h: the scanout decision takes them, and the test builds them
+// by hand.
 
 static void logical_to_buffer_coords(pixman_region32_t *region, const struct render_data *data,
 		bool round_up) {
@@ -2018,12 +2006,6 @@ struct wlr_scene_node *wlr_scene_node_at(struct wlr_scene_node *node,
 	return NULL;
 }
 
-struct render_list_entry {
-	struct wlr_scene_node *node;
-	bool highlight_transparent_region;
-	int x, y;
-};
-
 static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum,
 		const struct wlr_color_luminances *dst_lum) {
 	return (dst_lum->reference / src_lum->reference) * (src_lum->max / dst_lum->max);
@@ -2785,20 +2767,7 @@ static bool color_management_is_scanout_allowed(const struct wlr_output_image_de
 			buffer->primaries == WLR_COLOR_NAMED_PRIMARIES_SRGB;
 }
 
-enum scene_direct_scanout_result {
-	// This scene node is not a candidate for scanout
-	SCANOUT_INELIGIBLE,
-
-	// This scene node is a candidate for scanout, but is currently
-	// incompatible due to e.g. buffer mismatch, and if possible we'd like to
-	// resolve this incompatibility.
-	SCANOUT_CANDIDATE,
-
-	// Scanout is successful.
-	SCANOUT_SUCCESS,
-};
-
-static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+enum scene_direct_scanout_result scene_entry_try_direct_scanout(
 		struct render_list_entry *entry, struct wlr_output_state *state,
 		const struct render_data *data) {
 	struct wlr_scene_output *scene_output = data->output;
