@@ -127,6 +127,20 @@ test(
 # Properties of the effects rather than golden images: they hold across Mesa and
 # across the effect parameters, and say how far off a failure is. `meson test
 # --suite property` runs only these.
+# Reference values for the color primaries math, from umbrielfx's tests/color.c:
+# no renderer, so a wrong constant cannot hide behind a Mesa version.
+test(
+	'color',
+	executable(
+		'test-color',
+		'test_color.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+	suite: 'property',
+)
+
 test(
 	'blur_properties',
 	executable(
