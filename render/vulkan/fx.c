@@ -692,8 +692,13 @@ static bool fx_draw(struct wlr_vk_fx *fx, struct wlr_vk_render_pass *pass,
 static struct wlr_vk_frag_blur_pcr_data blur_step_params(struct wlr_vk_fx *fx,
 		const struct blur_data *blur_data, int src_level, bool downsample) {
 	float width = fx->width, height = fx->height;
-	// blur1 reads two texels per written texel, blur2 half a texel
-	float divisor = downsample ? 2.0f : -2.0f;
+	// The same values render/gles2/pass.c passes: blur1 reads two texels per
+	// written texel, `0.5 / (width / 2)`; blur2 half a texel, `0.5 / (width *
+	// 2)`. Written as a divisor here, the upsample one is 0.5, not -2: dividing
+	// by -2 gave `-1 / width`, four times the reference offset, which spread the
+	// last pass over four times the area and clamped it into the valid part of
+	// the level (see test/test_blur_properties.c).
+	float divisor = downsample ? 2.0f : 0.5f;
 	float level = (float)(1 << src_level);
 
 	return (struct wlr_vk_frag_blur_pcr_data){
