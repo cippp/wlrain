@@ -20,7 +20,15 @@
  * of the backdrop out. The chain starts from the blend image, which is linear,
  * so every sample is encoded on the way in and the result decoded on the way
  * out; the images of the chain stay linear, like everything else a pass draws.
- * Neither the sampler's interpolation nor the weights of the taps change.
+ *
+ * Encoding after the fetch is not enough, because the sampler interpolates
+ * before the fragment shader runs: a texture() between two texels of the blend
+ * image still averages their radiance (a 1 px black and white checkerboard
+ * blurs to 128 on GLES2 and to 186 here). sample_tex() therefore fetches the
+ * four texels of the footprint at their centres, which leaves the sampler
+ * nothing to filter, encodes each of them and mixes the encoded values by
+ * hand. That costs four fetches and four encode/decode pairs per tap; the
+ * weights of the taps are unchanged.
  */
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
@@ -47,11 +55,32 @@ vec3 to_linear(vec3 c) {
 	return pow(max(c, vec3(0.0)), vec3(2.2));
 }
 
+// One texel, with neither the sampler's filtering nor its addressing in the
+// way: texelFetch takes integer coordinates
+vec4 fetch_texel(ivec2 coord, ivec2 size) {
+	return texelFetch(tex, clamp(coord, ivec2(0), size - 1), 0);
+}
+
 vec4 sample_tex(vec2 p) {
-	vec4 c = texture(tex, clamp(p, data.uv_min, data.uv_max));
-	// The alpha is left alone, linear and premultiplied: the backdrop a blur
-	// samples is opaque, so there is no premultiply to split here
-	return vec4(to_display(c.rgb), c.a);
+	ivec2 size = textureSize(tex, 0);
+	vec2 pos = clamp(p, data.uv_min, data.uv_max) * vec2(size) - 0.5;
+	vec2 base_f = floor(pos);
+	ivec2 base = ivec2(base_f);
+	vec2 f = pos - base_f;
+
+	vec4 c00 = fetch_texel(base + ivec2(0, 0), size);
+	vec4 c10 = fetch_texel(base + ivec2(1, 0), size);
+	vec4 c01 = fetch_texel(base + ivec2(0, 1), size);
+	vec4 c11 = fetch_texel(base + ivec2(1, 1), size);
+
+	// Encoded one by one, then mixed: it is the weights that are blended in
+	// the space of the display, not the radiance
+	vec3 top = mix(to_display(c00.rgb), to_display(c10.rgb), f.x);
+	vec3 bottom = mix(to_display(c01.rgb), to_display(c11.rgb), f.x);
+	// The alpha is premultiplied and linear in both spaces, so it is mixed as
+	// it is; the backdrop a blur samples is opaque anyway
+	return vec4(mix(top, bottom, f.y),
+		mix(mix(c00.a, c10.a, f.x), mix(c01.a, c11.a, f.x), f.y));
 }
 
 void main() {
