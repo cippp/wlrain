@@ -152,6 +152,18 @@ test(
 	suite: 'property',
 )
 
+# Not a `test`: renderer create/destroy cycles with descriptor counting, from
+# umbrielfx's tests/renderer.c. It needs a DRM render node and an EGL, so it is
+# built and run by hand: build/test/test-renderer-fds /dev/dri/renderD128
+#
+executable(
+	'test-renderer-fds',
+	'test_renderer_fds.c',
+	link_with: lib_wlr_internal,
+	dependencies: wlr_deps,
+	include_directories: wlr_inc,
+)
+
 # Frame pacing of a surface two scenes draw, from umbrielfx's
 # tests/capture_pacing.c: membership, suspended outputs and cursor damage on a
 # rotated output, without a renderer.
