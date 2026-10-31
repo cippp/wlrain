@@ -26,8 +26,11 @@ jobs:
             libgbm-dev libvulkan-dev glslang-tools vulkan-tools hwdata \
             mesa-vulkan-drivers
 
+      # Both renderers are built in both jobs: the matrix only picks which one
+      # the fixture runs (`renderers` is an array option, there is no `vulkan`
+      # feature to toggle).
       - name: Configure
-        run: meson setup build -Dvulkan=enabled
+        run: meson setup build -Drenderers=gles2,vulkan
 
       - name: Build
         run: ninja -C build
