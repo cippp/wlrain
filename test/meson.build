@@ -36,6 +36,20 @@ test(
 	),
 )
 
+# The direct scanout decision: no pixels, but the same render data and render
+# list entry the frame builds (types/wlr_scene.h).
+test(
+	'scanout',
+	executable(
+		'test-scanout',
+		'test_scanout.c',
+		'render_fixture.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 test(
 	'fx',
 	executable(
