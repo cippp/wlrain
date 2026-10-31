@@ -34,6 +34,7 @@
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 
+#include "render/fx_blur.h"
 #include "render/fx_failures.h"
 #include "render/vulkan.h"
 #include "util/matrix.h"
@@ -919,10 +920,10 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 	int height = buffer->wlr_buffer->height;
 
 	// A blur with 0 passes or radius is disabled entirely: no offscreen image
-	// is touched and the pass keeps going exactly as without the effect
-	struct blur_data blur_data = blur_data_apply_strength(
-		(struct blur_data *)options->blur_data, options->blur_strength);
-	if (options->blur_strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+	// is touched and the pass keeps going exactly as without the effect. The
+	// decision itself is shared with GLES2 (render/fx_blur.h).
+	struct fx_blur_plan plan;
+	if (!fx_blur_plan_init(&plan, options, width, height)) {
 		struct wlr_frame_stats *stats = wlr_output_frame_stats(output);
 		if (stats != NULL) {
 			stats->blur_zero_radius++;
@@ -939,42 +940,32 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		if (stats != NULL) {
 			stats->blur_no_blend++;
 		}
+		fx_blur_plan_finish(&plan);
 		return;
 	}
 
 	struct wlr_vk_fx *fx = fx_try_get(renderer, output, width, height);
 	if (fx == NULL) {
+		fx_blur_plan_finish(&plan);
 		return;
 	}
+	fx_blur_plan_set_cache(&plan, fx->optimized_valid);
 
-	// The blur reads pixels from further out than the node it is drawn for, so
-	// the region that has to be valid is the clip expanded by the blur size
-	pixman_region32_t damage;
-	pixman_region32_init(&damage);
-	if (options->base.clip != NULL) {
-		pixman_region32_copy(&damage, options->base.clip);
-	} else {
-		pixman_region32_init_rect(&damage, 0, 0, width, height);
-	}
-	wlr_region_expand(&damage, &damage, blur_data_calc_size(&blur_data));
-	pixman_region32_intersect_rect(&damage, &damage, 0, 0, width, height);
-
-	if (pixman_region32_not_empty(&damage) && pass_suspend(pass)) {
+	if (pixman_region32_not_empty(&plan.damage) && pass_suspend(pass)) {
 		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
 
 		// The optimized blur is a cached blurred backdrop: at full strength
 		// just sample it; at a partial strength re-blur its clean source, so
 		// the result stays what the cached backdrop was made of
-		bool use_optimized = options->use_optimized_blur && fx->optimized_valid;
-
 		struct wlr_vk_fx_target *result = NULL;
-		if (use_optimized && options->blur_strength >= 1.0f) {
+		if (plan.sample_cache) {
 			result = &fx->optimized_blur;
-		} else if (use_optimized) {
-			result = run_chain(fx, pass, fx->optimized_no_blur.ds, &blur_data,
-				&damage);
+		} else if (plan.use_cache) {
+			result = run_chain(fx, pass, fx->optimized_no_blur.ds,
+				&plan.blur_data, &plan.damage);
 		} else if (blend_ds != VK_NULL_HANDLE) {
-			result = run_chain(fx, pass, blend_ds, &blur_data, &damage);
+			result = run_chain(fx, pass, blend_ds, &plan.blur_data,
+				&plan.damage);
 		}
 
 		pass_resume(pass);
@@ -1000,7 +991,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		}
 	}
 
-	pixman_region32_fini(&damage);
+	fx_blur_plan_finish(&plan);
 }
 
 bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
@@ -1014,20 +1005,10 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 		return false;
 	}
 
-	struct blur_data blur_data = blur_data_apply_strength(
-		(struct blur_data *)options->blur_data, 1.0f);
-	if (!is_scene_blur_enabled(&blur_data)) {
+	struct fx_blur_cache_plan plan;
+	if (!fx_blur_cache_plan_init(&plan, options)) {
 		return false;
 	}
-
-	struct wlr_box box;
-	wlr_render_texture_options_get_dst_box(&options->base, &box);
-	if (wlr_box_empty(&box)) {
-		return false;
-	}
-
-	pixman_region32_t clip;
-	pixman_region32_init_rect(&clip, box.x, box.y, box.width, box.height);
 
 	bool ok = false;
 	if (pass_suspend(pass)) {
@@ -1035,14 +1016,14 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 
 		struct wlr_vk_fx_target *blurred =
 			blend_ds == VK_NULL_HANDLE ? NULL :
-			run_chain(fx, pass, blend_ds, &blur_data, &clip);
+			run_chain(fx, pass, blend_ds, &plan.blur_data, &plan.clip);
 
 		// The blurred backdrop, and the clean source for a partial re-blur
 		ok = blurred != NULL &&
 			copy_region_to_target(fx, pass, &fx->optimized_blur,
-				blurred->ds, &clip) &&
+				blurred->ds, &plan.clip) &&
 			copy_region_to_target(fx, pass, &fx->optimized_no_blur,
-				blend_ds, &clip);
+				blend_ds, &plan.clip);
 		if (ok) {
 			// The source is copied before the cached backdrop is sampled, so
 			// both are in the chain's images by now
@@ -1057,7 +1038,7 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 		fx->optimized_valid = false;
 	}
 
-	pixman_region32_fini(&clip);
+	fx_blur_cache_plan_finish(&plan);
 	return ok;
 }
 
