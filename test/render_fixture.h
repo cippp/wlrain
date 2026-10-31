@@ -16,6 +16,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <pixman.h>
 
 struct wl_event_loop;
 struct wlr_backend;
@@ -44,6 +45,15 @@ void render_fixture_fini(struct render_fixture *fx);
 /* Renders the scene once and returns a copy of the frame, row by row, or NULL if
  * the commit or the readback failed. The caller frees the result. */
 uint32_t *render_fixture_frame(struct render_fixture *fx);
+
+/* Renders one frame the way a compositor does — build the output state from the
+ * scene, then commit it — and reports the damage the scene asked for, in output
+ * coordinates. The commit consumes that damage, so the region is exactly what
+ * the change since the previous call invalidated: this is what the damage cases
+ * assert on, and it is why they cannot be written on top of
+ * render_fixture_frame() (which commits without looking at the damage).
+ * Returns false if the build or the commit failed. */
+bool render_fixture_frame_damage(struct render_fixture *fx, pixman_region32_t *damage);
 
 static inline uint32_t render_frame_pixel(const uint32_t *frame, int width,
 		int x, int y) {

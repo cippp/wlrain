@@ -103,6 +103,31 @@ void render_fixture_fini(struct render_fixture *fx) {
 	memset(fx, 0, sizeof(*fx));
 }
 
+bool render_fixture_frame_damage(struct render_fixture *fx,
+		pixman_region32_t *damage) {
+	struct wlr_output_state state;
+	wlr_output_state_init(&state);
+
+	bool ok = wlr_scene_output_build_state(fx->scene_output, &state, NULL);
+	if (!ok) {
+		wlr_output_state_finish(&state);
+		return false;
+	}
+
+	pixman_region32_clear(damage);
+	if (state.committed & WLR_OUTPUT_STATE_DAMAGE) {
+		pixman_region32_copy(damage, &state.damage);
+	}
+
+	// The commit is what tells the scene the damage was seen; without it the
+	// next frame would report the same region again. The headless output takes
+	// WLR_OUTPUT_STATE_DAMAGE as a backend-optional field: it does not need it
+	// to render, and the scene still records that it was acknowledged.
+	ok = wlr_output_commit_state(fx->output, &state);
+	wlr_output_state_finish(&state);
+	return ok;
+}
+
 uint32_t *render_fixture_frame(struct render_fixture *fx) {
 	if (!wlr_scene_output_commit(fx->scene_output, NULL)) {
 		return NULL;
