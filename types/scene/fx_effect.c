@@ -1,0 +1,185 @@
+/*
+ * Per-node effect slots, ported from umbrielfx (MIT).
+ *
+ * The slot registry is scene state, not renderer state: it exists whether or not
+ * a renderer was compiled in, and the drawing side (which does need one) reads
+ * it. It lives in the node's addon set rather than in `node->data`, which belongs
+ * to the compositor, and the addon is destroyed with the node, so a slot cannot
+ * outlive what it is attached to.
+ */
+
+#include <stdlib.h>
+#include <wayland-server-core.h>
+#include <wlr/render/fx_effect.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/util/addon.h>
+#include <wlr/util/log.h>
+
+struct fx_slot {
+	unsigned slot;
+	struct wlr_fx_effect_shader *shader;
+	struct fx_animation_parameters parameters;
+	struct wl_list link; /* fx_node_state.slots, ascending slot */
+};
+
+struct fx_node_state {
+	struct wlr_addon addon;
+	struct wl_list slots; /* struct fx_slot */
+};
+
+static void fx_node_state_destroy(struct fx_node_state *state) {
+	struct fx_slot *slot, *tmp;
+	wl_list_for_each_safe(slot, tmp, &state->slots, link) {
+		wl_list_remove(&slot->link);
+		wlr_fx_effect_shader_unref(slot->shader);
+		free(slot);
+	}
+	free(state);
+}
+
+static void fx_node_state_handle_destroy(struct wlr_addon *addon) {
+	struct fx_node_state *state = wl_container_of(addon, state, addon);
+	wlr_addon_finish(addon);
+	fx_node_state_destroy(state);
+}
+
+static const struct wlr_addon_interface fx_node_state_impl = {
+	.name = "fx_node_state",
+	.destroy = fx_node_state_handle_destroy,
+};
+
+static struct fx_node_state *fx_node_state_get(struct wlr_scene_node *node) {
+	struct wlr_addon *addon = wlr_addon_find(&node->addons, NULL, &fx_node_state_impl);
+	if (addon == NULL) {
+		return NULL;
+	}
+	struct fx_node_state *state = wl_container_of(addon, state, addon);
+	return state;
+}
+
+void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *parameters) {
+	if (node == NULL) {
+		return;
+	}
+	if (slot >= FX_ANIMATION_SLOTS) {
+		wlr_log(WLR_ERROR, "Effect slot %u is out of range", slot);
+		return;
+	}
+
+	struct fx_node_state *state = fx_node_state_get(node);
+
+	struct fx_slot *old = NULL;
+	if (state != NULL) {
+		struct fx_slot *iter;
+		wl_list_for_each(iter, &state->slots, link) {
+			if (iter->slot == slot) {
+				old = iter;
+				break;
+			}
+		}
+	}
+	if (old != NULL) {
+		wl_list_remove(&old->link);
+		wlr_fx_effect_shader_unref(old->shader);
+		free(old);
+	}
+
+	if (shader == NULL) {
+		// Removing the last slot takes the state with it, so an unused node
+		// does not keep an addon around.
+		if (state != NULL && wl_list_empty(&state->slots)) {
+			wlr_addon_finish(&state->addon);
+			fx_node_state_destroy(state);
+		}
+		return;
+	}
+
+	if (state == NULL) {
+		state = calloc(1, sizeof(*state));
+		if (state == NULL) {
+			return;
+		}
+		wl_list_init(&state->slots);
+		wlr_addon_init(&state->addon, &node->addons, NULL, &fx_node_state_impl);
+	}
+
+	struct fx_slot *slot_entry = calloc(1, sizeof(*slot_entry));
+	if (slot_entry == NULL) {
+		return;
+	}
+	*slot_entry = (struct fx_slot){
+		.slot = slot,
+		.shader = wlr_fx_effect_shader_ref(shader),
+	};
+	if (parameters != NULL) {
+		slot_entry->parameters = *parameters;
+	}
+
+	// Ascending slot order is the composition order.
+	struct wl_list *before = &state->slots;
+	struct fx_slot *iter;
+	wl_list_for_each(iter, &state->slots, link) {
+		if (iter->slot > slot) {
+			before = &iter->link;
+			break;
+		}
+	}
+	wl_list_insert(before, &slot_entry->link);
+}
+
+void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
+	if (node == NULL) {
+		return;
+	}
+	struct fx_node_state *state = fx_node_state_get(node);
+	if (state == NULL) {
+		return;
+	}
+	wlr_addon_finish(&state->addon);
+	fx_node_state_destroy(state);
+}
+
+struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scene_node *node) {
+	struct fx_effect_requirements requirements = {0};
+	struct fx_node_state *state = node != NULL ? fx_node_state_get(node) : NULL;
+	if (state == NULL) {
+		return requirements;
+	}
+
+	struct fx_slot *slot;
+	wl_list_for_each(slot, &state->slots, link) {
+		requirements.persistent |= fx_slot_persistent(slot->slot);
+		requirements.in_place |= fx_slot_in_place(slot->slot);
+	}
+	return requirements;
+}
+
+int wlr_scene_node_animation_expand(struct wlr_scene_node *node) {
+	struct fx_node_state *state = node != NULL ? fx_node_state_get(node) : NULL;
+	if (state == NULL) {
+		return 0;
+	}
+
+	int expand = 0;
+	struct fx_slot *slot;
+	wl_list_for_each(slot, &state->slots, link) {
+		if (slot->parameters.expand > expand) {
+			expand = slot->parameters.expand;
+		}
+	}
+	return expand;
+}
+
+void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_output) {
+	if (scene_output == NULL) {
+		return;
+	}
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, 0, 0,
+		scene_output->output->width, scene_output->output->height);
+	wlr_scene_output_damage(scene_output, &region);
+	pixman_region32_fini(&region);
+}

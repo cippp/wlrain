@@ -83,10 +83,22 @@ test(
 		include_directories: wlr_inc,
 		c_args: '-DABI_PROBE_HEADER=<wlr/types/wlr_scene.h>',
 	),
+	# Offsets from the upstream headers: an inserted field fails, an appended
+	# one does not. Regenerate after a rebase (see abi.c).
+	args: files('abi-expected.txt'),
 )
 
-# Pixels through a headless output: the pass, the scene and the effects, without
-# a compositor and without golden images (see render_fixture.h).
+test(
+	'fx_effect',
+	executable(
+		'test-fx-effect',
+		'test_fx_effect.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+)
+
 test(
 	'render_pixels',
 	executable(

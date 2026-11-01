@@ -1,0 +1,152 @@
+/*
+ * Effect programs and slots against a real GLES2 context, on the render
+ * fixture. The assertions are about what the code does, not that it exists:
+ *
+ * - the kind's entry point is what main() calls, so a source for another kind
+ *   does not link and a broken source is rejected instead of half-used;
+ * - a uniform the source reads resolves, one it does not shrinks away;
+ * - slot state lives in the node's addons, so the compositor keeps node->data,
+ *   and destroying the node frees the slots (leak check catches a regression).
+ *
+ * Runs wherever the fixture runs (llvmpipe by default). Skipped, not failed, on a
+ * renderer that is not GLES2 — there is no Vulkan implementation to test.
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include <wlr/render/fx_effect.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_scene.h>
+
+#include "render/egl.h"
+#include "render_fixture.h"
+
+static const char *source_reads_progress =
+	"vec4 window(vec2 uv) {\n"
+	"  return vec4(umbriel_progress, uv.x, uv.y, 1.0);\n"
+	"}\n";
+
+static const char *source_samples =
+	"vec4 window(vec2 uv) {\n"
+	"  return umbriel_sample(uv);\n"
+	"}\n";
+
+static const char *source_broken =
+	"vec4 window(vec2 uv) {\n"
+	"  return vec4(1.0\n"
+	"}\n";
+
+/* Valid GLSL, but for another kind: window's wrapper has no animation() call to
+ * satisfy, so the fragment shader never defines main(). */
+static const char *source_wrong_kind =
+	"vec4 animation(vec2 uv) {\n"
+	"  return vec4(1.0);\n"
+	"}\n";
+
+int main(void) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, 64, 64)) {
+		fprintf(stderr, "fx_effect: no renderer available\n");
+		return 77;
+	}
+	if (!wlr_renderer_is_gles2(fx.renderer)) {
+		fprintf(stderr, "fx_effect: skipped, the renderer is not GLES2\n");
+		render_fixture_fini(&fx);
+		return 77;
+	}
+	assert(wlr_fx_get_renderer(fx.renderer) != NULL);
+
+	// Compiling needs the renderer's context current, and nothing else is
+	// drawing at this point.
+	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(fx.renderer);
+	assert(egl != NULL);
+	assert(wlr_egl_make_current(egl, NULL));
+
+	struct wlr_fx_effect_shader *shader = wlr_fx_effect_shader_create(
+		fx.renderer, FX_EFFECT_WINDOW, source_reads_progress, "fixture: progress");
+	assert(shader != NULL);
+	assert(wlr_fx_effect_shader_kind(shader) == FX_EFFECT_WINDOW);
+	assert(wlr_fx_effect_shader_get_program(shader) != 0);
+	// The wrapper's interface is reachable from the source...
+	assert(wlr_fx_effect_shader_reads(shader, "umbriel_progress"));
+	// ...and a uniform the source does not read is not in the program, so the
+	// lookup has to say so rather than report the declaration.
+	assert(!wlr_fx_effect_shader_reads(shader, "umbriel_scale"));
+
+	struct wlr_fx_effect_shader *sampler = wlr_fx_effect_shader_create(
+		fx.renderer, FX_EFFECT_WINDOW, source_samples, "fixture: sample");
+	assert(sampler != NULL);
+	assert(wlr_fx_effect_shader_reads(sampler, "umbriel_sample_tex"));
+	wlr_fx_effect_shader_unref(sampler);
+
+	assert(wlr_fx_effect_shader_create(fx.renderer, FX_EFFECT_WINDOW,
+		source_broken, "fixture: broken") == NULL);
+	assert(wlr_fx_effect_shader_create(fx.renderer, FX_EFFECT_BORDER,
+		source_wrong_kind, "fixture: wrong kind") == NULL);
+
+	// A second reference keeps the program alive after the first is dropped;
+	// the shader is freed with the last one.
+	assert(wlr_fx_effect_shader_ref(shader) == shader);
+	wlr_fx_effect_shader_unref(shader);
+	assert(wlr_fx_effect_shader_reads(shader, "umbriel_progress"));
+
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fx.scene->tree,
+		16, 16, (const float[4]){1.0f, 0.0f, 0.0f, 1.0f});
+	assert(rect != NULL);
+
+	// The compositor's own pointer: the slot registry must not touch it.
+	void *const compositor_data = (void *)(uintptr_t)0x5ce7e;
+	rect->node.data = compositor_data;
+
+	struct fx_animation_parameters parameters = {0};
+	parameters.expand = 7;
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_WINDOW, shader, &parameters);
+
+	assert(rect->node.data == compositor_data);
+	struct fx_effect_requirements requirements =
+		wlr_scene_node_effect_requirements(&rect->node);
+	assert(requirements.persistent);
+	assert(requirements.in_place);
+	assert(wlr_scene_node_animation_expand(&rect->node) == 7);
+
+	// A transient slot on the same node: the node as a whole is now required to
+	// be both, and expand is the largest of the two.
+	parameters.expand = 2;
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_DRAG, shader, &parameters);
+	assert(wlr_scene_node_animation_expand(&rect->node) == 7);
+
+	struct wlr_scene_rect *transient = wlr_scene_rect_create(&fx.scene->tree,
+		8, 8, (const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(transient != NULL);
+	wlr_scene_node_set_animation(&transient->node, FX_SLOT_DRAG, shader, &parameters);
+	requirements = wlr_scene_node_effect_requirements(&transient->node);
+	assert(!requirements.persistent);
+	assert(!requirements.in_place);
+	assert(wlr_scene_node_animation_expand(&transient->node) == 2);
+
+	// A NULL shader removes the slot, and the last removal takes the state with
+	// it; an out-of-range slot is refused rather than stored.
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_WINDOW, NULL, NULL);
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_DRAG, NULL, NULL);
+	requirements = wlr_scene_node_effect_requirements(&rect->node);
+	assert(!requirements.persistent);
+	assert(!requirements.in_place);
+	assert(wlr_scene_node_animation_expand(&rect->node) == 0);
+
+	wlr_scene_node_set_animation(&rect->node, FX_ANIMATION_SLOTS, shader, NULL);
+	assert(!wlr_scene_node_effect_requirements(&rect->node).persistent);
+
+	// Destroying a node with a slot still bound frees the slot through the
+	// node's addons: a leak checker reports it if that stops happening.
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_BORDER_EFFECT, shader, &parameters);
+	wlr_scene_node_destroy(&rect->node);
+	wlr_scene_node_destroy(&transient->node);
+
+	wlr_fx_effect_shader_unref(shader);
+	wlr_egl_unset_current(egl);
+	render_fixture_fini(&fx);
+
+	printf("fx_effect: programs, uniform reads and slots behave\n");
+	return 0;
+}
