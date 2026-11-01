@@ -192,33 +192,6 @@ struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scen
 /* The largest expand among the slots on this node; 0 without any. */
 int wlr_scene_node_animation_expand(struct wlr_scene_node *node);
 
-struct wlr_scene_node;
-struct wlr_scene_output;
-
-struct wlr_fx_effect_shader;
-
-/* ---- Scene nodes ---- */
-
-/* Slots on one node compose in ascending slot order; a NULL shader removes the
- * slot and frees its parameters. The node holds its own reference to the
- * program. State lives in the node's addon set, so it is freed with the node and
- * `node->data` stays the compositor's. */
-void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
-	struct wlr_fx_effect_shader *shader,
-	const struct fx_animation_parameters *parameters);
-void wlr_scene_node_clear_animations(struct wlr_scene_node *node);
-
-/* What the programs bound on this node require: a persistent slot means the
- * subtree cannot be culled, an in-place one means it cannot be captured. */
-struct fx_effect_requirements {
-	bool persistent;
-	bool in_place;
-};
-struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scene_node *node);
-
-/* The largest expand among the slots on this node; 0 without any. */
-int wlr_scene_node_animation_expand(struct wlr_scene_node *node);
-
 /* A slot on a scene node: slot number, shader, and parameters. */
 struct fx_slot {
 	unsigned slot;
