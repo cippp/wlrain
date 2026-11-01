@@ -32,9 +32,14 @@ jobs:
       # feature to toggle).
       #
       # The pinned libxkbcommon fallback wants Meson 1.4 and the runner has
-      # 1.3.2; the distro package is what is old, not the build.
+      # 1.3.2. A bare `pip install meson` is a no-op here: pip sees the distro
+      # package and calls the requirement satisfied, so the floor is explicit and
+      # sudo puts the result in /usr/local/bin, ahead of /usr/bin.
       - name: Newer Meson
-        run: python3 -m pip install --break-system-packages meson
+        run: |
+          sudo python3 -m pip install --break-system-packages --upgrade \
+            "meson>=1.4.0"
+          meson --version
 
       # The runner's distro is older than the minimums in meson.build — wayland
       # 1.22 against 1.24, libdrm 2.4.120 against 2.4.134, xkbcommon 1.6 against
