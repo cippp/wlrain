@@ -58,18 +58,16 @@ jobs:
       - name: Build
         run: ninja -C build
 
-      # The fixture picks the renderer from WLR_TEST_RENDERER, and the tests that
-      # need a device are lavapipe on the runner (no GPU: both vulkan and GL run
-      # in software, which is what makes the numbers deterministic).
-      # A hosted runner has no DRM node, so the tests tagged 'gpu' — the ones
-      # whose fixture creates a renderer — cannot run here; they run on a
-      # machine with a device (`meson test` there takes all of them). What is
-      # left is device-free, which is what makes the job meaningful: 11 of the
-      # 15 tests, including the ABI probe and the scene/damage property tests.
-      # `--suite wlroots` also keeps the fallback subprojects' own tests out.
+      # The fixture picks the renderer from WLR_TEST_RENDERER. A hosted runner
+      # has no DRM node, so the tests tagged 'gpu' — the four whose fixture
+      # creates a renderer — cannot run here; they run on a machine with a
+      # device, where a plain `meson test` takes all fifteen. What is left is
+      # device-free: 11 of the 15. Both suites are named because the property
+      # tests carry only their own ('property'), not the project's; the filter
+      # also keeps the fallback subprojects' own tests out of the run.
       - name: Tests (${{ matrix.renderer }})
         env:
           WLR_TEST_RENDERER: ${{ matrix.renderer }}
         run: |
-          meson test -C build --suite wlroots --no-suite gpu \
-            --print-errorlogs
+          meson test -C build --suite wlroots --suite property \
+            --no-suite gpu --print-errorlogs
