@@ -28,6 +28,7 @@
 #include <string.h>
 #include <pixman.h>
 #include <wlr/render/pass.h>
+#include <wlr/render/tracy.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/box.h>
@@ -738,6 +739,14 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 	struct wlr_vk_fx_target *current = NULL;
 	VkDescriptorSet current_ds = source_ds;
 
+#ifdef TRACY_ENABLE
+	// GPU side of the chain, the Vulkan equivalent of the zones
+	// render/gles2/pass.c records: the timestamps go into this pass' command
+	// buffer and Tracy gets them once the submit has finished
+	struct tracy_gpu_zone_context chain_zone;
+	wlr_vk_tracy_gpu_zone_begin(&chain_zone, pass->renderer, pass, "blur_chain");
+#endif
+
 	for (int i = 0; i < blur_data->num_passes; i++) {
 		struct wlr_vk_fx_target *target = current == &fx->chain[0]
 			? &fx->chain[1] : &fx->chain[0];
@@ -749,11 +758,23 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		// ones after it read a level the chain already wrote encoded, so the
 		// sampler filters in the space of the display
 		VkPipeline down = i == 0 ? fx->pipe_down : fx->pipe_down_encoded;
+#ifdef TRACY_ENABLE
+		struct tracy_gpu_zone_context step_zone;
+		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
+			"blur_downscale");
+#endif
 		if (!fx_draw(fx, pass, target, down, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
+#ifdef TRACY_ENABLE
+			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+#endif
 			pixman_region32_fini(&scaled);
 			return NULL;
 		}
+#ifdef TRACY_ENABLE
+		wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+#endif
 		current = target;
 		current_ds = target->ds;
 	}
@@ -767,11 +788,23 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
 		// The last step decodes: everything that consumes the chain is linear
 		VkPipeline up = i == 0 ? fx->pipe_up_decode : fx->pipe_up;
+#ifdef TRACY_ENABLE
+		struct tracy_gpu_zone_context step_zone;
+		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
+			"blur_upscale");
+#endif
 		if (!fx_draw(fx, pass, target, up, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
+#ifdef TRACY_ENABLE
+			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+#endif
 			pixman_region32_fini(&scaled);
 			return NULL;
 		}
+#ifdef TRACY_ENABLE
+		wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+#endif
 		current = target;
 		current_ds = target->ds;
 	}
@@ -788,12 +821,28 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			.noise = blur_data->noise,
 		};
 
+#ifdef TRACY_ENABLE
+		struct tracy_gpu_zone_context effects_zone;
+		wlr_vk_tracy_gpu_zone_begin(&effects_zone, pass->renderer, pass,
+			"blur_effects");
+#endif
 		if (!fx_draw(fx, pass, target, fx->pipe_effects, current_ds, proj,
 				&params, sizeof(params), clip)) {
+#ifdef TRACY_ENABLE
+			wlr_vk_tracy_gpu_zone_end(&effects_zone, pass);
+			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+#endif
 			return NULL;
 		}
+#ifdef TRACY_ENABLE
+		wlr_vk_tracy_gpu_zone_end(&effects_zone, pass);
+#endif
 		current = target;
 	}
+
+#ifdef TRACY_ENABLE
+	wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+#endif
 
 	return current;
 }

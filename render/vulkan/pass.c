@@ -1069,11 +1069,22 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 #ifdef TRACY_ENABLE
 	TRACY_ZONE_BEGIN(submit_ctx, "render_pass_submit");
 	TRACY_ZONE_COLOR(submit_ctx, 0x00ff00);
+	// Hand Tracy the timestamps of the submissions the GPU has finished; the
+	// ones of this frame are still in flight and stay queued
+	struct wlr_vk_render_pass *pass = wl_container_of(wlr_pass, pass, base);
+	struct tracy_gpu_context *tracy = pass->renderer->tracy;
+	wlr_vk_tracy_gpu_context_collect(tracy);
 #endif
 
+	// Frees the pass on success
 	bool ok = render_pass_submit_impl(wlr_pass);
 
 #ifdef TRACY_ENABLE
+	if (ok) {
+		// The zones of this pass are in the queue now; the next collect may poll
+		// them
+		wlr_vk_tracy_gpu_context_submitted(tracy);
+	}
 	TRACY_ZONE_END(submit_ctx);
 #endif
 

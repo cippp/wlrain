@@ -55,6 +55,9 @@ struct tracy_gpu_context {
 	int context_id;
 };
 
+struct wlr_vk_renderer;
+struct wlr_vk_render_pass;
+
 /* GLES2 GPU zones - EXT_disjoint_timer_query */
 struct tracy_gpu_context *wlr_gles2_tracy_gpu_context_new(
 	struct wlr_gles2_renderer *renderer);
@@ -64,6 +67,22 @@ void wlr_gles2_tracy_gpu_zone_begin(struct tracy_gpu_zone_context *zone,
 	struct wlr_gles2_renderer *renderer, const char *name);
 void wlr_gles2_tracy_gpu_zone_end(struct tracy_gpu_zone_context *zone);
 
+/* Vulkan GPU zones - a timestamp query pool, read back without waiting */
+struct tracy_gpu_context *wlr_vk_tracy_gpu_context_new(
+	struct wlr_vk_renderer *renderer);
+void wlr_vk_tracy_gpu_context_destroy(struct tracy_gpu_context *ctx);
+void wlr_vk_tracy_gpu_context_collect(struct tracy_gpu_context *ctx);
+/* Tells the context that the zones recorded so far went to the queue, so their
+ * timestamps may be polled; called after a successful submit. */
+void wlr_vk_tracy_gpu_context_submitted(struct tracy_gpu_context *ctx);
+/* The zone is timestamped on the pass' command buffer, so begin and end have to
+ * be recorded outside a render pass (see render/vulkan/tracy.c). */
+void wlr_vk_tracy_gpu_zone_begin(struct tracy_gpu_zone_context *zone,
+	struct wlr_vk_renderer *renderer, struct wlr_vk_render_pass *pass,
+	const char *name);
+void wlr_vk_tracy_gpu_zone_end(struct tracy_gpu_zone_context *zone,
+	struct wlr_vk_render_pass *pass);
+
 #else /* TRACY_ENABLE */
 
 #define TRACY_ZONE_BEGIN(ctx, name) do { } while (0)
@@ -72,6 +91,28 @@ void wlr_gles2_tracy_gpu_zone_end(struct tracy_gpu_zone_context *zone);
 #define TRACY_ZONE_COLOR(ctx, color) do { } while (0)
 #define TRACY_FRAME_MARK do { } while (0)
 #define TRACY_MESSAGE(...) do { } while (0)
+
+/* The renderers create and collect their GPU context unconditionally; without
+ * the profiler the calls cost nothing */
+struct tracy_gpu_context;
+struct tracy_gpu_zone_context;
+struct wlr_vk_renderer;
+struct wlr_vk_render_pass;
+static inline struct tracy_gpu_context *wlr_vk_tracy_gpu_context_new(
+		struct wlr_vk_renderer *renderer) {
+	return NULL;
+}
+static inline void wlr_vk_tracy_gpu_context_destroy(
+		struct tracy_gpu_context *ctx) { }
+static inline void wlr_vk_tracy_gpu_context_collect(
+		struct tracy_gpu_context *ctx) { }
+static inline void wlr_vk_tracy_gpu_context_submitted(
+		struct tracy_gpu_context *ctx) { }
+static inline void wlr_vk_tracy_gpu_zone_begin(
+		struct tracy_gpu_zone_context *zone, struct wlr_vk_renderer *renderer,
+		struct wlr_vk_render_pass *pass, const char *name) { }
+static inline void wlr_vk_tracy_gpu_zone_end(
+		struct tracy_gpu_zone_context *zone, struct wlr_vk_render_pass *pass) { }
 
 #endif /* TRACY_ENABLE */
 

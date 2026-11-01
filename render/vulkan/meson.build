@@ -44,6 +44,7 @@ wlr_files += files(
 	'vulkan.c',
 	'util.c',
 	'pixel_format.c',
+	'tracy.c',
 )
 
 wlr_deps += dep_vulkan

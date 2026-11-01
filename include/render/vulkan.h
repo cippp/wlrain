@@ -417,6 +417,10 @@ struct wlr_vk_renderer {
 		VkDeviceMemory dst_img_memory;
 	} read_pixels_cache;
 
+	// Tracy profiler context, set through wlr_vk_tracy_gpu_context_new()
+	// (render/vulkan/tracy.c) when the effects are built with -Dtracy-profiler
+	void *tracy;
+
 	// Test-only failures of the effects' error paths, set through
 	// wlr_vk_fx_set_failures_for_test() (render/fx_failures.h)
 	bool fx_fail_effect_buffers;
