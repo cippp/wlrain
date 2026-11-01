@@ -62,12 +62,15 @@ jobs:
       # has no DRM node, so the tests tagged 'gpu' — the four whose fixture
       # creates a renderer — cannot run here; they run on a machine with a
       # device, where a plain `meson test` takes all fifteen. What is left is
-      # device-free: 11 of the 15. Both suites are named because the property
-      # tests carry only their own ('property'), not the project's; the filter
-      # also keeps the fallback subprojects' own tests out of the run.
+      # device-free: 11 of the 15 run, of which 8 pass and 3 report SKIP on
+      # their own — `scanout`, `fx_effect` and `effects` check whether the
+      # fixture got a renderer and return the skip code when it did not. The
+      # tagged four assert instead, which is why they are excluded here and
+      # named in the summary rather than being made to skip too. The suite
+      # filter also keeps the fallback subprojects' own tests out of the run.
       - name: Tests (${{ matrix.renderer }})
         env:
           WLR_TEST_RENDERER: ${{ matrix.renderer }}
         run: |
-          meson test -C build --suite wlroots --suite property \
-            --no-suite gpu --print-errorlogs
+          meson test -C build --suite wlroots --no-suite gpu \
+            --print-errorlogs
