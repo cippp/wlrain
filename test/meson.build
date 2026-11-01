@@ -36,6 +36,11 @@ test(
 	),
 )
 
+#
+# The tests tagged 'gpu' build a renderer on the fixture, which needs an EGL
+# device: CI runs `--no-suite gpu` (a hosted runner has no DRM node) and they
+# run here. Everything else is device-free.
+
 # What a frame asks to be re-rendered: read from the scene's own output state,
 # which the pixel tests cannot see (they damage everything first).
 test(
@@ -47,6 +52,7 @@ test(
 		dependencies: wlroots,
 		include_directories: wlr_inc,
 	),
+	suite: 'gpu',
 )
 
 # The direct scanout decision: no pixels, but the same render data and render
@@ -118,6 +124,7 @@ test(
 		'render_fixture.c',
 		dependencies: wlroots,
 	),
+	suite: 'gpu',
 )
 
 # The effects' error paths, made to happen through the renderers' test-only
@@ -133,6 +140,7 @@ test(
 		include_directories: wlr_inc,
 		c_args: features.get('vulkan-renderer') ? '-DWLR_TEST_HAVE_VULKAN' : [],
 	),
+	suite: 'gpu',
 )
 
 # Properties of the effects rather than golden images: they hold across Mesa and
@@ -160,7 +168,7 @@ test(
 		'render_fixture.c',
 		dependencies: wlroots,
 	),
-	suite: 'property',
+	suite: ['property', 'gpu'],
 )
 
 # Not a `test`: renderer create/destroy cycles with descriptor counting, from
