@@ -14,6 +14,7 @@
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
 #include <wlr/render/drm_syncobj.h>
+#include <wlr/render/tracy.h>
 #include <wlr/render/vulkan.h>
 #include <wlr/backend/interface.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
@@ -1244,6 +1245,9 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("vkDeviceWaitIdle", res);
 	}
+
+	wlr_vk_tracy_gpu_context_destroy(renderer->tracy);
+	renderer->tracy = NULL;
 
 	for (size_t i = 0; i < VULKAN_COMMAND_BUFFERS_CAP; i++) {
 		struct wlr_vk_command_buffer *cb = &renderer->command_buffers[i];
@@ -3057,6 +3061,10 @@ struct wlr_renderer *vulkan_renderer_create_for_device(struct wlr_vk_device *dev
 		wlr_vk_error("vkCreateSemaphore", res);
 		goto error;
 	}
+
+	// Null when the device cannot timestamp or the profiler is off; every zone
+	// then costs nothing
+	renderer->tracy = wlr_vk_tracy_gpu_context_new(renderer);
 
 	return &renderer->wlr_renderer;
 
