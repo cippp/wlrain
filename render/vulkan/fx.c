@@ -74,6 +74,15 @@ struct wlr_vk_fx {
 	struct wlr_vk_fx_target optimized_blur;
 	struct wlr_vk_fx_target optimized_no_blur;
 	bool optimized_valid;
+	/* Passes in a row that asked for a blur with 0 passes or 0 radius. The
+	 * images are released once this stays that way, not on the first frame: a
+	 * blur that is toggled on and off would otherwise free and allocate the
+	 * whole set every frame */
+	unsigned int disabled_passes;
+	/* What the images above actually take, summed from what the driver reports
+	 * for each one: the number the memory item in TODO.md asks to be measured
+	 * instead of guessed */
+	size_t allocated_bytes;
 
 	VkRenderPass render_pass;
 	struct wlr_vk_pipeline_layout *layout;
@@ -86,10 +95,11 @@ struct wlr_vk_fx {
 	VkPipeline pipe_effects;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
-};
-
-static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
-	struct wlr_output *output, int width, int height);
+};static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
+		struct wlr_output *output, int width, int height);
+/* The effects of an output, if it already has any; does not create them */
+static struct wlr_vk_fx *fx_find(struct wlr_vk_renderer *renderer,
+	struct wlr_output *output);
 
 /* struct wlr_vk_frag_blur_pcr_data: the parameters of a chain step, in the
  * texture pipeline's fragment push constant range (48 bytes into it, where the
@@ -298,7 +308,57 @@ static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target)
 	};
 	vkUpdateDescriptorSets(dev, 1, &ds_write, 0, NULL);
 
+	fx->allocated_bytes += mem_reqs.size;
+
 	return true;
+}
+
+/* The images are not allocated when the effects are set up, only when one of
+ * them is drawn into: an output that never asks for a blur, a shadow or a
+ * corner keeps none of this memory. `fx_release_targets()` gives it back when
+ * the effects stop being asked for. */
+static bool ensure_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target) {
+	if (target->image != VK_NULL_HANDLE) {
+		return true;
+	}
+	if (!create_target(fx, target)) {
+		return false;
+	}
+	wlr_log(WLR_DEBUG, "fx: %dx%d effect images, %.1f MiB total",
+		fx->width, fx->height, (double)fx->allocated_bytes / (1024.0 * 1024.0));
+	return true;
+}
+
+/* How many disabled passes in a row before the images go back, roughly a second
+ * at 60 Hz */
+#define FX_RELEASE_AFTER_DISABLED_PASSES 60
+
+/* Gives the effect images back when nothing asks for them any more. The commands
+ * of the last frames may still refer to them, so the device is waited for first,
+ * the same rule fx_destroy() follows. */
+static void fx_release_targets(struct wlr_vk_fx *fx) {
+	if (fx->allocated_bytes == 0) {
+		return;
+	}
+
+	struct wlr_vk_renderer *renderer = fx->renderer;
+	VkResult res = vkDeviceWaitIdle(renderer->dev->dev);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkDeviceWaitIdle", res);
+	}
+
+	for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
+		destroy_target(fx, &fx->chain[i]);
+	}
+	destroy_target(fx, &fx->saved);
+	destroy_target(fx, &fx->optimized_blur);
+	destroy_target(fx, &fx->optimized_no_blur);
+	// Whatever the cache held is gone with the images
+	fx->optimized_valid = false;
+
+	wlr_log(WLR_DEBUG, "fx: released %.1f MiB of effect images (output %dx%d)",
+		(double)fx->allocated_bytes / (1024.0 * 1024.0), fx->width, fx->height);
+	fx->allocated_bytes = 0;
 }
 
 /* The image is created with an undefined layout; the first time it is used it
@@ -668,6 +728,9 @@ static bool fx_draw(struct wlr_vk_fx *fx, struct wlr_vk_render_pass *pass,
 		const pixman_region32_t *clip) {
 	VkCommandBuffer cb = pass->command_buffer->vk;
 
+	if (!ensure_target(fx, target)) {
+		return false;
+	}
 	target_ensure_ready(fx, target, cb);
 
 	VkRenderPassBeginInfo begin_info = {
@@ -987,6 +1050,15 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		if (stats != NULL) {
 			stats->blur_zero_radius++;
 		}
+
+		// The effects of this output are off: the images they needed go back
+		// once they have been off for long enough to look deliberate
+		struct wlr_vk_fx *off = fx_find(renderer, output);
+		if (off != NULL && ++off->disabled_passes >=
+				FX_RELEASE_AFTER_DISABLED_PASSES) {
+			fx_release_targets(off);
+			off->disabled_passes = 0;
+		}
 		return;
 	}
 
@@ -1008,6 +1080,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		fx_blur_plan_finish(&plan);
 		return;
 	}
+	fx->disabled_passes = 0;
 	fx_blur_plan_set_cache(&plan, fx->optimized_valid);
 
 	if (pixman_region32_not_empty(&plan.damage) && pass_suspend(pass)) {
@@ -1138,6 +1211,11 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 		return;
 	}
 
+	// Nothing was saved, so there is nothing to put back
+	if (fx->saved.image == VK_NULL_HANDLE) {
+		return;
+	}
+
 	// Replacing what is there, not blending into it: the copy is the content
 	// the region had before the redraw
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
@@ -1195,15 +1273,8 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 		return false;
 	}
 
-	for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
-		if (!create_target(fx, &fx->chain[i])) {
-			return false;
-		}
-	}
-
-	return create_target(fx, &fx->saved) &&
-		create_target(fx, &fx->optimized_blur) &&
-		create_target(fx, &fx->optimized_no_blur);
+	// The images are allocated on first use, see ensure_target()
+	return true;
 }
 
 static void fx_destroy(struct wlr_vk_fx *fx) {
@@ -1273,6 +1344,20 @@ void wlr_vk_fx_set_failures_for_test(struct wlr_renderer *wlr_renderer,
 	renderer->fx_fail_effect_buffers = failures->effect_buffers;
 	renderer->fx_fail_effect_capture = failures->effect_capture;
 	renderer->fx_fail_target_copies = failures->target_copies;
+}
+
+static struct wlr_vk_fx *fx_find(struct wlr_vk_renderer *renderer,
+		struct wlr_output *output) {
+	if (output == NULL) {
+		return NULL;
+	}
+	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
+		&fx_addon_impl);
+	if (addon == NULL) {
+		return NULL;
+	}
+	struct wlr_vk_fx *fx = get_fx(addon);
+	return fx->renderer == renderer ? fx : NULL;
 }
 
 static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
