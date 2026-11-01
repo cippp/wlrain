@@ -4,6 +4,7 @@
 #include <wlr/backend.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/drm_syncobj.h>
+#include <wlr/render/tracy.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_color_management_v1.h>
 #include <wlr/types/wlr_compositor.h>
@@ -2914,6 +2915,13 @@ bool wlr_scene_output_commit(struct wlr_scene_output *scene_output,
 		return true;
 	}
 
+	// The frame as a whole, minus the wait for the vblank: what the profiler
+	// needs to price the effects against the rest of a frame. What is inside is
+	// `render_pass_submit` (the draws) and the traversal, so the difference is
+	// the scene walk itself.
+	TRACY_ZONE_BEGIN(commit_ctx, "scene_output_commit");
+	TRACY_ZONE_COLOR(commit_ctx, 0x00aaff);
+
 	bool ok = false;
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
@@ -2927,6 +2935,7 @@ bool wlr_scene_output_commit(struct wlr_scene_output *scene_output,
 	}
 
 out:
+	TRACY_ZONE_END(commit_ctx);
 	wlr_output_state_finish(&state);
 	return ok;
 }
