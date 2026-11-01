@@ -6,7 +6,9 @@ vulkan_shaders_src = [
 	'quad.frag',
 	'box_shadow.frag',
 	'blur1.frag',
+	'blur1_encoded.frag',
 	'blur2.frag',
+	'blur2_decode.frag',
 	'blur_effects.frag',
 	'output.frag',
 ]

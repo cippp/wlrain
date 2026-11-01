@@ -27,8 +27,14 @@
  * blurs to 128 on GLES2 and to 186 here). sample_tex() therefore fetches the
  * four texels of the footprint at their centres, which leaves the sampler
  * nothing to filter, encodes each of them and mixes the encoded values by
- * hand. That costs four fetches and four encode/decode pairs per tap; the
- * weights of the taps are unchanged.
+ * hand. That costs four fetches and four encodes per tap; the weights of the
+ * taps are unchanged.
+ *
+ * This is the only step that pays it. Its result is written *encoded*, and the
+ * images of the chain keep display values from here on, so every later step can
+ * let the sampler interpolate (blur1_encoded.frag, blur2.frag) and only the
+ * last one decodes (blur2_decode.frag). Doing that costs one step its decode
+ * and buys five steps their four fetches and four exponents per tap.
  */
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
@@ -49,10 +55,6 @@ layout(push_constant) uniform UBO {
 // inverted: the value the display gets for this linear colour
 vec3 to_display(vec3 c) {
 	return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
-}
-
-vec3 to_linear(vec3 c) {
-	return pow(max(c, vec3(0.0)), vec3(2.2));
 }
 
 // One texel, with neither the sampler's filtering nor its addressing in the
@@ -92,5 +94,7 @@ void main() {
 	sum += sample_tex(uv + vec2(data.halfpixel.x, -data.halfpixel.y) * data.radius);
 	sum += sample_tex(uv - vec2(data.halfpixel.x, -data.halfpixel.y) * data.radius);
 
-	out_color = vec4(to_linear(sum.rgb / 8.0), sum.a / 8.0);
+	// Encoded on purpose: see the header. The linear value is what the last
+	// step of the chain produces, once.
+	out_color = vec4(sum.rgb / 8.0, sum.a / 8.0);
 }

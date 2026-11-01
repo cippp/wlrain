@@ -78,6 +78,10 @@ struct wlr_vk_fx {
 	struct wlr_vk_pipeline_layout *layout;
 	VkPipeline pipe_down;
 	VkPipeline pipe_up;
+	/* The same steps on a level that already holds display values, and the
+	 * last upsample decoding back to linear (see the shaders) */
+	VkPipeline pipe_down_encoded;
+	VkPipeline pipe_up_decode;
 	VkPipeline pipe_effects;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
@@ -741,7 +745,11 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			blur_step_params(fx, blur_data, i, true);
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << (i + 1)));
-		if (!fx_draw(fx, pass, target, fx->pipe_down, current_ds, proj,
+		// The first step reads the linear blend image and encodes by hand; the
+		// ones after it read a level the chain already wrote encoded, so the
+		// sampler filters in the space of the display
+		VkPipeline down = i == 0 ? fx->pipe_down : fx->pipe_down_encoded;
+		if (!fx_draw(fx, pass, target, down, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
 			pixman_region32_fini(&scaled);
 			return NULL;
@@ -757,7 +765,9 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			blur_step_params(fx, blur_data, i + 1, false);
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
-		if (!fx_draw(fx, pass, target, fx->pipe_up, current_ds, proj,
+		// The last step decodes: everything that consumes the chain is linear
+		VkPipeline up = i == 0 ? fx->pipe_up_decode : fx->pipe_up;
+		if (!fx_draw(fx, pass, target, up, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
 			pixman_region32_fini(&scaled);
 			return NULL;
@@ -1101,10 +1111,16 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 	}
 
 	fx->pipe_down = create_fx_pipeline(fx, fx->renderer->blur_down_module, NULL);
+	fx->pipe_down_encoded = create_fx_pipeline(fx,
+		fx->renderer->blur_down_encoded_module, NULL);
 	fx->pipe_up = create_fx_pipeline(fx, fx->renderer->blur_up_module, NULL);
+	fx->pipe_up_decode = create_fx_pipeline(fx,
+		fx->renderer->blur_up_decode_module, NULL);
 	fx->pipe_effects = create_fx_pipeline(fx,
 		fx->renderer->blur_effects_module, NULL);
 	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
+			fx->pipe_down_encoded == VK_NULL_HANDLE ||
+			fx->pipe_up_decode == VK_NULL_HANDLE ||
 			fx->pipe_effects == VK_NULL_HANDLE) {
 		return false;
 	}
@@ -1172,6 +1188,12 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 	}
 	if (fx->pipe_up != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_up, NULL);
+	}
+	if (fx->pipe_down_encoded != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_down_encoded, NULL);
+	}
+	if (fx->pipe_up_decode != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_up_decode, NULL);
 	}
 	if (fx->pipe_effects != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_effects, NULL);

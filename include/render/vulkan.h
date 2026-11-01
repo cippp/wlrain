@@ -358,7 +358,9 @@ struct wlr_vk_renderer {
 	VkShaderModule box_shadow_frag_module;
 	// The dual-Kawase blur, one module per step (see shaders/blur*.frag)
 	VkShaderModule blur_down_module;
+	VkShaderModule blur_down_encoded_module;
 	VkShaderModule blur_up_module;
+	VkShaderModule blur_up_decode_module;
 	VkShaderModule blur_effects_module;
 	VkShaderModule output_module;
 

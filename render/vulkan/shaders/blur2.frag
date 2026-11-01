@@ -7,6 +7,13 @@
  * Ported from render/gles2/shaders/blur2.frag, which is the reference: the two
  * renderers have to blur the same way. That shader comes from scenefx
  * (https://github.com/wlrfx/scenefx), MIT licensed, and originally from picom.
+ *
+ * The taps are averaged in the space of the display, like in blur1.frag (see
+ * there for why). The difference is where the conversion happens: this step
+ * reads a level the chain already wrote encoded, so the sampler's interpolation
+ * *is* the blend in display space — one fetch per tap, no exponent. Only the
+ * first downsample (blur1.frag) and the last upsample (blur2_decode.frag) touch
+ * the transfer function.
  */
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
@@ -22,39 +29,9 @@ layout(push_constant) uniform UBO {
 	layout(offset = 72) vec2 uv_max;
 } data;
 
-// The taps are averaged in the space of the display, like in blur1.frag (see
-// there for why): encoded on the way in, decoded on the way out. The four
-// texels of the footprint are fetched by hand for the same reason — the
-// sampler would mix radiance before the fragment shader could encode it.
-vec3 to_display(vec3 c) {
-	return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
-}
-
-vec3 to_linear(vec3 c) {
-	return pow(max(c, vec3(0.0)), vec3(2.2));
-}
-
-vec4 fetch_texel(ivec2 coord, ivec2 size) {
-	return texelFetch(tex, clamp(coord, ivec2(0), size - 1), 0);
-}
-
+// Samples outside of the valid part of the level would read stale contents
 vec4 sample_tex(vec2 p) {
-	ivec2 size = textureSize(tex, 0);
-	vec2 pos = clamp(p, data.uv_min, data.uv_max) * vec2(size) - 0.5;
-	vec2 base_f = floor(pos);
-	ivec2 base = ivec2(base_f);
-	vec2 f = pos - base_f;
-
-	vec4 c00 = fetch_texel(base + ivec2(0, 0), size);
-	vec4 c10 = fetch_texel(base + ivec2(1, 0), size);
-	vec4 c01 = fetch_texel(base + ivec2(0, 1), size);
-	vec4 c11 = fetch_texel(base + ivec2(1, 1), size);
-
-	vec3 top = mix(to_display(c00.rgb), to_display(c10.rgb), f.x);
-	vec3 bottom = mix(to_display(c01.rgb), to_display(c11.rgb), f.x);
-
-	return vec4(mix(top, bottom, f.y),
-		mix(mix(c00.a, c10.a, f.x), mix(c01.a, c11.a, f.x), f.y));
+	return texture(tex, clamp(p, data.uv_min, data.uv_max));
 }
 
 void main() {
@@ -70,5 +47,5 @@ void main() {
 	sum += sample_tex(uv + vec2(0.0, -data.halfpixel.y * 2.0) * data.radius);
 	sum += sample_tex(uv + vec2(-data.halfpixel.x, -data.halfpixel.y) * data.radius) * 2.0;
 
-	out_color = vec4(to_linear(sum.rgb / 12.0), sum.a / 12.0);
+	out_color = sum / 12.0;
 }

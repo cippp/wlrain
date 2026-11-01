@@ -31,7 +31,9 @@
 #include "render/vulkan/shaders/box_shadow.vert.h"
 #include "render/vulkan/shaders/box_shadow.frag.h"
 #include "render/vulkan/shaders/blur1.frag.h"
+#include "render/vulkan/shaders/blur1_encoded.frag.h"
 #include "render/vulkan/shaders/blur2.frag.h"
+#include "render/vulkan/shaders/blur2_decode.frag.h"
 #include "render/vulkan/shaders/blur_effects.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
@@ -1307,6 +1309,8 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_down_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_down_encoded_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_up_decode_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_up_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_effects_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
@@ -2630,12 +2634,34 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 
 	sinfo = (VkShaderModuleCreateInfo){
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur1_encoded_frag_data),
+		.pCode = blur1_encoded_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_down_encoded_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create encoded blur downsample shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 		.codeSize = sizeof(blur2_frag_data),
 		.pCode = blur2_frag_data,
 	};
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_up_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create blur upsample shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur2_decode_frag_data),
+		.pCode = blur2_decode_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_up_decode_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create blur decode shader module", res);
 		return false;
 	}
 
