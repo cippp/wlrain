@@ -31,6 +31,11 @@ jobs:
       # the fixture runs (`renderers` is an array option, there is no `vulkan`
       # feature to toggle).
       #
+      # The pinned libxkbcommon fallback wants Meson 1.4 and the runner has
+      # 1.3.2; the distro package is what is old, not the build.
+      - name: Newer Meson
+        run: python3 -m pip install --break-system-packages meson
+
       # The runner's distro is older than the minimums in meson.build — wayland
       # 1.22 against 1.24, libdrm 2.4.120 against 2.4.134, xkbcommon 1.6 against
       # 1.8, pixman 0.42 against 0.46 — so the pinned fallbacks are built
