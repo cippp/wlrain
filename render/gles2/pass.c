@@ -562,10 +562,14 @@ static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 // scaling comes from the shader (which reads two texels per written texel for
 // blur1, half a texel for blur2) and from `clip`, which only covers the part
 // of the buffer that holds valid data for this level.
+/* `effects` is NULL for a plain step; for the last upsample it carries the
+ * parameters of the brightness/contrast/saturation/noise pass, folded into the
+ * same fragment shader (and `shader` is then that shader's base). */
 static bool blur_step(struct wlr_gles2_render_pass *pass,
 		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
-		struct wlr_gles2_blur_shader *shader, int src_level,
-		const struct blur_data *blur_data, const pixman_region32_t *clip) {
+		const struct wlr_gles2_blur_shader *shader, int src_level,
+		const struct blur_data *blur_data, const pixman_region32_t *clip,
+		const struct wlr_gles2_blur_effects_tail_shader *effects) {
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	struct wlr_buffer *source = *current;
 	struct wlr_buffer *target = source == fx_buffers->effects_buffer
@@ -611,6 +615,12 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 	glUniform1i(shader->tex, 0);
 
 	glUniform1f(shader->radius, blur_data->radius);
+	if (effects != NULL) {
+		glUniform1f(effects->brightness, blur_data->brightness);
+		glUniform1f(effects->contrast, blur_data->contrast);
+		glUniform1f(effects->saturation, blur_data->saturation);
+		glUniform1f(effects->noise, blur_data->noise);
+	}
 	if (shader == &renderer->shaders.blur1) {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width / 2.0f), 0.5f / (texture->height / 2.0f));
@@ -647,75 +657,6 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 	return true;
 }
 
-// Optional pass over the blurred texture: brightness, contrast, saturation and
-// noise, all neutral by default.
-static void blur_effects_step(struct wlr_gles2_render_pass *pass,
-		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
-		const struct blur_data *blur_data, const pixman_region32_t *clip) {
-	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
-	struct wlr_gles2_blur_effects_shader *shader = &renderer->shaders.blur_effects;
-	struct wlr_buffer *source = *current;
-	struct wlr_buffer *target = source == fx_buffers->effects_buffer
-		? fx_buffers->effects_buffer_swapped : fx_buffers->effects_buffer;
-
-	struct wlr_texture *texture = wlr_texture_from_buffer(&renderer->wlr_renderer, source);
-	if (texture == NULL) {
-		return;
-	}
-	struct wlr_gles2_texture *gles2_texture = gles2_get_texture(texture);
-
-	struct wlr_gles2_buffer *target_buffer = gles2_buffer_get_or_create(renderer, target);
-	if (target_buffer == NULL) {
-		wlr_texture_destroy(texture);
-		return;
-	}
-
-#ifdef TRACY_ENABLE
-	struct tracy_gpu_zone_context effects_zone;
-	wlr_gles2_tracy_gpu_zone_begin(&effects_zone, renderer, "blur_effects");
-#endif
-
-	struct wlr_box buffer_box = {
-		.x = 0, .y = 0,
-		.width = target->width, .height = target->height,
-	};
-
-	push_gles2_debug(renderer);
-
-	glBindFramebuffer(GL_FRAMEBUFFER, gles2_buffer_get_fbo(target_buffer));
-	glViewport(0, 0, target->width, target->height);
-	glDisable(GL_BLEND);
-
-	glUseProgram(shader->program);
-
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(gles2_texture->target, gles2_texture->tex);
-	glTexParameteri(gles2_texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glUniform1i(shader->tex, 0);
-
-	glUniform1f(shader->noise, blur_data->noise);
-	glUniform1f(shader->brightness, blur_data->brightness);
-	glUniform1f(shader->contrast, blur_data->contrast);
-	glUniform1f(shader->saturation, blur_data->saturation);
-
-	set_proj_matrix(shader->proj, pass->projection_matrix, &buffer_box);
-	struct wlr_fbox src_fbox = { .x = 0, .y = 0, .width = 1, .height = 1 };
-	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
-
-	render(&buffer_box, clip, shader->pos_attrib);
-
-	glBindTexture(gles2_texture->target, 0);
-	pop_gles2_debug(renderer);
-
-	wlr_texture_destroy(texture);
-	*current = target;
-
-#ifdef TRACY_ENABLE
-	wlr_gles2_tracy_gpu_zone_end(&effects_zone);
-#endif
-}
-
 // Runs the dual-Kawase chain starting from `current` (a buffer the pass can
 // read) and returns the buffer holding the blurred result, or NULL if a step
 // failed. `clip` is in framebuffer coordinates. The FBO is left bound to the
@@ -738,7 +679,7 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	for (int i = 0; i < blur_data->num_passes; i++) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << (i + 1)));
 	if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
-				i, blur_data, &scaled_damage)) {
+				i, blur_data, &scaled_damage, NULL)) {
 #ifdef TRACY_ENABLE
 		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
 		TRACY_ZONE_END(blur_ctx);
@@ -747,10 +688,18 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 		return NULL;
 	}
 	}
+	/* The effects are per-pixel, so the last upsample applies them itself
+	 * instead of a pass of its own (blur2_effects.frag) */
+	bool effects = blur_data_should_parameters_blur_effects(
+		(struct blur_data *)blur_data);
+
 	for (int i = blur_data->num_passes - 1; i >= 0; i--) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << i));
-	if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur2,
-				i + 1, blur_data, &scaled_damage)) {
+		const struct wlr_gles2_blur_effects_tail_shader *tail =
+			(effects && i == 0) ? &renderer->shaders.blur2_effects : NULL;
+	if (!blur_step(pass, fx_buffers, &current,
+				tail != NULL ? &tail->base : &renderer->shaders.blur2,
+				i + 1, blur_data, &scaled_damage, tail)) {
 #ifdef TRACY_ENABLE
 		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
 		TRACY_ZONE_END(blur_ctx);
@@ -762,9 +711,6 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 
 	pixman_region32_fini(&scaled_damage);
 
-	if (blur_data_should_parameters_blur_effects((struct blur_data *)blur_data)) {
-		blur_effects_step(pass, fx_buffers, &current, blur_data, clip);
-	}
 
 #ifdef TRACY_ENABLE
 	wlr_gles2_tracy_gpu_zone_end(&chain_zone);

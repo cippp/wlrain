@@ -92,7 +92,7 @@ struct wlr_vk_fx {
 	 * last upsample decoding back to linear (see the shaders) */
 	VkPipeline pipe_down_encoded;
 	VkPipeline pipe_up_decode;
-	VkPipeline pipe_effects;
+	VkPipeline pipe_up_decode_effects;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
 };static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
@@ -112,9 +112,18 @@ struct wlr_vk_frag_blur_pcr_data {
 	float uv_max[2];
 };
 
-/* struct wlr_vk_frag_blur_effects_pcr_data: brightness, contrast, saturation,
- * noise, at the same offsets. See shaders/blur_effects.frag. */
-struct wlr_vk_frag_blur_effects_pcr_data {
+/* struct wlr_vk_frag_blur_up_effects_pcr_data: the last upsample, with the
+ * optional brightness/contrast/saturation/noise folded in. The four blur
+ * parameters keep their offsets and the effects follow them; the shader reads
+ * both from one push constant block (shaders/blur2_decode.frag, -DBLUR_EFFECTS).
+ * The effects are per-pixel, so the separate pass was the same arithmetic on
+ * the same value with an encode/decode round trip around it. */
+struct wlr_vk_frag_blur_up_effects_pcr_data {
+	float radius;
+	float _padding;
+	float halfpixel[2];
+	float uv_min[2];
+	float uv_max[2];
 	float brightness;
 	float contrast;
 	float saturation;
@@ -801,6 +810,8 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 	// the GLES2 chain ping-pongs between its two effect buffers
 	struct wlr_vk_fx_target *current = NULL;
 	VkDescriptorSet current_ds = source_ds;
+	bool effects = blur_data_should_parameters_blur_effects(
+		(struct blur_data *)blur_data);
 
 #ifdef TRACY_ENABLE
 	// GPU side of the chain, the Vulkan equivalent of the zones
@@ -849,15 +860,37 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			blur_step_params(fx, blur_data, i + 1, false);
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
-		// The last step decodes: everything that consumes the chain is linear
-		VkPipeline up = i == 0 ? fx->pipe_up_decode : fx->pipe_up;
+		// The last step decodes: everything that consumes the chain is linear.
+		// When the post-processing parameters are not neutral it does that
+		// and the effects in one pass, instead of one pass more
+		bool folded = effects && i == 0;
+		VkPipeline up = i == 0 ? (folded ? fx->pipe_up_decode_effects :
+			fx->pipe_up_decode) : fx->pipe_up;
+
+		struct wlr_vk_frag_blur_up_effects_pcr_data folded_params;
+		const void *up_params = &params;
+		size_t up_params_size = sizeof(params);
+		if (folded) {
+			folded_params = (struct wlr_vk_frag_blur_up_effects_pcr_data) {
+				.radius = params.radius,
+				.halfpixel = { params.halfpixel[0], params.halfpixel[1] },
+				.uv_min = { params.uv_min[0], params.uv_min[1] },
+				.uv_max = { params.uv_max[0], params.uv_max[1] },
+				.brightness = blur_data->brightness,
+				.contrast = blur_data->contrast,
+				.saturation = blur_data->saturation,
+				.noise = blur_data->noise,
+			};
+			up_params = &folded_params;
+			up_params_size = sizeof(folded_params);
+		}
 #ifdef TRACY_ENABLE
 		struct tracy_gpu_zone_context step_zone;
 		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
 			"blur_upscale");
 #endif
 		if (!fx_draw(fx, pass, target, up, current_ds, proj,
-				&params, sizeof(params), &scaled)) {
+				up_params, up_params_size, &scaled)) {
 #ifdef TRACY_ENABLE
 			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
 			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
@@ -873,35 +906,6 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 	}
 
 	pixman_region32_fini(&scaled);
-
-	if (blur_data_should_parameters_blur_effects((struct blur_data *)blur_data)) {
-		struct wlr_vk_fx_target *target = current == &fx->chain[0]
-			? &fx->chain[1] : &fx->chain[0];
-		struct wlr_vk_frag_blur_effects_pcr_data params = {
-			.brightness = blur_data->brightness,
-			.contrast = blur_data->contrast,
-			.saturation = blur_data->saturation,
-			.noise = blur_data->noise,
-		};
-
-#ifdef TRACY_ENABLE
-		struct tracy_gpu_zone_context effects_zone;
-		wlr_vk_tracy_gpu_zone_begin(&effects_zone, pass->renderer, pass,
-			"blur_effects");
-#endif
-		if (!fx_draw(fx, pass, target, fx->pipe_effects, current_ds, proj,
-				&params, sizeof(params), clip)) {
-#ifdef TRACY_ENABLE
-			wlr_vk_tracy_gpu_zone_end(&effects_zone, pass);
-			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
-#endif
-			return NULL;
-		}
-#ifdef TRACY_ENABLE
-		wlr_vk_tracy_gpu_zone_end(&effects_zone, pass);
-#endif
-		current = target;
-	}
 
 #ifdef TRACY_ENABLE
 	wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
@@ -1243,12 +1247,12 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 	fx->pipe_up = create_fx_pipeline(fx, fx->renderer->blur_up_module, NULL);
 	fx->pipe_up_decode = create_fx_pipeline(fx,
 		fx->renderer->blur_up_decode_module, NULL);
-	fx->pipe_effects = create_fx_pipeline(fx,
-		fx->renderer->blur_effects_module, NULL);
+	fx->pipe_up_decode_effects = create_fx_pipeline(fx,
+		fx->renderer->blur_up_decode_effects_module, NULL);
 	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
 			fx->pipe_down_encoded == VK_NULL_HANDLE ||
 			fx->pipe_up_decode == VK_NULL_HANDLE ||
-			fx->pipe_effects == VK_NULL_HANDLE) {
+			fx->pipe_up_decode_effects == VK_NULL_HANDLE) {
 		return false;
 	}
 
@@ -1315,8 +1319,8 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 	if (fx->pipe_up_decode != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_up_decode, NULL);
 	}
-	if (fx->pipe_effects != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_effects, NULL);
+	if (fx->pipe_up_decode_effects != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_up_decode_effects, NULL);
 	}
 	if (fx->pipe_copy != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_copy, NULL);

@@ -84,6 +84,18 @@ struct wlr_gles2_blur_shader {
 	GLint uv_max;
 };
 
+// The last upsample with the brightness/contrast/saturation/noise pass folded
+// into it: the effects are per-pixel, so one fullscreen pass fewer gives the
+// same pixels. The standalone shader is kept for the paths that do not run a
+// chain at all (a cached backdrop).
+struct wlr_gles2_blur_effects_tail_shader {
+	struct wlr_gles2_blur_shader base;
+	GLint brightness;
+	GLint contrast;
+	GLint saturation;
+	GLint noise;
+};
+
 // Offscreen buffers the dual-Kawase blur renders into, one set per output. They
 // are all the size of that output's back buffer, so the blur can reuse the
 // render pass projection matrix for them; the downscaling is done by the
@@ -123,19 +135,6 @@ void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers);
 // False until the optimized blur node has rendered its cache once at the
 // output's current size (see wlr_render_pass_add_optimized_blur()).
 bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output);
-
-// Optional post-processing of the blurred texture
-struct wlr_gles2_blur_effects_shader {
-	GLuint program;
-	GLint proj;
-	GLint tex_proj;
-	GLint tex;
-	GLint pos_attrib;
-	GLint noise;
-	GLint brightness;
-	GLint contrast;
-	GLint saturation;
-};
 
 struct wlr_gles2_renderer {
 	struct wlr_renderer wlr_renderer;
@@ -194,7 +193,7 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_tex_round_shader tex_round_rgbx;
 		struct wlr_gles2_blur_shader blur1;
 		struct wlr_gles2_blur_shader blur2;
-		struct wlr_gles2_blur_effects_shader blur_effects;
+		struct wlr_gles2_blur_effects_tail_shader blur2_effects;
 		struct {
 			GLuint program;
 			GLint proj;

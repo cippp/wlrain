@@ -33,8 +33,8 @@
 #include "tex_round_rgba_frag_src.h"
 #include "tex_round_rgbx_frag_src.h"
 #include "blur1_frag_src.h"
+#include "blur2_effects_frag_src.h"
 #include "blur2_frag_src.h"
-#include "blur_effects_frag_src.h"
 #include "box_shadow_vert_src.h"
 #include "box_shadow_frag_src.h"
 
@@ -245,7 +245,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
-	glDeleteProgram(renderer->shaders.blur_effects.program);
+	glDeleteProgram(renderer->shaders.blur2_effects.base.program);
 	glDeleteProgram(renderer->shaders.box_shadow.program);
 	pop_gles2_debug(renderer);
 
@@ -842,19 +842,19 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	}
 	get_blur_shader_locations(&renderer->shaders.blur2, prog);
 
-	renderer->shaders.blur_effects.program = prog =
-		link_program(renderer, common_vert_src, blur_effects_frag_src);
-	if (!renderer->shaders.blur_effects.program) {
+	renderer->shaders.blur2_effects.base.program = prog =
+		link_program(renderer, common_vert_src, blur2_effects_frag_src);
+	if (!renderer->shaders.blur2_effects.base.program) {
 		goto error;
 	}
-	renderer->shaders.blur_effects.proj = glGetUniformLocation(prog, "proj");
-	renderer->shaders.blur_effects.tex_proj = glGetUniformLocation(prog, "tex_proj");
-	renderer->shaders.blur_effects.tex = glGetUniformLocation(prog, "tex");
-	renderer->shaders.blur_effects.pos_attrib = glGetAttribLocation(prog, "pos");
-	renderer->shaders.blur_effects.noise = glGetUniformLocation(prog, "noise");
-	renderer->shaders.blur_effects.brightness = glGetUniformLocation(prog, "brightness");
-	renderer->shaders.blur_effects.contrast = glGetUniformLocation(prog, "contrast");
-	renderer->shaders.blur_effects.saturation = glGetUniformLocation(prog, "saturation");
+	get_blur_shader_locations(&renderer->shaders.blur2_effects.base, prog);
+	renderer->shaders.blur2_effects.brightness =
+		glGetUniformLocation(prog, "brightness");
+	renderer->shaders.blur2_effects.contrast =
+		glGetUniformLocation(prog, "contrast");
+	renderer->shaders.blur2_effects.saturation =
+		glGetUniformLocation(prog, "saturation");
+	renderer->shaders.blur2_effects.noise = glGetUniformLocation(prog, "noise");
 
 	renderer->shaders.box_shadow.program = prog =
 		link_fx_program(renderer, box_shadow_vert_src, corner_alpha_frag_src, box_shadow_frag_src);
@@ -912,7 +912,7 @@ error:
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
-	glDeleteProgram(renderer->shaders.blur_effects.program);
+	glDeleteProgram(renderer->shaders.blur2_effects.base.program);
 	glDeleteProgram(renderer->shaders.box_shadow.program);
 
 	pop_gles2_debug(renderer);

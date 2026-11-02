@@ -34,8 +34,8 @@
 #include "render/vulkan/shaders/blur1.frag.h"
 #include "render/vulkan/shaders/blur1_encoded.frag.h"
 #include "render/vulkan/shaders/blur2.frag.h"
+#include "render/vulkan/shaders/blur2_decode.frag.effects.h"
 #include "render/vulkan/shaders/blur2_decode.frag.h"
-#include "render/vulkan/shaders/blur_effects.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 
@@ -1316,7 +1316,6 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->blur_down_encoded_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_up_decode_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_up_module, NULL);
-	vkDestroyShaderModule(dev->dev, renderer->blur_effects_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
 
 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
@@ -2075,9 +2074,6 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	case WLR_VK_BLUR_UP:
 		blur_module = renderer->blur_up_module;
 		break;
-	case WLR_VK_BLUR_EFFECTS:
-		blur_module = renderer->blur_effects_module;
-		break;
 	}
 
 	if (blur_module != NULL) {
@@ -2671,12 +2667,13 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 
 	sinfo = (VkShaderModuleCreateInfo){
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-		.codeSize = sizeof(blur_effects_frag_data),
-		.pCode = blur_effects_frag_data,
+		.codeSize = sizeof(blur2_decode_frag_effects_data),
+		.pCode = blur2_decode_frag_effects_data,
 	};
-	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_effects_module);
+	res = vkCreateShaderModule(dev, &sinfo, NULL,
+		&renderer->blur_up_decode_effects_module);
 	if (res != VK_SUCCESS) {
-		wlr_vk_error("Failed to create blur effects shader module", res);
+		wlr_vk_error("Failed to create blur decode + effects shader module", res);
 		return false;
 	}
 

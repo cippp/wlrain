@@ -23,11 +23,56 @@ layout(push_constant) uniform UBO {
 	layout(offset = 56) vec2 halfpixel;
 	layout(offset = 64) vec2 uv_min;
 	layout(offset = 72) vec2 uv_max;
+#ifdef BLUR_EFFECTS
+	layout(offset = 80) float brightness;
+	layout(offset = 84) float contrast;
+	layout(offset = 88) float saturation;
+	layout(offset = 92) float noise;
+#endif
 } data;
 
 vec4 sample_tex(vec2 p) {
 	return texture(tex, clamp(p, data.uv_min, data.uv_max));
 }
+
+#ifdef BLUR_EFFECTS
+mat4 brightness_matrix() {
+	float b = data.brightness - 1.0;
+	return mat4(1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		b, b, b, 1);
+}
+
+mat4 contrast_matrix() {
+	float t = (1.0 - data.contrast) / 2.0;
+	return mat4(data.contrast, 0, 0, 0,
+		0, data.contrast, 0, 0,
+		0, 0, data.contrast, 0,
+		t, t, t, 1);
+}
+
+mat4 saturation_matrix() {
+	vec3 luminance = vec3(0.3086, 0.6094, 0.0820) * (1.0 - data.saturation);
+	vec3 red = vec3(luminance.x);
+	red.x += data.saturation;
+	vec3 green = vec3(luminance.y);
+	green.y += data.saturation;
+	vec3 blue = vec3(luminance.z);
+	blue.z += data.saturation;
+	return mat4(red, 0,
+		green, 0,
+		blue, 0,
+		0, 0, 0, 1);
+}
+
+float noise_amount(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+	p3 += dot(p3, p3.yzx + 33.33);
+	float hash = fract((p3.x + p3.y) * p3.z);
+	return (mod(hash, 1.0) - 0.5) * data.noise;
+}
+#endif
 
 void main() {
 	vec2 uv = uv_in / 2.0;
@@ -43,5 +88,14 @@ void main() {
 	sum += sample_tex(uv + vec2(-data.halfpixel.x, -data.halfpixel.y) * data.radius) * 2.0;
 
 	vec4 value = sum / 12.0;
+#ifdef BLUR_EFFECTS
+	// The optional post-processing, folded in: it is per-pixel and works on
+	// display values, which is what the chain holds at this point — the
+	// standalone pass used to decode, apply and encode again for nothing
+	// (see blur_effects.frag, which is no longer a pass of its own)
+	value = brightness_matrix() * contrast_matrix() * saturation_matrix() *
+		value;
+	value.xyz += noise_amount(uv_in);
+#endif
 	out_color = vec4(pow(max(value.rgb, vec3(0.0)), vec3(2.2)), value.a);
 }
