@@ -71,3 +71,20 @@ bool fx_blur_cache_plan_init(struct fx_blur_cache_plan *plan,
 void fx_blur_cache_plan_finish(struct fx_blur_cache_plan *plan) {
 	pixman_region32_fini(&plan->clip);
 }
+
+const char *fx_blur_step_zone_name(bool downscale, int level) {
+	static const char *const downscale_names[] = {
+		"blur_downscale_0", "blur_downscale_1", "blur_downscale_2",
+		"blur_downscale_3", "blur_downscale_4", "blur_downscale_5",
+	};
+	static const char *const upscale_names[] = {
+		"blur_upscale_0", "blur_upscale_1", "blur_upscale_2",
+		"blur_upscale_3", "blur_upscale_4", "blur_upscale_5",
+	};
+
+	if (level < 0 || level >= (int)(sizeof(downscale_names) /
+			sizeof(downscale_names[0]))) {
+		return downscale ? "blur_downscale" : "blur_upscale";
+	}
+	return downscale ? downscale_names[level] : upscale_names[level];
+}

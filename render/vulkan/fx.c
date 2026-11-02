@@ -833,9 +833,11 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		// sampler filters in the space of the display
 		VkPipeline down = i == 0 ? fx->pipe_down : fx->pipe_down_encoded;
 #ifdef TRACY_ENABLE
+		// The level is in the zone name (see fx_blur_step_zone_name()); this
+		// step reads level `i` and writes the one after it
 		struct tracy_gpu_zone_context step_zone;
 		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
-			"blur_downscale");
+			fx_blur_step_zone_name(true, i));
 #endif
 		if (!fx_draw(fx, pass, target, down, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
@@ -887,7 +889,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 #ifdef TRACY_ENABLE
 		struct tracy_gpu_zone_context step_zone;
 		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
-			"blur_upscale");
+			fx_blur_step_zone_name(false, i));
 #endif
 		if (!fx_draw(fx, pass, target, up, current_ds, proj,
 				up_params, up_params_size, &scaled)) {
