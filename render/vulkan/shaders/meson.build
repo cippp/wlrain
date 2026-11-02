@@ -9,7 +9,6 @@ vulkan_shaders_src = [
 	'blur1_encoded.frag',
 	'blur2.frag',
 	'blur2_decode.frag',
-	'blur_effects.frag',
 	'output.frag',
 ]
 
@@ -48,5 +47,19 @@ foreach shader : ['texture.frag', 'quad.frag']
 
 	vulkan_shaders += [header]
 endforeach
+
+# The last upsample with the effects folded in: same source, one more fragment
+# tail, so the chain is one pass shorter when brightness/contrast/saturation or
+# noise are not neutral.
+blur2_decode_effects_args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@',
+	'--vn', 'blur2_decode_frag_effects_data', '-DBLUR_EFFECTS']
+if glslang_version.version_compare('>=11.0.0')
+	blur2_decode_effects_args += '--quiet'
+endif
+wlr_files += custom_target(
+	'blur2_decode.frag.effects_spv',
+	output: 'blur2_decode.frag.effects.h',
+	input: 'blur2_decode.frag',
+	command: blur2_decode_effects_args)
 
 wlr_files += vulkan_shaders

@@ -178,12 +178,11 @@ enum wlr_vk_shader_source {
 };
 
 // Which step of the dual-Kawase chain a pipeline draws (see
-// shaders/blur1.frag, blur2.frag and blur_effects.frag).
+// shaders/blur1.frag, blur2.frag and blur2_decode.frag).
 enum wlr_vk_blur_pass {
 	WLR_VK_BLUR_NONE = 0,
 	WLR_VK_BLUR_DOWN,
 	WLR_VK_BLUR_UP,
-	WLR_VK_BLUR_EFFECTS,
 };
 
 // Constants used to pick the color transform for the blend-to-output
@@ -361,7 +360,8 @@ struct wlr_vk_renderer {
 	VkShaderModule blur_down_encoded_module;
 	VkShaderModule blur_up_module;
 	VkShaderModule blur_up_decode_module;
-	VkShaderModule blur_effects_module;
+	// The last upsample with the effects folded in (blur2_decode.frag -DBLUR_EFFECTS)
+	VkShaderModule blur_up_decode_effects_module;
 	VkShaderModule output_module;
 
 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link
