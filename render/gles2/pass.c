@@ -22,6 +22,7 @@
 } while (0)
 #include "render/egl.h"
 #include "render/fx_blur.h"
+#include "render/fx_shadow.h"
 #include "render/gles2.h"
 #include "util/matrix.h"
 
@@ -995,7 +996,29 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_left, clip->corners.bottom_left);
 	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_right, clip->corners.bottom_right);
 
-	render(&box, options->base.clip, renderer->shaders.box_shadow.pos_attrib);
+	/* The interior of the client's rounded rect is cut out by the shader, so
+	 * it is drawn and thrown away; skip it instead (see render/fx_shadow.h) */
+	pixman_region32_t ring;
+	struct wlr_box skip;
+	const pixman_region32_t *clip_region = options->base.clip;
+	bool has_ring = fx_shadow_cutout_rect(&options->base.clipped_region, &skip);
+	if (has_ring) {
+		pixman_region32_init_rect(&ring, box.x, box.y, box.width, box.height);
+		if (clip_region != NULL) {
+			pixman_region32_intersect(&ring, &ring, clip_region);
+		}
+		pixman_region32_t hole;
+		pixman_region32_init_rect(&hole, skip.x, skip.y, skip.width, skip.height);
+		pixman_region32_subtract(&ring, &ring, &hole);
+		pixman_region32_fini(&hole);
+		clip_region = &ring;
+	}
+
+	render(&box, clip_region, renderer->shaders.box_shadow.pos_attrib);
+
+	if (has_ring) {
+		pixman_region32_fini(&ring);
+	}
 
 	pop_gles2_debug(renderer);
 }

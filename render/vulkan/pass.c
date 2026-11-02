@@ -12,6 +12,7 @@
 #endif
 
 #include "render/color.h"
+#include "render/fx_shadow.h"
 #include "render/vulkan.h"
 #include "util/matrix.h"
 
@@ -692,6 +693,20 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	} else {
 		pixman_region32_init_rect(&clip,
 			box.x, box.y, box.width, box.height);
+	}
+
+	if (shadow) {
+		/* The interior of the client's rounded rect is cut out by the
+		 * shader, so it is drawn and thrown away; skip it instead, which
+		 * leaves one instance per remaining rectangle (see
+		 * render/fx_shadow.h) */
+		struct wlr_box skip;
+		if (fx_shadow_cutout_rect(&options->clipped_region, &skip)) {
+			pixman_region32_t hole;
+			pixman_region32_init_rect(&hole, skip.x, skip.y, skip.width, skip.height);
+			pixman_region32_subtract(&clip, &clip, &hole);
+			pixman_region32_fini(&hole);
+		}
 	}
 
 	int clip_rects_len;
