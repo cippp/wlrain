@@ -23,6 +23,12 @@
 #include "render/fx_failures.h"
 #include "render/gles2.h"
 
+/* How many frames in a row without an effect before the buffers go back,
+ * roughly a second at 60 Hz (the same rule the Vulkan path follows) */
+#define FX_RELEASE_AFTER_DISABLED_FRAMES 60
+
+static void fx_buffers_update_stats(struct wlr_gles2_fx_buffers *buffers);
+
 static void drop_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 	if (buffers->effects_buffer != NULL) {
 		wlr_buffer_drop(buffers->effects_buffer);
@@ -44,9 +50,20 @@ static void drop_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 		wlr_buffer_drop(buffers->optimized_no_blur_buffer);
 		buffers->optimized_no_blur_buffer = NULL;
 	}
+	buffers->allocated_bytes = 0;
+	fx_buffers_update_stats(buffers);
+}
+
+/* Publish what the buffers take, for the test harness (frame_stats) */
+static void fx_buffers_update_stats(struct wlr_gles2_fx_buffers *buffers) {
+	struct wlr_frame_stats *stats = wlr_output_frame_stats(buffers->output);
+	if (stats != NULL) {
+		stats->fx_bytes = buffers->allocated_bytes;
+	}
 }
 
 void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers) {
+	wl_list_remove(&buffers->output_frame.link);
 	drop_fx_buffers(buffers);
 	wl_list_remove(&buffers->link);
 	wlr_addon_finish(&buffers->addon);
@@ -57,6 +74,28 @@ static void fx_buffers_handle_destroy(struct wlr_addon *addon) {
 	struct wlr_gles2_fx_buffers *buffers =
 		wl_container_of(addon, buffers, addon);
 	wlr_gles2_fx_buffers_destroy(buffers);
+}
+
+/* Runs once per output frame. An effect that draws sets `used_this_frame`; a
+ * frame in which none did is a frame in which the scene had no effects to draw,
+ * and a run of them drops the buffers so an output that stopped blurring does
+ * not keep output-sized images for the rest of the session. */
+static void fx_buffers_handle_frame(struct wl_listener *listener, void *data) {
+	struct wlr_gles2_fx_buffers *buffers =
+		wl_container_of(listener, buffers, output_frame);
+
+	if (buffers->used_this_frame) {
+		buffers->used_this_frame = false;
+		buffers->disabled_frames = 0;
+		return;
+	}
+
+	if (++buffers->disabled_frames >= FX_RELEASE_AFTER_DISABLED_FRAMES) {
+		buffers->disabled_frames = 0;
+		// The cached backdrop goes with its buffer
+		buffers->optimized_blur_valid = false;
+		drop_fx_buffers(buffers);
+	}
 }
 
 static const struct wlr_addon_interface fx_buffers_addon_impl = {
@@ -85,43 +124,11 @@ static struct wlr_buffer *allocate_fx_buffer(struct wlr_gles2_renderer *renderer
 	return wlr_allocator_create_buffer(allocator, width, height, format);
 }
 
-struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *output,
-		int width, int height) {
-	struct wlr_gles2_fx_buffers *buffers = NULL;
-
-	if (output == NULL || output->allocator == NULL || output->renderer == NULL ||
-			!wlr_renderer_is_gles2(output->renderer)) {
-		return NULL;
-	}
-
-	// Test-only: the buffers cannot be allocated (render/fx_failures.h)
-	if (gles2_get_renderer(output->renderer)->fx_fail_effect_buffers) {
-		return NULL;
-	}
-
-	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
-		&fx_buffers_addon_impl);
-	if (addon != NULL) {
-		buffers = wl_container_of(addon, buffers, addon);
-		if (buffers->width == width && buffers->height == height) {
-			return buffers;
-		}
-		// The output was resized: allocate the buffers again. The cached
-		// backdrop (and the copy of its clean source) is gone with them, so the
-		// optimized blur has to be rendered again before it is sampled.
-		buffers->optimized_blur_valid = false;
-		wlr_gles2_fx_buffers_destroy(buffers);
-	}
-
+/* Allocates the five images, or leaves the struct empty and returns false */
+static bool ensure_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
+	struct wlr_output *output = buffers->output;
 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(output->renderer);
-
-	buffers = calloc(1, sizeof(*buffers));
-	if (buffers == NULL) {
-		wlr_log_errno(WLR_ERROR, "Allocation failed");
-		return NULL;
-	}
-	buffers->width = width;
-	buffers->height = height;
+	int width = buffers->width, height = buffers->height;
 
 	// The effect buffers are sampled and blended, so they need alpha; the copy
 	// of the untouched pixels is opaque and is only ever overwritten wholesale
@@ -143,11 +150,65 @@ struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *out
 		wlr_log(WLR_ERROR, "Failed to allocate the effect buffers of output '%s'",
 			output->name);
 		drop_fx_buffers(buffers);
+		return false;
+	}
+
+	buffers->allocated_bytes = (size_t)width * (size_t)height * 4 * 5;
+	fx_buffers_update_stats(buffers);
+	return true;
+}
+
+struct wlr_gles2_fx_buffers *wlr_gles2_fx_buffers_try_get(struct wlr_output *output,
+		int width, int height) {
+	struct wlr_gles2_fx_buffers *buffers = NULL;
+
+	if (output == NULL || output->allocator == NULL || output->renderer == NULL ||
+			!wlr_renderer_is_gles2(output->renderer)) {
+		return NULL;
+	}
+
+	// Test-only: the buffers cannot be allocated (render/fx_failures.h)
+	if (gles2_get_renderer(output->renderer)->fx_fail_effect_buffers) {
+		return NULL;
+	}
+
+	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
+		&fx_buffers_addon_impl);
+	if (addon != NULL) {
+		buffers = wl_container_of(addon, buffers, addon);
+		if (buffers->width == width && buffers->height == height) {
+			// The buffers go back when nothing asks for them for a while (see
+			// fx_buffers_handle_frame); they are allocated again here
+			if (buffers->effects_buffer == NULL && !ensure_fx_buffers(buffers)) {
+				return NULL;
+			}
+			return buffers;
+		}
+		// The output was resized: allocate the buffers again. The cached
+		// backdrop (and the copy of its clean source) is gone with them, so the
+		// optimized blur has to be rendered again before it is sampled.
+		buffers->optimized_blur_valid = false;
+		wlr_gles2_fx_buffers_destroy(buffers);
+	}
+
+	struct wlr_gles2_renderer *renderer = gles2_get_renderer(output->renderer);
+
+	buffers = calloc(1, sizeof(*buffers));
+	if (buffers == NULL) {
+		wlr_log_errno(WLR_ERROR, "Allocation failed");
+		return NULL;
+	}
+	buffers->output = output;
+	buffers->width = width;
+	buffers->height = height;
+	if (!ensure_fx_buffers(buffers)) {
 		free(buffers);
 		return NULL;
 	}
 
 	wlr_addon_init(&buffers->addon, &output->addons, output, &fx_buffers_addon_impl);
+	buffers->output_frame.notify = fx_buffers_handle_frame;
+	wl_signal_add(&output->events.frame, &buffers->output_frame);
 	wl_list_insert(&renderer->fx_buffers, &buffers->link);
 	return buffers;
 }
