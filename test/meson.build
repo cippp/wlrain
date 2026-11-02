@@ -25,6 +25,19 @@ if features.get('vulkan-renderer')
 	)
 endif
 
+# The rectangle a shadow may skip: the interior of the client's rounded rect,
+# which the shader cuts out. Pure arithmetic, no renderer.
+test(
+	'fx_shadow',
+	executable(
+		'test-fx-shadow',
+		'test_fx_shadow.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 test(
 	'scene',
 	executable(
