@@ -588,9 +588,12 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 	}
 
 #ifdef TRACY_ENABLE
+	// The level goes into the zone name: `src_level` is what this step reads,
+	// and a downscale writes the level after it (see fx_blur_step_zone_name())
+	bool downscale = shader == &renderer->shaders.blur1;
 	struct tracy_gpu_zone_context step_zone;
 	wlr_gles2_tracy_gpu_zone_begin(&step_zone, renderer,
-		shader == &renderer->shaders.blur1 ? "blur_downscale" : "blur_upscale");
+		fx_blur_step_zone_name(downscale, downscale ? src_level : src_level - 1));
 #endif
 
 	struct wlr_box buffer_box = {
@@ -678,15 +681,15 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	// Downscale, then upscale again: the classic dual-Kawase ping-pong
 	for (int i = 0; i < blur_data->num_passes; i++) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << (i + 1)));
-	if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
+		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
 				i, blur_data, &scaled_damage, NULL)) {
 #ifdef TRACY_ENABLE
-		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
-		TRACY_ZONE_END(blur_ctx);
+			wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+			TRACY_ZONE_END(blur_ctx);
 #endif
-		pixman_region32_fini(&scaled_damage);
-		return NULL;
-	}
+			pixman_region32_fini(&scaled_damage);
+			return NULL;
+		}
 	}
 	/* The effects are per-pixel, so the last upsample applies them itself
 	 * instead of a pass of its own (blur2_effects.frag) */
@@ -697,20 +700,19 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << i));
 		const struct wlr_gles2_blur_effects_tail_shader *tail =
 			(effects && i == 0) ? &renderer->shaders.blur2_effects : NULL;
-	if (!blur_step(pass, fx_buffers, &current,
+		if (!blur_step(pass, fx_buffers, &current,
 				tail != NULL ? &tail->base : &renderer->shaders.blur2,
 				i + 1, blur_data, &scaled_damage, tail)) {
 #ifdef TRACY_ENABLE
-		wlr_gles2_tracy_gpu_zone_end(&chain_zone);
-		TRACY_ZONE_END(blur_ctx);
+			wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+			TRACY_ZONE_END(blur_ctx);
 #endif
-		pixman_region32_fini(&scaled_damage);
-		return NULL;
-	}
+			pixman_region32_fini(&scaled_damage);
+			return NULL;
+		}
 	}
 
 	pixman_region32_fini(&scaled_damage);
-
 
 #ifdef TRACY_ENABLE
 	wlr_gles2_tracy_gpu_zone_end(&chain_zone);
