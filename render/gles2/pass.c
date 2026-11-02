@@ -536,6 +536,7 @@ static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
 
 	// Best effort: if the copy fails there is nothing to restore later, and
 	// the frame is drawn as if the region had not been saved
+	fx_buffers->used_this_frame = true;
 	(void)render_pass_copy_region(wlr_pass, region,
 		fx_buffers->saved_pixels_buffer, pass_buffer);
 }
@@ -552,6 +553,7 @@ static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 	}
 
 	// Best effort, like the save: a failed restore leaves the frame as it is
+	fx_buffers->used_this_frame = true;
 	(void)render_pass_copy_region(wlr_pass, region, pass_buffer,
 		fx_buffers->saved_pixels_buffer);
 }
@@ -747,6 +749,7 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		fx_blur_plan_finish(&plan);
 		return;
 	}
+	fx_buffers->used_this_frame = true;
 	fx_blur_plan_set_cache(&plan,
 		wlr_gles2_fx_buffers_has_optimized_blur(output));
 
@@ -817,6 +820,7 @@ static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 			fx_buffers->optimized_no_blur_buffer == NULL) {
 		return false;
 	}
+	fx_buffers->used_this_frame = true;
 
 	struct fx_blur_cache_plan plan;
 	if (!fx_blur_cache_plan_init(&plan, options)) {

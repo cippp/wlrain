@@ -104,7 +104,19 @@ struct wlr_gles2_blur_effects_tail_shader {
 struct wlr_gles2_fx_buffers {
 	struct wlr_addon addon;
 	struct wl_list link; // wlr_gles2_renderer.fx_buffers
+	// The output they belong to, for the release counter below
+	struct wlr_output *output;
+	struct wl_listener output_frame;
 	int width, height;
+	// Whether an effect drew into these buffers since the last output frame,
+	// and for how many frames in a row none did. A compositor that stops
+	// drawing its blur nodes calls nothing in the renderer, so the frame
+	// itself is the only place that can notice the effects are gone; after a
+	// run of such frames the buffers are dropped and allocated again on the
+	// next blur.
+	bool used_this_frame;
+	unsigned int disabled_frames;
+	size_t allocated_bytes;
 
 	// Ping-pong targets of the downsample/upsample passes
 	struct wlr_buffer *effects_buffer;

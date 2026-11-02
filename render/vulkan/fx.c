@@ -63,6 +63,9 @@ struct wlr_vk_fx_target {
 struct wlr_vk_fx {
 	struct wlr_vk_renderer *renderer;
 	struct wlr_addon addon;
+	/* The output the images belong to, for the release counter below */
+	struct wlr_output *output;
+	struct wl_listener output_frame;
 
 	int width, height;
 
@@ -74,11 +77,15 @@ struct wlr_vk_fx {
 	struct wlr_vk_fx_target optimized_blur;
 	struct wlr_vk_fx_target optimized_no_blur;
 	bool optimized_valid;
-	/* Passes in a row that asked for a blur with 0 passes or 0 radius. The
-	 * images are released once this stays that way, not on the first frame: a
-	 * blur that is toggled on and off would otherwise free and allocate the
-	 * whole set every frame */
-	unsigned int disabled_passes;
+	/* Whether an effect drew into the images since the last output frame. A
+	 * compositor that stops drawing its blur nodes calls nothing in the
+	 * renderer, so the only place that can notice the effects are gone is the
+	 * frame itself */
+	bool used_this_frame;
+	/* Frames in a row that used none of them. The images are released once
+	 * this stays that way, not on the first frame: a blur that is toggled on
+	 * and off would otherwise free and allocate the whole set every frame */
+	unsigned int disabled_frames;
 	/* What the images above actually take, summed from what the driver reports
 	 * for each one: the number the memory item in TODO.md asks to be measured
 	 * instead of guessed */
@@ -97,9 +104,6 @@ struct wlr_vk_fx {
 	VkPipeline pipe_copy;
 };static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 		struct wlr_output *output, int width, int height);
-/* The effects of an output, if it already has any; does not create them */
-static struct wlr_vk_fx *fx_find(struct wlr_vk_renderer *renderer,
-	struct wlr_output *output);
 
 /* struct wlr_vk_frag_blur_pcr_data: the parameters of a chain step, in the
  * texture pipeline's fragment push constant range (48 bytes into it, where the
@@ -322,6 +326,14 @@ static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target)
 	return true;
 }
 
+/* Publish what the images take, for the test harness (frame_stats) */
+static void fx_update_stats(struct wlr_vk_fx *fx) {
+	struct wlr_frame_stats *stats = wlr_output_frame_stats(fx->output);
+	if (stats != NULL) {
+		stats->fx_bytes = fx->allocated_bytes;
+	}
+}
+
 /* The images are not allocated when the effects are set up, only when one of
  * them is drawn into: an output that never asks for a blur, a shadow or a
  * corner keeps none of this memory. `fx_release_targets()` gives it back when
@@ -335,12 +347,13 @@ static bool ensure_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target)
 	}
 	wlr_log(WLR_DEBUG, "fx: %dx%d effect images, %.1f MiB total",
 		fx->width, fx->height, (double)fx->allocated_bytes / (1024.0 * 1024.0));
+	fx_update_stats(fx);
 	return true;
 }
 
-/* How many disabled passes in a row before the images go back, roughly a second
- * at 60 Hz */
-#define FX_RELEASE_AFTER_DISABLED_PASSES 60
+/* How many frames in a row without an effect before the images go back,
+ * roughly a second at 60 Hz */
+#define FX_RELEASE_AFTER_DISABLED_FRAMES 60
 
 /* Gives the effect images back when nothing asks for them any more. The commands
  * of the last frames may still refer to them, so the device is waited for first,
@@ -368,6 +381,26 @@ static void fx_release_targets(struct wlr_vk_fx *fx) {
 	wlr_log(WLR_DEBUG, "fx: released %.1f MiB of effect images (output %dx%d)",
 		(double)fx->allocated_bytes / (1024.0 * 1024.0), fx->width, fx->height);
 	fx->allocated_bytes = 0;
+	fx_update_stats(fx);
+}
+
+/* Runs once per output frame, after the frame that used the effects was
+ * rendered. An effect that draws sets `used_this_frame`; a frame in which none
+ * did is a frame in which the scene had no effects to draw, and a run of them
+ * releases the images. */
+static void fx_handle_output_frame(struct wl_listener *listener, void *data) {
+	struct wlr_vk_fx *fx = wl_container_of(listener, fx, output_frame);
+
+	if (fx->used_this_frame) {
+		fx->used_this_frame = false;
+		fx->disabled_frames = 0;
+		return;
+	}
+
+	if (++fx->disabled_frames >= FX_RELEASE_AFTER_DISABLED_FRAMES) {
+		fx->disabled_frames = 0;
+		fx_release_targets(fx);
+	}
 }
 
 /* The image is created with an undefined layout; the first time it is used it
@@ -1057,14 +1090,9 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 			stats->blur_zero_radius++;
 		}
 
-		// The effects of this output are off: the images they needed go back
-		// once they have been off for long enough to look deliberate
-		struct wlr_vk_fx *off = fx_find(renderer, output);
-		if (off != NULL && ++off->disabled_passes >=
-				FX_RELEASE_AFTER_DISABLED_PASSES) {
-			fx_release_targets(off);
-			off->disabled_passes = 0;
-		}
+		// Nothing is drawn, so `used_this_frame` stays false and the frame
+		// counter releases the images if this keeps up (see
+		// fx_handle_output_frame)
 		return;
 	}
 
@@ -1086,7 +1114,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		fx_blur_plan_finish(&plan);
 		return;
 	}
-	fx->disabled_passes = 0;
+	fx->used_this_frame = true;
 	fx_blur_plan_set_cache(&plan, fx->optimized_valid);
 
 	if (pixman_region32_not_empty(&plan.damage) && pass_suspend(pass)) {
@@ -1142,6 +1170,7 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 	if (fx == NULL) {
 		return false;
 	}
+	fx->used_this_frame = true;
 
 	struct fx_blur_cache_plan plan;
 	if (!fx_blur_cache_plan_init(&plan, options)) {
@@ -1195,6 +1224,7 @@ void vulkan_fx_save_region(struct wlr_vk_render_pass *pass,
 	}
 
 	if (pass_suspend(pass)) {
+		fx->used_this_frame = true;
 		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
 		if (blend_ds != VK_NULL_HANDLE) {
 			copy_region_to_target(fx, pass, &fx->saved, blend_ds, region);
@@ -1224,6 +1254,7 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 
 	// Replacing what is there, not blending into it: the copy is the content
 	// the region had before the redraw
+	fx->used_this_frame = true;
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
 		NULL, NULL, NULL);
 }
@@ -1328,6 +1359,7 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 		vkDestroyPipeline(dev, fx->pipe_copy, NULL);
 	}
 
+	wl_list_remove(&fx->output_frame.link);
 	wlr_addon_finish(&fx->addon);
 	free(fx);
 }
@@ -1350,20 +1382,6 @@ void wlr_vk_fx_set_failures_for_test(struct wlr_renderer *wlr_renderer,
 	renderer->fx_fail_effect_buffers = failures->effect_buffers;
 	renderer->fx_fail_effect_capture = failures->effect_capture;
 	renderer->fx_fail_target_copies = failures->target_copies;
-}
-
-static struct wlr_vk_fx *fx_find(struct wlr_vk_renderer *renderer,
-		struct wlr_output *output) {
-	if (output == NULL) {
-		return NULL;
-	}
-	struct wlr_addon *addon = wlr_addon_find(&output->addons, output,
-		&fx_addon_impl);
-	if (addon == NULL) {
-		return NULL;
-	}
-	struct wlr_vk_fx *fx = get_fx(addon);
-	return fx->renderer == renderer ? fx : NULL;
 }
 
 static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
@@ -1397,11 +1415,14 @@ static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 		return NULL;
 	}
 	fx->renderer = renderer;
+	fx->output = output;
 	fx->width = width;
 	fx->height = height;
-	// Initialized before anything can fail, so that fx_destroy() always has an
-	// addon to remove
+	// Initialized before anything can fail, so that fx_destroy() always has
+	// an addon and a listener to remove
 	wlr_addon_init(&fx->addon, &output->addons, output, &fx_addon_impl);
+	fx->output_frame.notify = fx_handle_output_frame;
+	wl_signal_add(&output->events.frame, &fx->output_frame);
 
 	if (!fx_setup(fx)) {
 		wlr_log(WLR_ERROR, "Failed to set up the effects of output '%s'",

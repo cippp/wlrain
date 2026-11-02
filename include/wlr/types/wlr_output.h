@@ -708,6 +708,11 @@ struct wlr_frame_stats {
 	uint64_t blur_zero_radius;
 	uint64_t shadow_no_node;
 	uint64_t corner_no_round;
+	/* Bytes of effect images the renderer currently holds for this output. The
+	 * images are allocated on the first effect that needs them and released
+	 * when nothing asks for them for a while (see the renderers' fx code), so
+	 * this is the number a test watches to see them go back. */
+	size_t fx_bytes;
 };
 
 struct wlr_frame_stats *wlr_output_frame_stats(struct wlr_output *output);
