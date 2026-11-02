@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <tracy/TracyC.h>
 #include <wlr/render/vulkan.h>
 #include <wlr/util/log.h>
@@ -178,11 +177,112 @@ void wlr_vk_tracy_gpu_context_collect(struct tracy_gpu_context *ctx) {
 	TRACY_ZONE_END(collect_ctx);
 }
 
+/* Reads "now" on the device's timestamp counter: an empty command buffer with
+ * a single timestamp, submitted and waited for. This runs once, when the
+ * renderer is created, so the wait is not in any frame. */
+static bool tracy_vk_read_gpu_time(struct wlr_vk_device *dev, int64_t *gpu_time) {
+	bool ok = false;
+	VkCommandPool pool = VK_NULL_HANDLE;
+	VkCommandBuffer cb = VK_NULL_HANDLE;
+	VkQueryPool queries = VK_NULL_HANDLE;
+	VkFence fence = VK_NULL_HANDLE;
+
+	const VkCommandPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+		.queueFamilyIndex = dev->queue_family,
+	};
+	if (vkCreateCommandPool(dev->dev, &pool_info, NULL, &pool) != VK_SUCCESS) {
+		goto out;
+	}
+
+	const VkCommandBufferAllocateInfo cb_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+	if (vkAllocateCommandBuffers(dev->dev, &cb_info, &cb) != VK_SUCCESS) {
+		goto out;
+	}
+
+	const VkQueryPoolCreateInfo query_info = {
+		.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+		.queryType = VK_QUERY_TYPE_TIMESTAMP,
+		.queryCount = 1,
+	};
+	if (vkCreateQueryPool(dev->dev, &query_info, NULL, &queries) != VK_SUCCESS) {
+		goto out;
+	}
+
+	const VkCommandBufferBeginInfo begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	if (vkBeginCommandBuffer(cb, &begin) != VK_SUCCESS) {
+		goto out;
+	}
+	vkCmdResetQueryPool(cb, queries, 0, 1);
+	vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 0);
+	if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
+		goto out;
+	}
+
+	const VkFenceCreateInfo fence_info = {
+		.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+	};
+	if (vkCreateFence(dev->dev, &fence_info, NULL, &fence) != VK_SUCCESS) {
+		goto out;
+	}
+
+	const VkSubmitInfo submit = {
+		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+		.commandBufferCount = 1,
+		.pCommandBuffers = &cb,
+	};
+	if (vkQueueSubmit(dev->queue, 1, &submit, fence) != VK_SUCCESS) {
+		goto out;
+	}
+	if (vkWaitForFences(dev->dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+		goto out;
+	}
+
+	uint64_t value = 0;
+	if (vkGetQueryPoolResults(dev->dev, queries, 0, 1, sizeof(value), &value,
+			sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+		goto out;
+	}
+
+	*gpu_time = (int64_t)value;
+	ok = true;
+
+out:
+	if (fence != VK_NULL_HANDLE) {
+		vkDestroyFence(dev->dev, fence, NULL);
+	}
+	if (cb != VK_NULL_HANDLE) {
+		vkFreeCommandBuffers(dev->dev, pool, 1, &cb);
+	}
+	if (queries != VK_NULL_HANDLE) {
+		vkDestroyQueryPool(dev->dev, queries, NULL);
+	}
+	if (pool != VK_NULL_HANDLE) {
+		vkDestroyCommandPool(dev->dev, pool, NULL);
+	}
+	return ok;
+}
+
 struct tracy_gpu_context *wlr_vk_tracy_gpu_context_new(
 		struct wlr_vk_renderer *renderer) {
 	struct wlr_vk_device *dev = renderer->dev;
 	if (dev == NULL || dev->timestamp_valid_bits == 0 || dev->timestamp_period <= 0) {
-		wlr_log(WLR_INFO, "Tracy: timestamps unavailable, GPU zones disabled");
+		// The numbers, not just "unavailable": a driver that reports a period of
+		// 0 or no valid bits is the whole reason there are no GPU zones, and the
+		// reader of a trace with an empty GPU track has no other way to see it
+		wlr_log(WLR_INFO, "Tracy: GPU zones disabled by the device "
+			"(timestampValidBits=%u, timestampPeriod=%f)",
+			dev == NULL ? 0 : dev->timestamp_valid_bits,
+			dev == NULL ? 0 : dev->timestamp_period);
 		return NULL;
 	}
 
@@ -211,14 +311,18 @@ struct tracy_gpu_context *wlr_vk_tracy_gpu_context_new(
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(dev->phdev, &props);
 
-	// The base of the GPU timeline. The device's timestamps are its own
-	// monotonic counter, so the CPU clock is the closest thing to it that can be
-	// read without submitting work; Tracy only uses the value to align the two
-	// timelines, and every zone carries an absolute timestamp anyway.
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	const int64_t gpu_time = (int64_t)((now.tv_sec * 1000000000.0 +
-		now.tv_nsec) / data->period);
+	// The base of the GPU timeline has to be the device's own counter, read from
+	// the device: the GPU clock and CLOCK_MONOTONIC share no origin, so a value
+	// derived from the CPU clock puts every zone at a time the device never
+	// had, outside the frame it was recorded in. A trace like that keeps the
+	// timestamps and exports no zones at all, which is how this was found.
+	int64_t gpu_time = 0;
+	if (!tracy_vk_read_gpu_time(dev, &gpu_time)) {
+		wlr_log(WLR_INFO, "Tracy: cannot read the GPU clock, zones disabled");
+		vkDestroyQueryPool(dev->dev, data->pool, NULL);
+		free(data);
+		return NULL;
+	}
 
 	const struct ___tracy_gpu_new_context_data new_ctx = {
 		.context = data->context_id,
