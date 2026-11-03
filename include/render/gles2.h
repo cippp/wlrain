@@ -290,6 +290,11 @@ struct wlr_gles2_render_pass {
 	uint64_t signal_point;
 };
 
+/* True when the pass was started by a GLES2 renderer. The effect-program API
+ * (wlr_fx_*) is GLES2-only, so a pass from another renderer has to be refused
+ * rather than read as this one - see design-decisions/renderer-divergences.md. */
+bool is_gles2_render_pass(const struct wlr_render_pass *render_pass);
+
 bool is_gles2_pixel_format_supported(const struct wlr_gles2_renderer *renderer,
 	const struct wlr_gles2_pixel_format *format);
 const struct wlr_gles2_pixel_format *get_gles2_format_from_drm(uint32_t fmt);

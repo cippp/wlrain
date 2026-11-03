@@ -16,6 +16,7 @@
 #include <stdio.h>
 
 #include <wlr/render/fx_effect.h>
+#include <wlr/render/interface.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_scene.h>
 
@@ -142,6 +143,25 @@ int main(void) {
 	wlr_scene_node_set_animation(&rect->node, FX_SLOT_BORDER_EFFECT, shader, &parameters);
 	wlr_scene_node_destroy(&rect->node);
 	wlr_scene_node_destroy(&transient->node);
+
+	// The program and animation API is GLES2-only. A pass from another renderer
+	// (impossible to build here without a Vulkan device, but the type is what it
+	// is) has to be refused: taking it for a GLES2 pass reads its renderer as the
+	// GLES2 buffer's, and the slots below would draw through it. The assertion
+	// that matters is that nothing crashes and get_render_pass says no.
+	static const struct wlr_render_pass_impl foreign_impl;
+	struct wlr_render_pass foreign = { .impl = &foreign_impl };
+	assert(wlr_fx_get_render_pass(NULL) == NULL);
+	assert(wlr_fx_get_render_pass(&foreign) == NULL);
+
+	struct wlr_scene_rect *animated = wlr_scene_rect_create(&fx.scene->tree,
+		16, 16, (const float[4]){0.0f, 0.0f, 1.0f, 1.0f});
+	assert(animated != NULL);
+	wlr_scene_node_set_animation(&animated->node, FX_SLOT_WINDOW, shader, &parameters);
+	wlr_fx_render_pass_end_animation(&foreign, fx.scene_output);
+	wlr_fx_render_pass_apply_effect(&foreign, shader, &parameters,
+		&(struct wlr_box){0, 0, 16, 16});
+	wlr_scene_node_destroy(&animated->node);
 
 	wlr_fx_effect_shader_unref(shader);
 	wlr_egl_unset_current(egl);

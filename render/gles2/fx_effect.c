@@ -256,6 +256,12 @@ struct wlr_gles2_renderer *wlr_fx_get_renderer(struct wlr_renderer *wlr_renderer
 }
 
 struct wlr_gles2_render_pass *wlr_fx_get_render_pass(struct wlr_render_pass *render_pass) {
+	// A pass from another renderer is not this struct: reading it would take
+	// the Vulkan pass' renderer as the GLES2 buffer's (the animation API is
+	// GLES2-only, see design-decisions/renderer-divergences.md)
+	if (!is_gles2_render_pass(render_pass)) {
+		return NULL;
+	}
 	struct wlr_gles2_render_pass *pass = wl_container_of(render_pass, pass, base);
 	return pass;
 }
@@ -334,7 +340,10 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		struct wlr_fx_effect_shader *shader,
 		const struct fx_animation_parameters *params,
 		const struct wlr_box *box) {
-	struct wlr_gles2_render_pass *pass = wl_container_of(wlr_pass, pass, base);
+	struct wlr_gles2_render_pass *pass = wlr_fx_get_render_pass(wlr_pass);
+	if (pass == NULL || shader == NULL) {
+		return;
+	}
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	int buf_w = pass->buffer->buffer->width;
 	int buf_h = pass->buffer->buffer->height;
