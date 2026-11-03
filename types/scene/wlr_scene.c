@@ -3086,6 +3086,56 @@ static bool scene_output_has_blur(struct wlr_scene_output *scene_output,
 	return false;
 }
 
+// The pixels a blur node reads out of the pass' buffer, in buffer coordinates:
+// its box expanded by the sampling size, which is what the chain samples.
+// A blur reads the content below it, and it does not stop at its own edges: an
+// opaque node above the blur (the window's border, say) culls the background
+// from exactly the area the blur samples, and the buffer then still holds the
+// previous frame's content there. That content depends on where the nodes were
+// on earlier frames, so the same state reached along two routes blurred 1 LSB
+// apart - sometimes, as the stale pixels only sometimes land under the chain.
+static void scene_output_blur_read_region(struct wlr_scene_output *scene_output,
+		struct render_list_entry *render_list, int list_len,
+		struct render_data *render_data, pixman_region32_t *region) {
+	struct blur_data *blur_data = &scene_output->scene->blur_data;
+
+	pixman_region32_clear(region);
+
+	for (int i = 0; i < list_len; i++) {
+		struct wlr_scene_node *node = render_list[i].node;
+		if (!node->enabled) {
+			continue;
+		}
+
+		struct blur_data data;
+		switch (node->type) {
+		case WLR_SCENE_NODE_BLUR:
+			data = blur_data_apply_strength(blur_data,
+				wlr_scene_blur_from_node(node)->strength);
+			break;
+		case WLR_SCENE_NODE_OPTIMIZED_BLUR:
+			data = *blur_data;
+			break;
+		default:
+			continue;
+		}
+		if (!is_scene_blur_enabled(&data)) {
+			continue;
+		}
+		int sample_size = blur_data_calc_size(&data);
+
+		pixman_region32_t read;
+		pixman_region32_init(&read);
+		pixman_region32_copy(&read, &node->visible);
+		pixman_region32_translate(&read, -render_data->logical.x,
+			-render_data->logical.y);
+		logical_to_buffer_coords(&read, render_data, false);
+		wlr_region_expand(&read, &read, sample_size);
+		pixman_region32_union(region, region, &read);
+		pixman_region32_fini(&read);
+	}
+}
+
 static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_output,
 		struct render_list_entry *render_list, int list_len,
 		struct render_data *render_data, struct wlr_output_state *state,
@@ -3539,6 +3589,20 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 			// reintersect with the damage because we never want to render
 			// outside of the damage region
 			pixman_region32_intersect(&background, &background, &render_data.damage);
+		}
+
+		// A blur node samples the buffer, so the pixels it reads are visible
+		// in the result even when an opaque node covers them: the culled ones
+		// have to be composed again, or the blur reads what the buffer held
+		// before.
+		if (render_data.has_blur) {
+			pixman_region32_t read;
+			pixman_region32_init(&read);
+			scene_output_blur_read_region(scene_output, list_data, list_len,
+				&render_data, &read);
+			pixman_region32_intersect(&read, &read, &render_data.damage);
+			pixman_region32_union(&background, &background, &read);
+			pixman_region32_fini(&read);
 		}
 	}
 
