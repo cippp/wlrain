@@ -113,6 +113,28 @@ test(
 	args: files('abi-expected.txt'),
 )
 
+# ext-background-effect-v1 as a client sees it: seven conformance cases over a
+# socketpair, no compositor and no renderer (docs/plan-fx-test.md F2b). It needs
+# the generated client header and its own copy of the interface code — the way
+# examples/ does it — and it cannot be built with the effects out, because the
+# protocol is not generated then.
+if fx_enabled
+	wayland_client_dep = dependency('wayland-client', required: false,
+		disabler: true)
+	test(
+		'ext_background_effect',
+		executable(
+			'test-ext-background-effect',
+			[
+				'test_ext_background_effect.c',
+				protocols_code['ext-background-effect-v1'],
+				protocols_client_header['ext-background-effect-v1'],
+			],
+			dependencies: [wlroots, wayland_client_dep],
+		),
+	)
+endif
+
 # The compatibility shim's only justification (scenefx-compat-shim.md): a
 # consumer written for scenefx, built through the shim's headers. A rename of a
 # canonical symbol that the shim does not follow fails this at compile time.
