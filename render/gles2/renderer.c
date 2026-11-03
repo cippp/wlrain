@@ -230,10 +230,12 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 		destroy_buffer(buffer);
 	}
 
+#ifdef WLR_HAS_FX
 	struct wlr_gles2_fx_buffers *fx_buffers, *fx_buffers_tmp;
 	wl_list_for_each_safe(fx_buffers, fx_buffers_tmp, &renderer->fx_buffers, link) {
 		wlr_gles2_fx_buffers_destroy(fx_buffers);
 	}
+#endif
 
 	push_gles2_debug(renderer);
 	glDeleteProgram(renderer->shaders.quad.program);

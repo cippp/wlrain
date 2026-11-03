@@ -1059,6 +1059,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	}
 }
 
+#ifdef WLR_HAS_FX
+
 static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 		const struct wlr_blur_options *options, struct wlr_output *output) {
 	vulkan_fx_add_blur(get_render_pass(wlr_pass), options, output);
@@ -1079,6 +1081,30 @@ static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_output *output) {
 	vulkan_fx_restore_region(get_render_pass(wlr_pass), region, output);
 }
+
+#else
+
+/* Effects built out (-Dfx=disabled): the entry points still exist, so the pass
+ * interface is identical, and drawing one does nothing. */
+
+static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
+}
+
+static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
+	return false;
+}
+
+static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+}
+
+static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+}
+
+#endif
 
 static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 #ifdef TRACY_ENABLE

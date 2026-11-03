@@ -11,7 +11,6 @@ wlr_files += files(
 	'drm_format_set.c',
 	'drm_syncobj_merger.c',
 	'drm_syncobj.c',
-	'fx_blur.c',
 	'pass.c',
 	'pixel_format.c',
 	'pixel_format_table.c',
@@ -26,6 +25,12 @@ gen_pixel_format = [
 		command: [files('gen_pixel_format.sh'), files('pixel_format_table.c')],
 	)
 ]
+
+if fx_enabled
+	wlr_files += files('fx_blur.c')
+else
+	wlr_files += files('fx_disabled.c')
+endif
 
 has_dma_buf_import_sync_file = cc.has_header('linux/dma-buf.h') and cc.has_define(
 	'DMA_BUF_IOCTL_IMPORT_SYNC_FILE',

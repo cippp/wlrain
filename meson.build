@@ -98,6 +98,18 @@ features = {
 	'session': false,
 	'icc-profile': false,
 }
+fx_enabled = get_option('fx').enabled()
+if get_option('fx_scenefx_compat') and (not fx_enabled)
+	error('fx_scenefx_compat=true needs fx enabled: the shim maps the effect API')
+endif
+# A compile-time gate for the effect code only: the public headers, the struct
+# layouts and the entry points are the same in both configurations (the entry
+# points become no-ops), so a compositor built once runs against either build.
+# See docs/design-decisions/fx-build-option.md.
+if fx_enabled
+	add_project_arguments('-DWLR_HAS_FX', language: 'c')
+endif
+
 internal_features = {
 	'xcb-errors': false,
 	'egl': false,
@@ -183,7 +195,11 @@ lib_wlr = library(
 	link_depends: symbols_file,
 )
 
-wlr_vars = {}
+wlr_vars = {
+	# Not a feature of the base library like a renderer or a backend: it says
+	# whether the effect code was compiled in (see the fx build option).
+	'have_fx': fx_enabled.to_string(),
+}
 foreach name, have : features
 	wlr_vars += { 'have_' + name.underscorify(): have.to_string() }
 endforeach
