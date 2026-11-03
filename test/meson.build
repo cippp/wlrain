@@ -113,7 +113,9 @@ test(
 		'test-fx-effect',
 		'test_fx_effect.c',
 		'render_fixture.c',
-		dependencies: wlroots,
+		# The extents and damage of an animated node are internal symbols
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
 		include_directories: wlr_inc,
 	),
 )

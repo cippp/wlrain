@@ -15,6 +15,7 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/log.h>
+#include "types/wlr_scene.h"
 
 struct fx_slot_internal {
 	unsigned slot;
@@ -94,6 +95,9 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 			wlr_addon_finish(&state->addon);
 			fx_node_state_destroy(state);
 		}
+		// The node may have grown past its box (parameters.expand) and does
+		// not now: what was drawn out there has to be repainted.
+		scene_node_damage_extents(node);
 		return;
 	}
 
@@ -128,6 +132,11 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 		}
 	}
 	wl_list_insert(before, &slot_entry->link);
+
+	// A slot can draw outside the node's box (parameters.expand), and the scene
+	// has to damage that area too: it asks the slots for it (see
+	// wlr_scene_node_animation_expand()).
+	scene_node_damage_extents(node);
 }
 
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
@@ -140,6 +149,8 @@ void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
 	}
 	wlr_addon_finish(&state->addon);
 	fx_node_state_destroy(state);
+
+	scene_node_damage_extents(node);
 }
 
 struct fx_effect_requirements wlr_scene_node_effect_requirements(struct wlr_scene_node *node) {

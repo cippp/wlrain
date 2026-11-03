@@ -4,6 +4,7 @@
 #include <wlr/backend.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/drm_syncobj.h>
+#include <wlr/render/fx_effect.h>
 #include <wlr/render/tracy.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_color_management_v1.h>
@@ -79,6 +80,22 @@ static void scene_node_invalidate_bounding_box(struct wlr_scene_node *node) {
 	if (node->parent && node->parent->bounding_box_valid) {
 		scene_node_invalidate_bounding_box(&node->parent->node);
 	}
+}
+
+// What the node's effect programs draw outside its own box, on all four sides:
+// a slot can grow over the edges (see wlr_scene_node_animation_expand()). The
+// damage, the visibility and the hit testing use the grown box; drawing keeps
+// the node's own, or the texture would be stretched.
+static void scene_node_grow_box_by_animation(struct wlr_scene_node *node,
+		struct wlr_box *box) {
+	int expand = wlr_scene_node_animation_expand(node);
+	if (expand <= 0) {
+		return;
+	}
+	box->x -= expand;
+	box->y -= expand;
+	box->width += 2 * expand;
+	box->height += 2 * expand;
 }
 
 static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
@@ -170,6 +187,7 @@ bool scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box) {
 	if (!scene_node_get_bounding_box(node, box)) {
 		return false;
 	}
+	scene_node_grow_box_by_animation(node, box);
 	box->x += lx;
 	box->y += ly;
 	return true;
@@ -323,6 +341,7 @@ static bool _scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box
 
 	struct wlr_box bounding_box;
 	scene_node_get_bounding_box(node, &bounding_box);
+	scene_node_grow_box_by_animation(node, &bounding_box);
 	bounding_box.x += lx;
 	bounding_box.y += ly;
 
@@ -745,8 +764,13 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 
 	pixman_region32_subtract(&node->visible, &node->visible, data->update_region);
 	pixman_region32_union(&node->visible, &node->visible, data->visible);
+
+	// A node an effect grows past is visible, and so damaged, over the grown
+	// box as well
+	struct wlr_box visible_box = box;
+	scene_node_grow_box_by_animation(node, &visible_box);
 	pixman_region32_intersect_rect(&node->visible, &node->visible,
-		lx, ly, box.width, box.height);
+		visible_box.x, visible_box.y, visible_box.width, visible_box.height);
 
 	if (data->calculate_visibility) {
 		pixman_region32_t opaque;
@@ -801,7 +825,11 @@ static void scene_node_boundary_region(struct wlr_scene_node *node,
 
 	int width, height;
 	scene_node_get_size(node, &width, &height);
-	pixman_region32_union_rect(visible, visible, x, y, width, height);
+
+	struct wlr_box box = { .x = x, .y = y, .width = width, .height = height };
+	scene_node_grow_box_by_animation(node, &box);
+	pixman_region32_union_rect(visible, visible, box.x, box.y,
+		box.width, box.height);
 }
 
 static void scene_update_region(struct wlr_scene *scene,
@@ -913,6 +941,13 @@ static void scene_node_update(struct wlr_scene_node *node,
 	scene_node_visibility(node, damage);
 	scene_damage_outputs(scene, damage);
 	pixman_region32_fini(damage);
+}
+
+void scene_node_damage_extents(struct wlr_scene_node *node) {
+	// The node itself did not move or change size, so nothing is known to have
+	// changed: the old region comes from node->visible and the new one from the
+	// boundary of where the node now reaches.
+	scene_node_update(node, NULL);
 }
 
 struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
