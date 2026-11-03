@@ -9,6 +9,7 @@
 
 struct wlr_ext_background_effect_surface_v1 {
 	struct wl_resource *resource;
+	struct wlr_surface *surface;
 	struct wlr_addon addon;
 	struct wlr_surface_synced synced;
 	struct wlr_ext_background_effect_surface_v1_state pending, current;
@@ -80,10 +81,21 @@ static void surface_synced_finish_state(void *_state) {
 }
 
 static void surface_synced_move_state(void *_dst, void *_src) {
+	// The synced state is moved from pending into current, so _dst is current
+	struct wlr_ext_background_effect_surface_v1 *surface =
+		wl_container_of(_dst, surface, current);
 	struct wlr_ext_background_effect_surface_v1_state *dst = _dst;
 	struct wlr_ext_background_effect_surface_v1_state *src = _src;
 
 	pixman_region32_copy(&dst->blur_region, &src->blur_region);
+
+	// set_blur_region: "The blur region is specified in the surface-local
+	// coordinates, and clipped by the compositor to the surface size." The
+	// buffer of this commit is already in `current`, so the size is the one the
+	// region was committed with; a surface without a buffer has no area to blur.
+	pixman_region32_intersect_rect(&dst->blur_region, &dst->blur_region,
+		0, 0, surface->surface->current.width,
+		surface->surface->current.height);
 }
 
 static const struct wlr_surface_synced_impl surface_synced_impl = {
@@ -137,6 +149,7 @@ static void manager_handle_get_background_effect(struct wl_client *client,
 		wl_resource_post_no_memory(manager_resource);
 		return;
 	}
+	surface->surface = wlr_surface;
 
 	if (!wlr_surface_synced_init(&surface->synced, wlr_surface, &surface_synced_impl,
 			&surface->pending, &surface->current)) {
