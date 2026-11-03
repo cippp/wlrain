@@ -138,6 +138,17 @@ int main(void) {
 	wlr_scene_node_set_animation(&rect->node, FX_ANIMATION_SLOTS, shader, NULL);
 	assert(!wlr_scene_node_effect_requirements(&rect->node).persistent);
 
+	// Clearing takes every slot at once, whatever their kind; nothing of the
+	// node's own is touched.
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_WINDOW, shader, &parameters);
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_DRAG, shader, &parameters);
+	assert(wlr_scene_node_effect_requirements(&rect->node).persistent);
+	wlr_scene_node_clear_animations(&rect->node);
+	assert(!wlr_scene_node_effect_requirements(&rect->node).persistent);
+	assert(!wlr_scene_node_effect_requirements(&rect->node).in_place);
+	assert(wlr_scene_node_animation_expand(&rect->node) == 0);
+	assert(rect->node.data == compositor_data);
+
 	// Destroying a node with a slot still bound frees the slot through the
 	// node's addons: a leak checker reports it if that stops happening.
 	wlr_scene_node_set_animation(&rect->node, FX_SLOT_BORDER_EFFECT, shader, &parameters);

@@ -116,18 +116,44 @@ static bool test_reads(struct render_fixture *fx) {
 	return ok;
 }
 
-static bool test_render_animation(struct render_fixture *fx) {
-	struct wlr_fx_effect_shader *shader = wlr_fx_effect_shader_create(
-		fx->renderer, FX_EFFECT_WINDOW,
-		"vec4 window(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }",
-		"render");
-	if (shader == NULL) {
-		fprintf(stderr, "effects: window program did not compile\n");
+/* The colour at (x, y) of a submitted buffer, as 0x00RRGGBB. */
+static bool buffer_pixel(struct render_fixture *fx, struct wlr_buffer *buffer,
+		int x, int y, uint32_t *out) {
+	struct wlr_texture *texture = wlr_texture_from_buffer(fx->renderer, buffer);
+	if (texture == NULL) {
 		return false;
 	}
-	struct fx_animation_parameters parameters = {0};
 
-	/* Draw to a buffer via a render pass, apply the effect, submit. */
+	uint32_t format = wlr_texture_preferred_read_format(texture);
+	size_t bpp = (format == DRM_FORMAT_BGR888 || format == DRM_FORMAT_RGB888)
+		? 3 : 4;
+	size_t stride = (size_t)buffer->width * bpp;
+	unsigned char *data = calloc(1, stride * buffer->height);
+	if (data == NULL) {
+		wlr_texture_destroy(texture);
+		return false;
+	}
+
+	bool ok = wlr_texture_read_pixels(texture,
+		&(struct wlr_texture_read_pixels_options) {
+			.data = data,
+			.format = format,
+			.stride = stride,
+			.src_box = {0, 0, buffer->width, buffer->height},
+		});
+	wlr_texture_destroy(texture);
+	if (ok) {
+		const unsigned char *px = data + (size_t)y * stride + (size_t)x * bpp;
+		*out = ((uint32_t)px[0] << 16) | ((uint32_t)px[1] << 8) | px[2];
+	}
+	free(data);
+	return ok;
+}
+
+/* Fills a 32x32 buffer with magenta, runs @shader over all of it (none when
+ * NULL), and reports the colour at its centre. */
+static bool render_magenta_with(struct render_fixture *fx,
+		struct wlr_fx_effect_shader *shader, uint32_t *out) {
 	int w = 32, h = 32;
 	const struct wlr_drm_format *fmt =
 		wlr_drm_format_set_get(wlr_renderer_get_texture_formats(fx->renderer,
@@ -137,7 +163,6 @@ static bool test_render_animation(struct render_fixture *fx) {
 		buffer = wlr_allocator_create_buffer(fx->allocator, w, h, fmt);
 	}
 	if (buffer == NULL) {
-		wlr_fx_effect_shader_unref(shader);
 		return false;
 	}
 
@@ -145,25 +170,72 @@ static bool test_render_animation(struct render_fixture *fx) {
 		fx->renderer, buffer, NULL);
 	if (pass == NULL) {
 		wlr_buffer_drop(buffer);
-		wlr_fx_effect_shader_unref(shader);
 		return false;
 	}
 
-	/* Draw a magenta rect in the middle. */
-	struct wlr_box box = {8, 8, 16, 16};
+	struct wlr_box box = {0, 0, w, h};
 	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
 		.box = box,
 		.color = {1.0f, 0.0f, 1.0f, 1.0f},
 		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
 	});
 
-	/* Apply the effect over the same box. */
+	if (shader != NULL) {
+		struct fx_animation_parameters parameters = {0};
 		wlr_fx_render_pass_apply_effect(pass, shader, &parameters, &box);
+	}
 
-	bool ok = wlr_render_pass_submit(pass);
-
+	bool ok = wlr_render_pass_submit(pass) &&
+		buffer_pixel(fx, buffer, w / 2, h / 2, out);
 	wlr_buffer_drop(buffer);
+	return ok;
+}
+
+static bool test_render_animation(struct render_fixture *fx) {
+	bool ok = true;
+
+	// Without an effect the buffer is what the pass drew: this is the control
+	// that makes the two below mean something.
+	uint32_t px = 0;
+	if (!render_magenta_with(fx, NULL, &px) || px != 0x00FF00FF) {
+		fprintf(stderr, "effects: the pass did not leave magenta (0x%06x)\n", px);
+		ok = false;
+	}
+
+	// The effect replaces what is under it. A no-op apply_effect leaves the
+	// magenta there, so this pixel is what says the program ran.
+	struct wlr_fx_effect_shader *shader = wlr_fx_effect_shader_create(
+		fx->renderer, FX_EFFECT_WINDOW,
+		"vec4 window(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }",
+		"render");
+	if (shader == NULL) {
+		fprintf(stderr, "effects: window program did not compile\n");
+		return false;
+	}
+	if (!render_magenta_with(fx, shader, &px) || px != 0x0000FF00) {
+		fprintf(stderr, "effects: the effect did not draw over the buffer "
+			"(0x%06x, expected 0x0000ff00)\n", px);
+		ok = false;
+	}
 	wlr_fx_effect_shader_unref(shader);
+
+	// ...and umbriel_sample() reads the buffer, not a cleared one: an identity
+	// program has to give the magenta back.
+	struct wlr_fx_effect_shader *identity = wlr_fx_effect_shader_create(
+		fx->renderer, FX_EFFECT_WINDOW,
+		"vec4 window(vec2 uv) { return umbriel_sample(uv); }",
+		"identity");
+	if (identity == NULL) {
+		fprintf(stderr, "effects: identity program did not compile\n");
+		return false;
+	}
+	if (!render_magenta_with(fx, identity, &px) || px != 0x00FF00FF) {
+		fprintf(stderr, "effects: umbriel_sample() did not read the buffer "
+			"(0x%06x, expected 0x00ff00ff)\n", px);
+		ok = false;
+	}
+	wlr_fx_effect_shader_unref(identity);
+
 	return ok;
 }
 
