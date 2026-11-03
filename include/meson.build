@@ -29,6 +29,14 @@ install_subdir('wlr',
 	exclude_files: exclude_files,
 )
 
+# The compatibility shim: names only, and installed only when asked for
+# (docs/design-decisions/scenefx-compat-shim.md).
+if get_option('fx_scenefx_compat')
+	install_subdir('scenefx',
+		install_dir: get_option('includedir') / versioned_name,
+	)
+endif
+
 foreach name, have : internal_features
 	internal_config.set10('HAVE_' + name.underscorify().to_upper(), have)
 endforeach

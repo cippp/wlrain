@@ -113,6 +113,20 @@ test(
 	args: files('abi-expected.txt'),
 )
 
+# The compatibility shim's only justification (scenefx-compat-shim.md): a
+# consumer written for scenefx, built through the shim's headers. A rename of a
+# canonical symbol that the shim does not follow fails this at compile time.
+if get_option('fx_scenefx_compat')
+	test(
+		'scenefx_compat',
+		executable(
+			'test-scenefx-compat',
+			'scenefx_compat.c',
+			dependencies: wlroots,
+		),
+	)
+endif
+
 test(
 	'fx_effect',
 	executable(
