@@ -167,7 +167,8 @@ struct wlr_renderer *wlr_fx_renderer_create_with_drm_fd(int drm_fd);
 struct wlr_renderer *wlr_fx_renderer_create(struct wlr_egl *egl);
 /* The GLES2 renderer behind a wlr_renderer; asserts the renderer is GLES2. */
 struct wlr_gles2_renderer *wlr_fx_get_renderer(struct wlr_renderer *wlr_renderer);
-/* The GLES2 render pass behind a wlr render pass. */
+/* The GLES2 render pass behind a wlr render pass; NULL for a pass that another
+ * renderer started (the program and animation API exists on GLES2 only). */
 struct wlr_gles2_render_pass *wlr_fx_get_render_pass(struct wlr_render_pass *render_pass);
 
 /* ---- Scene nodes ---- */
@@ -208,7 +209,9 @@ void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_outpu
 /* Apply animation effects (slots on scene nodes) to the render pass buffer.
  * Called after all scene content has been rendered but before
  * wlr_render_pass_submit. Walks the scene tree for @scene_output, finds nodes
- * with animation slots, and draws their effect programs over their regions. */
+ * with animation slots, and draws their effect programs over their regions.
+ * Does nothing on a renderer that is not GLES2: the effects have no Vulkan
+ * implementation (see design-decisions/renderer-divergences.md). */
 void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
 		struct wlr_scene_output *scene_output);
 
