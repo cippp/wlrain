@@ -7,6 +7,11 @@ struct wlr_scene *scene_node_get_root(struct wlr_scene_node *node);
 
 bool scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box);
 
+/* Re-damage a node whose extents changed while its geometry did not: a slot
+ * with an `expand` was added, changed or removed (see
+ * wlr_scene_node_animation_expand()). */
+void scene_node_damage_extents(struct wlr_scene_node *node);
+
 void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height);
 
 typedef bool (*scene_node_box_iterator_func_t)(struct wlr_scene_node *node,

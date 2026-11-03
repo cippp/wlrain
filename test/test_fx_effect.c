@@ -22,6 +22,7 @@
 
 #include "render/egl.h"
 #include "render_fixture.h"
+#include "types/wlr_scene.h"
 
 static const char *source_reads_progress =
 	"vec4 window(vec2 uv) {\n"
@@ -44,6 +45,84 @@ static const char *source_wrong_kind =
 	"vec4 animation(vec2 uv) {\n"
 	"  return vec4(1.0);\n"
 	"}\n";
+
+static bool box_is(const struct wlr_box *box, int x, int y, int width, int height) {
+	return box->x == x && box->y == y && box->width == width &&
+		box->height == height;
+}
+
+/* A slot can draw past the node's box, and the scene has to cover that: the
+ * node's extents grow with `expand`, and a frame after the slot is added or
+ * removed asks for the grown area, not only for the box. */
+static bool test_animation_expand(struct render_fixture *fx,
+		struct wlr_fx_effect_shader *shader) {
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fx->scene->tree,
+		16, 16, (const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(rect != NULL);
+	wlr_scene_node_set_position(&rect->node, 20, 20);
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	// Consume the damage of the setup, so the next frame's is the change.
+	assert(render_fixture_frame_damage(fx, &damage));
+
+	bool ok = true;
+	struct wlr_box extents;
+	assert(scene_node_get_extents(&rect->node, &extents));
+	if (!box_is(&extents, 20, 20, 16, 16)) {
+		fprintf(stderr, "fx_effect: the node's extents are %dx%d+%d+%d without "
+			"a slot\n", extents.width, extents.height, extents.x, extents.y);
+		ok = false;
+	}
+
+	struct fx_animation_parameters parameters = {0};
+	parameters.expand = 6;
+	wlr_scene_node_set_animation(&rect->node, FX_SLOT_WINDOW, shader, &parameters);
+
+	extents = (struct wlr_box){0};
+	if (!scene_node_get_extents(&rect->node, &extents) ||
+			!box_is(&extents, 14, 14, 28, 28)) {
+		fprintf(stderr, "fx_effect: a slot with expand 6 did not grow the "
+			"extents (%dx%d+%d+%d, expected 28x28+14+14)\n",
+			extents.width, extents.height, extents.x, extents.y);
+		ok = false;
+	}
+
+	if (!render_fixture_frame_damage(fx, &damage)) {
+		fprintf(stderr, "fx_effect: the frame did not commit\n");
+		return false;
+	}
+	// 14,14 is outside the node's box and inside what the effect may draw.
+	if (!pixman_region32_contains_point(&damage, 15, 15, NULL) ||
+			!pixman_region32_contains_point(&damage, 41, 41, NULL)) {
+		fprintf(stderr, "fx_effect: adding the slot did not damage the grown "
+			"area\n");
+		ok = false;
+	}
+
+	// And taking it out again has to repaint what it drew out there.
+	wlr_scene_node_clear_animations(&rect->node);
+	extents = (struct wlr_box){0};
+	if (!scene_node_get_extents(&rect->node, &extents) ||
+			!box_is(&extents, 20, 20, 16, 16)) {
+		fprintf(stderr, "fx_effect: the extents did not shrink back (%dx%d+%d+%d)\n",
+			extents.width, extents.height, extents.x, extents.y);
+		ok = false;
+	}
+	if (!render_fixture_frame_damage(fx, &damage)) {
+		fprintf(stderr, "fx_effect: the frame did not commit\n");
+		return false;
+	}
+	if (!pixman_region32_contains_point(&damage, 15, 15, NULL)) {
+		fprintf(stderr, "fx_effect: removing the slot left the grown area "
+			"undamaged\n");
+		ok = false;
+	}
+
+	pixman_region32_fini(&damage);
+	wlr_scene_node_destroy(&rect->node);
+	return ok;
+}
 
 int main(void) {
 	struct render_fixture fx;
@@ -173,6 +252,13 @@ int main(void) {
 	wlr_fx_render_pass_apply_effect(&foreign, shader, &parameters,
 		&(struct wlr_box){0, 0, 16, 16});
 	wlr_scene_node_destroy(&animated->node);
+
+	if (!test_animation_expand(&fx, shader)) {
+		fprintf(stderr, "fx_effect: the animation expand is not in the scene\n");
+		wlr_fx_effect_shader_unref(shader);
+		render_fixture_fini(&fx);
+		return 1;
+	}
 
 	wlr_fx_effect_shader_unref(shader);
 	wlr_egl_unset_current(egl);
