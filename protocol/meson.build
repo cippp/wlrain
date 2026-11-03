@@ -85,6 +85,12 @@ protocols_code = {}
 protocols_server_header = {}
 protocols_client_header = {}
 foreach name, path : protocols
+	# The only effect protocol in the tree: with fx disabled it is not generated,
+	# so nothing can include its header (docs/design-decisions/fx-build-option.md)
+	if name == 'ext-background-effect-v1' and not fx_enabled
+		continue
+	endif
+
 	code = custom_target(
 		name.underscorify() + '_c',
 		input: path,

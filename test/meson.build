@@ -82,6 +82,12 @@ test(
 	),
 )
 
+# Tests of the effect code itself: not registered when it is built out
+# (-Dfx=disabled), because there is nothing to run them against. The tests
+# that only go through the scene and the pass interface stay in both
+# configurations.
+if fx_enabled
+
 test(
 	'fx',
 	executable(
@@ -185,6 +191,8 @@ test(
 	),
 	suite: ['property', 'gpu'],
 )
+
+endif
 
 # Not a `test`: renderer create/destroy cycles with descriptor counting, from
 # umbrielfx's tests/renderer.c. It needs a DRM render node and an EGL, so it is

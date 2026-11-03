@@ -15,7 +15,6 @@ wlr_files += files(
 	'output/state.c',
 	'output/swapchain.c',
 	'scene/drag_icon.c',
-	'scene/fx_effect.c',
 	'scene/subsurface_tree.c',
 	'scene/surface.c',
 	'scene/wlr_scene.c',
@@ -51,7 +50,6 @@ wlr_files += files(
 	'wlr_data_control_v1.c',
 	'wlr_drm.c',
 	'wlr_export_dmabuf_v1.c',
-	'wlr_ext_background_effect_v1.c',
 	'wlr_ext_data_control_v1.c',
 	'wlr_ext_foreign_toplevel_list_v1.c',
 	'wlr_ext_image_copy_capture_v1.c',
@@ -117,5 +115,12 @@ wlr_files += files(
 if features.get('drm-backend')
 	wlr_files += files(
 		'wlr_drm_lease_v1.c',
+	)
+endif
+
+if fx_enabled
+	wlr_files += files(
+		'scene/fx_effect.c',
+		'wlr_ext_background_effect_v1.c',
 	)
 endif

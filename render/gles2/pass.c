@@ -467,6 +467,8 @@ void wlr_gles2_render_pass_add_fx_texture(struct wlr_render_pass *wlr_pass,
 // copy is 1:1 and unblended: the destination pixels are replaced, not mixed.
 // Returns false when nothing was copied: what `dst` holds then is not defined,
 // so a caller that keeps the result (the optimized blur's cache) must drop it.
+#ifdef WLR_HAS_FX
+
 static bool render_pass_copy_region(struct wlr_render_pass *wlr_pass,
 		const pixman_region32_t *region, struct wlr_buffer *dst, struct wlr_buffer *src) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
@@ -855,6 +857,35 @@ static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
 	return fx_buffers->optimized_blur_valid;
 }
 
+#else
+
+/* Effects built out (-Dfx=disabled): the entry points still exist, so the pass
+ * interface is identical, and drawing one does nothing. A scene tree with no
+ * effect node never asks for them anyway. */
+
+static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
+		const struct wlr_box_shadow_options *options) {
+}
+
+static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_options *options, struct wlr_output *output) {
+}
+
+static bool render_pass_add_optimized_blur(struct wlr_render_pass *wlr_pass,
+		const struct wlr_blur_cache_options *options, struct wlr_output *output) {
+	return false;
+}
+
+static void render_pass_save_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+}
+
+static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
+		const pixman_region32_t *region, struct wlr_output *output) {
+}
+
+#endif
+
 static const char *reset_status_str(GLenum status) {
 	switch (status) {
 	case GL_GUILTY_CONTEXT_RESET_KHR:
@@ -915,6 +946,8 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 
 	return pass;
 }
+
+#ifdef WLR_HAS_FX
 
 static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 		const struct wlr_box_shadow_options *options) {
@@ -978,3 +1011,5 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 
 	pop_gles2_debug(renderer);
 }
+
+#endif

@@ -12,3 +12,7 @@ option('icc-profile', type: 'feature', value: 'auto', description: 'Enable suppo
 option('libliftoff', type: 'feature', value: 'auto', description: 'Enable support for libliftoff')
 option('tracy-profiler', type: 'boolean', value: false,
 	description: 'Enable Tracy profiler integration (TRACY_ENABLE)')
+option('fx', type: 'feature', value: 'enabled',
+	description: 'Build the visual effects (blur, shadow, corner radius, effect programs)')
+option('fx_scenefx_compat', type: 'boolean', value: false,
+	description: 'Install the scenefx compatibility headers (implies fx)')

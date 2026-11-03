@@ -37,7 +37,6 @@ glslang_version_info = run_command(glslang, '--version', check: true).stdout()
 glslang_version = glslang_version_info.split('\n')[0].split(':')[-1]
 
 wlr_files += files(
-	'fx.c',
 	'pass.c',
 	'renderer.c',
 	'texture.c',
@@ -46,6 +45,10 @@ wlr_files += files(
 	'pixel_format.c',
 	'tracy.c',
 )
+
+if fx_enabled
+	wlr_files += files('fx.c')
+endif
 
 wlr_deps += dep_vulkan
 features += { 'vulkan-renderer': true }
