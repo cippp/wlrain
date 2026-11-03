@@ -3,6 +3,9 @@
 		wlr_*;
 		fx_*;
 		_wlr_*;
+		blur_data_*;
+		clipped_region_*;
+		is_scene_blur_enabled;
 	local:
 		*;
 };
