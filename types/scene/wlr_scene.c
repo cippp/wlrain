@@ -2646,7 +2646,7 @@ void wlr_scene_output_set_position(struct wlr_scene_output *scene_output,
 	scene_output_update_geometry(scene_output, false);
 }
 
-static bool scene_node_invisible(struct wlr_scene_node *node) {
+bool scene_node_is_invisible(struct wlr_scene_node *node) {
 	if (node->type == WLR_SCENE_NODE_TREE) {
 		return true;
 	} else if (node->type == WLR_SCENE_NODE_RECT) {
@@ -2661,6 +2661,15 @@ static bool scene_node_invisible(struct wlr_scene_node *node) {
 		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
 
 		return blur->alpha == 0.0f;
+	} else if (node->type == WLR_SCENE_NODE_SHADOW) {
+		/* A shadow turned off by a transparent colour draws nothing, but it
+		 * used to stay in the render list: direct scanout needs a frame with
+		 * a single entry, so an invisible shadow refused it — a fullscreen
+		 * window, where scanout matters most, kept losing it. The rect and the
+		 * blur above are already treated this way. */
+		struct wlr_scene_shadow *shadow = wlr_scene_shadow_from_node(node);
+
+		return shadow->color[3] == 0.0f;
 	}
 
 	return false;
@@ -2687,7 +2696,7 @@ static bool construct_render_list_iterator(struct wlr_scene_node *node,
 		int lx, int ly, void *_data) {
 	struct render_list_constructor_data *data = _data;
 
-	if (scene_node_invisible(node)) {
+	if (scene_node_is_invisible(node)) {
 		return false;
 	}
 

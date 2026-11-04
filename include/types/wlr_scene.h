@@ -14,6 +14,12 @@ void scene_node_damage_extents(struct wlr_scene_node *node);
 
 void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height);
 
+/* Whether the node draws nothing and is therefore left out of the render list:
+ * a transparent rect, an empty buffer, a blur with no alpha, a shadow with no
+ * alpha (turned off by colour rather than destroyed). Direct scanout requires a
+ * frame with a single entry, so an invisible node must not count as one. */
+bool scene_node_is_invisible(struct wlr_scene_node *node);
+
 typedef bool (*scene_node_box_iterator_func_t)(struct wlr_scene_node *node,
 	int sx, int sy, void *data);
 
