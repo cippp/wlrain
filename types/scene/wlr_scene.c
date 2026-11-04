@@ -1314,7 +1314,7 @@ struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
 	scene_node_init(&scene_shadow->node, WLR_SCENE_NODE_SHADOW, parent);
 	scene_shadow->width = width;
 	scene_shadow->height = height;
-	scene_shadow->corner_radius = corner_radius;
+	scene_shadow->corners = corner_radii_all(corner_radius);
 	scene_shadow->blur_sigma = blur_sigma;
 	memcpy(scene_shadow->color, color, sizeof(scene_shadow->color));
 	scene_shadow->clipped_region = clipped_region_get_default();
@@ -1337,11 +1337,16 @@ void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int h
 }
 
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius) {
-	if (shadow->corner_radius == corner_radius) {
+	wlr_scene_shadow_set_corner_radii(shadow, corner_radii_all(corner_radius));
+}
+
+void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow,
+		struct fx_corner_radii corners) {
+	if (fx_corner_radii_eq(shadow->corners, corners)) {
 		return;
 	}
 
-	shadow->corner_radius = corner_radius;
+	shadow->corners = corners;
 	scene_node_update(&shadow->node, NULL);
 }
 
@@ -2217,8 +2222,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 		};
 
-		struct fx_corner_radii shadow_corners =
-			corner_radii_all(scene_shadow->corner_radius);
+		struct fx_corner_radii shadow_corners = scene_shadow->corners;
 
 		if (scene_shadow->blur_sigma > 0.0f) {
 			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(

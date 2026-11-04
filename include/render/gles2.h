@@ -212,15 +212,9 @@ struct wlr_gles2_renderer {
 			GLint color;
 			GLint pos_attrib;
 			GLint blur_sigma;
-			GLint size;
-			GLint position;
-			GLint corner_radius;
-			GLint clip_size;
-			GLint clip_position;
-			GLint clip_radius_top_left;
-			GLint clip_radius_top_right;
-			GLint clip_radius_bottom_left;
-			GLint clip_radius_bottom_right;
+			// The same per-corner radii and cutout uniforms as the other fx
+			// shaders, so the same lookup table describes it
+			struct wlr_gles2_fx_corners_locations corners;
 		} box_shadow;
 	} shaders;
 

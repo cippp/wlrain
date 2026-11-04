@@ -113,6 +113,21 @@ test(
 	args: files('abi-expected.txt'),
 )
 
+# The box shadow's corner radii, measured on a rendered frame: one radius per
+# corner, because a window can have a single rounded corner. Needs the shadow
+# path (a build without the effects draws nothing for the node).
+test(
+	'scene_shadow',
+	executable(
+		'test-scene-shadow',
+		'test_scene_shadow.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+	suite: 'gpu',
+)
+
 # ext-background-effect-v1 as a client sees it: seven conformance cases over a
 # socketpair, no compositor and no renderer (docs/plan-fx-test.md F2b). It needs
 # the generated client header and its own copy of the interface code — the way
