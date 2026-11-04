@@ -11,6 +11,12 @@
  * check and the rounded case comes back a candidate, which is what this test
  * reports.
  *
+ * The other half of the same promise is what counts as an entry: a node that
+ * draws nothing (a transparent rect or shadow, an empty buffer) is not in the
+ * render list, so `scene_node_is_invisible()` has to agree with what the scene
+ * draws. The shadow is the one that used to disagree, and it cost a fullscreen
+ * window its scanout.
+ *
  * No GPU is needed: the decision reads a scene, a headless output and a buffer,
  * nothing else. What it does not check is whether the backend accepts the
  * buffer — that is the output's business, and a headless one says no — so the
@@ -116,6 +122,26 @@ int main(void) {
 	assert(rect != NULL);
 	if (try_scan_out(&fx, &rect->node) != SCANOUT_INELIGIBLE) {
 		fprintf(stderr, "scanout: a rect node was not refused\n");
+		ok = false;
+	}
+
+	// An effect that is off is not in the frame. A shadow turned off by a
+	// transparent colour draws nothing, so it must not count as the second
+	// entry that makes the scene give up on scanout: with one, a fullscreen
+	// window (the case scanout exists for) never got its buffer through.
+	struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(&fx.scene->tree,
+		SIZE, SIZE, 0, 8.0f, (const float[4]){0.0f, 0.0f, 0.0f, 0.0f});
+	assert(shadow != NULL);
+	if (!scene_node_is_invisible(&shadow->node)) {
+		fprintf(stderr, "scanout: a shadow with no alpha is not invisible, it "
+			"would keep the frame from being a single entry\n");
+		ok = false;
+	}
+
+	// And a shadow that draws something is a node like any other
+	wlr_scene_shadow_set_color(shadow, (const float[4]){0.0f, 0.0f, 0.0f, 0.5f});
+	if (scene_node_is_invisible(&shadow->node)) {
+		fprintf(stderr, "scanout: a visible shadow was reported invisible\n");
 		ok = false;
 	}
 
