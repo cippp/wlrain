@@ -867,23 +867,9 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.box_shadow.color = glGetUniformLocation(prog, "color");
 	renderer->shaders.box_shadow.pos_attrib = glGetAttribLocation(prog, "pos");
 	renderer->shaders.box_shadow.blur_sigma = glGetUniformLocation(prog, "blur_sigma");
-	// box_shadow.frag has its own scalar corner_radius and no radius_top_left
-	// family, so it cannot share get_fx_corners_locations(): fetch each uniform
-	// it declares explicitly, otherwise the locations stay 0 and every upload
-	// lands on location 0 (proj, a mat3) with GL_INVALID_OPERATION.
-	renderer->shaders.box_shadow.size = glGetUniformLocation(prog, "size");
-	renderer->shaders.box_shadow.position = glGetUniformLocation(prog, "position");
-	renderer->shaders.box_shadow.corner_radius = glGetUniformLocation(prog, "corner_radius");
-	renderer->shaders.box_shadow.clip_size = glGetUniformLocation(prog, "clip_size");
-	renderer->shaders.box_shadow.clip_position = glGetUniformLocation(prog, "clip_position");
-	renderer->shaders.box_shadow.clip_radius_top_left =
-		glGetUniformLocation(prog, "clip_radius_top_left");
-	renderer->shaders.box_shadow.clip_radius_top_right =
-		glGetUniformLocation(prog, "clip_radius_top_right");
-	renderer->shaders.box_shadow.clip_radius_bottom_left =
-		glGetUniformLocation(prog, "clip_radius_bottom_left");
-	renderer->shaders.box_shadow.clip_radius_bottom_right =
-		glGetUniformLocation(prog, "clip_radius_bottom_right");
+	// The shadow now takes the per-corner radii and the cutout with the same
+	// uniform names as quad_round/tex_round, so it shares their lookup table
+	get_fx_corners_locations(&renderer->shaders.box_shadow.corners, prog);
 
 	pop_gles2_debug(renderer);
 

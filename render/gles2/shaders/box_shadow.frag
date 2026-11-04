@@ -12,7 +12,12 @@ uniform vec4 color;
 uniform vec2 position;
 uniform vec2 size;
 uniform float blur_sigma;
-uniform float corner_radius;
+// One radius per corner, like the rect, the buffer and the blur nodes: a window
+// can have a single rounded corner, and its shadow has to follow the same one
+uniform float radius_top_left;
+uniform float radius_top_right;
+uniform float radius_bottom_left;
+uniform float radius_bottom_right;
 uniform vec2 clip_position;
 uniform vec2 clip_size;
 uniform float clip_radius_top_left;
@@ -33,17 +38,32 @@ vec2 erf(vec2 x) {
     return s - s / (x * x);
 }
 
+// How far the box reaches along x at height y: the straight edge, grown by the
+// arc of that side's corner once y is inside the corner band. y is the height
+// of the sample row, so its sign says which row of corners it belongs to.
+float roundedBoxShadowCurve(float y, float half_size_x, float half_size_y,
+        float corner) {
+    float delta = min(half_size_y - corner - abs(y), 0.0);
+    return half_size_x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+}
+
 // return the blurred mask along the x dimension
-float roundedBoxShadowX(float x, float y, float sigma, float extent, float corner, vec2 halfSize) {
-    float delta = min(halfSize.y - corner - abs(y), 0.0);
-    float curved = halfSize.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
-    vec2 edges = clamp(x + vec2(-curved, curved), -extent, extent);
+float roundedBoxShadowX(float x, float y, float sigma, float extent,
+        vec2 halfSize, vec4 corners) {
+    // y < 0 is above the centre (scene coordinates grow downwards)
+    vec2 side = y < 0.0
+        ? vec2(corners.x, corners.y)   /* top left, top right */
+        : vec2(corners.z, corners.w);  /* bottom left, bottom right */
+    float left = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.x);
+    float right = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.y);
+    vec2 edges = clamp(vec2(x - left, x + right), -extent, extent);
     vec2 integral = 0.5 + 0.5 * erf(edges * (sqrt(0.5) / sigma));
     return integral.y - integral.x;
 }
 
 // return the mask for the shadow of a box from lower to upper
-float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma, float corner_radius) {
+float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma,
+        vec4 corners) {
     // Center everything to make the math easier
     vec2 center = (lower + upper) * 0.5;
     vec2 halfSize = (upper - lower) * 0.5;
@@ -61,7 +81,10 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma, float co
     float y = start + step * 0.5;
     float value = 0.0;
     for (int i = 0; i < 4; i++) {
-        value += roundedBoxShadowX(point.x, point.y - y, sigma, extent, corner_radius, halfSize) * gaussian(y, sigma) * step;
+        // The row is at height point.y - y, and its own corner decides how far
+        // the box reaches on each side there
+        value += roundedBoxShadowX(point.x, point.y - y, sigma, extent,
+            halfSize, corners) * gaussian(y, sigma) * step;
         y += step;
     }
 
@@ -107,14 +130,19 @@ float shadow_cutout_alpha(vec2 frag_pos) {
 
 void main() {
     // render() passes the vertex position box-normalized: scale it back to
-    // scene coordinates, which position/size/clip_* are in
-    vec2 scene_pos = position + v_texcoord * size;
+    // scene coordinates, which position/size/clip_* are in. The pass' projection
+    // mirrors each box in x (it is what the texture shaders want), so x has to
+    // be flipped back: with v_texcoord.x alone, a corner radius landed on the
+    // mirror-image corner and the cutout carved the window out mirrored.
+    vec2 scene_pos = position
+        + vec2(size.x * (1.0 - v_texcoord.x), size.y * v_texcoord.y);
 
     float shadow_alpha = color.a * roundedBoxShadow(
             position + blur_sigma,
             position + size - blur_sigma,
             scene_pos, blur_sigma * 0.5,
-            corner_radius);
+            vec4(radius_top_left, radius_top_right,
+                radius_bottom_left, radius_bottom_right));
 
     // The pass blends with (GL_ONE, GL_ONE_MINUS_SRC_ALPHA): the rgb has to
     // be premultiplied by the alpha, otherwise the shadow paints its full

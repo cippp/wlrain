@@ -209,7 +209,9 @@ struct wlr_scene_optimized_blur {
 struct wlr_scene_shadow {
 	struct wlr_scene_node node;
 	int width, height;
-	int corner_radius;
+
+	// Per-corner radii in logical pixels, 0 = square corner
+	struct fx_corner_radii corners;
 	float blur_sigma;
 	float color[4];
 
@@ -646,7 +648,12 @@ struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
 	const float color[static 4]);
 struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node);
 void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int height);
+/* The same radius on all four corners, or one per corner: a shadow drawn under
+ * a window with a single rounded corner needs the radii of that corner, or it
+ * rounds a corner the window has square. */
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius);
+void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow,
+	struct fx_corner_radii corners);
 void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma);
 void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]);
 void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,

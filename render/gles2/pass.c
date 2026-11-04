@@ -970,20 +970,16 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 	glUniform4f(renderer->shaders.box_shadow.color,
 		color->r, color->g, color->b, color->a);
 
-	const struct fx_corner_fradii *radii = &options->base.corners;
-	glUniform2f(renderer->shaders.box_shadow.size, box.width, box.height);
-	glUniform2f(renderer->shaders.box_shadow.position, box.x, box.y);
 	glUniform1f(renderer->shaders.box_shadow.blur_sigma, options->blur_sigma);
-	glUniform1f(renderer->shaders.box_shadow.corner_radius,
-		radii->top_left);
 
-	const struct clipped_fregion *clip = &options->base.clipped_region;
-	glUniform2f(renderer->shaders.box_shadow.clip_size, clip->area.width, clip->area.height);
-	glUniform2f(renderer->shaders.box_shadow.clip_position, clip->area.x, clip->area.y);
-	glUniform1f(renderer->shaders.box_shadow.clip_radius_top_left, clip->corners.top_left);
-	glUniform1f(renderer->shaders.box_shadow.clip_radius_top_right, clip->corners.top_right);
-	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_left, clip->corners.bottom_left);
-	glUniform1f(renderer->shaders.box_shadow.clip_radius_bottom_right, clip->corners.bottom_right);
+	// The shadow rounds with the radii of the window it belongs to, per
+	// corner, and cuts the window out with the same clipped region every
+	// other fx draw takes
+	struct wlr_gles2_fx_options fx = {
+		.corners = options->base.corners,
+		.clipped_region = options->base.clipped_region,
+	};
+	set_fx_corners_uniforms(&renderer->shaders.box_shadow.corners, &box, &fx);
 
 	/* The interior of the client's rounded rect is cut out by the shader, so
 	 * it is drawn and thrown away; skip it instead (see render/fx_shadow.h) */
