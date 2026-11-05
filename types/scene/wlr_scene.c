@@ -1237,7 +1237,7 @@ struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_create(
 	scene_node_init(&scene_blur->node, WLR_SCENE_NODE_OPTIMIZED_BLUR, parent);
 	scene_blur->width = width;
 	scene_blur->height = height;
-	scene_blur->dirty = false;
+	scene_blur->dirty = true;
 
 	scene_node_update(&scene_blur->node, NULL);
 

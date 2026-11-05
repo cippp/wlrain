@@ -261,11 +261,46 @@ static bool test_effect_capture_unavailable(void) {
 	return ok;
 }
 
+/* A fresh node has nothing cached, so the first frame has to fill it. A node
+ * that starts out not dirty never refreshes: every blur node falls back to the
+ * chain for the rest of the session, while the cache still widens the frame's
+ * damage — slower than not having it. */
+static bool test_fresh_cache_is_dirty(void) {
+	struct render_fixture fx;
+	if (!init_fixture(&fx)) {
+		return false;
+	}
+
+	struct wlr_scene_optimized_blur *cache =
+		wlr_scene_optimized_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(cache != NULL);
+
+	bool ok = true;
+	if (!cache->dirty) {
+		fprintf(stderr, "fresh cache: a node with nothing cached claims to "
+			"be filled, so it will never be\n");
+		ok = false;
+	}
+
+	// ...and a frame fills it without anyone asking
+	uint32_t *frame = render_full_frame(&fx);
+	assert(frame != NULL);
+	free(frame);
+	if (cache->dirty) {
+		fprintf(stderr, "fresh cache: the first frame did not fill it\n");
+		ok = false;
+	}
+
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = true;
 	ok = test_effect_buffers_unavailable() && ok;
 	ok = test_target_copies_unavailable() && ok;
 	ok = test_effect_capture_unavailable() && ok;
+	ok = test_fresh_cache_is_dirty() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "fx_failures: FAILED\n");
