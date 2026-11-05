@@ -199,11 +199,76 @@ static bool test_no_damage_without_change(void) {
 	return ok;
 }
 
+/* Damage that touches something opaque above the cached backdrop is not a change
+ * to the backdrop. The holes of the cache's visible region are the nodes drawn
+ * over it, and taking the sampling ring around that region made every redraw
+ * next to a window border look like a change around the whole cache: the frame
+ * then re-blurred the cache's entire area instead of the part that moved. */
+static bool test_cached_backdrop_damage(void) {
+	struct render_fixture fx;
+	if (!init_fixture(&fx)) {
+		return false;
+	}
+	wlr_scene_set_blur_data(fx.scene, 3, 5, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	// A cached backdrop over the whole output, with a solid node above it: a
+	// window border, i.e. a hole in the cache's visible region
+	struct wlr_scene_optimized_blur *cache =
+		wlr_scene_optimized_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(cache != NULL);
+	struct wlr_scene_rect *border = wlr_scene_rect_create(&fx.scene->tree,
+		8, 8, WHITE);
+	assert(border != NULL);
+	wlr_scene_node_set_position(&border->node, 32, 32);
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	// The first frame fills the cache, and the setup damage has to drain from
+	// every buffer of the swapchain before a frame says anything about what it
+	// changed: frames of an unchanged scene ask for nothing
+	for (int i = 0; i < 4; i++) {
+		assert(render_fixture_frame_damage(&fx, &damage));
+	}
+
+	bool ok = true;
+
+	// A redraw that overlaps the border but also covers pixels the cache does
+	// show: the border is opaque, so the cache's visible region has a hole
+	// exactly there, and only the pixels of the cache that are in this damage
+	// are re-rendered
+	pixman_region32_t redraw;
+	pixman_region32_init_rect(&redraw, 16, 16, 32, 32);
+	wlr_scene_output_damage(fx.scene_output, &redraw);
+	pixman_region32_fini(&redraw);
+
+	if (!render_fixture_frame_damage(&fx, &damage)) {
+		fprintf(stderr, "cached_backdrop_damage: the frame did not commit\n");
+		ok = false;
+	} else {
+		if (!damage_has(&damage, 33, 33)) {
+			damage_print("cached_backdrop_damage", "the redraw was not "
+				"reported", &damage);
+			ok = false;
+		}
+		if (damage_has(&damage, 8, 8) || damage_has(&damage, 60, 60)) {
+			damage_print("cached_backdrop_damage", "the whole cached "
+				"backdrop was re-drawn for a change next to a hole in "
+				"it", &damage);
+			ok = false;
+		}
+	}
+
+	pixman_region32_fini(&damage);
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = true;
 	ok = test_damage_confinement() && ok;
 	ok = test_whole_box_invalidation() && ok;
 	ok = test_no_damage_without_change() && ok;
+	ok = test_cached_backdrop_damage() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "damage: FAILED\n");

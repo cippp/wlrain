@@ -3279,12 +3279,19 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 				continue;
 			}
 
-			pixman_region32_t node_region;
-			pixman_region32_init(&node_region);
-			pixman_region32_copy(&node_region, &node->visible);
-			pixman_region32_translate(&node_region, -render_data->logical.x,
-				-render_data->logical.y);
-			logical_to_buffer_coords(&node_region, render_data, false);
+			// The area the cache covers, in buffer coordinates. It is the node's
+			// own box and not its visible region: the holes of the visible
+			// region are the opaque nodes above the cache, and what they draw
+			// cannot change what the cache samples. Taking the ring around the
+			// visible region made every damage that touched a window border look
+			// like a change just outside the cache and re-drew the whole output.
+			struct render_list_entry *entry = &render_list[i];
+			pixman_region32_t cache_region;
+			pixman_region32_init_rect(&cache_region,
+				entry->x - render_data->logical.x,
+				entry->y - render_data->logical.y,
+				scene_blur->width, scene_blur->height);
+			logical_to_buffer_coords(&cache_region, render_data, false);
 
 			// Same as a blur node: only damage that changes what the cache
 			// samples (the content around the blurred area) forces a refresh. A
@@ -3293,8 +3300,8 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			// not re-blur for it.
 			pixman_region32_t ring;
 			pixman_region32_init(&ring);
-			wlr_region_expand(&ring, &node_region, sample_size);
-			pixman_region32_subtract(&ring, &ring, &node_region);
+			wlr_region_expand(&ring, &cache_region, sample_size);
+			pixman_region32_subtract(&ring, &ring, &cache_region);
 
 			pixman_region32_t ring_hit;
 			pixman_region32_init(&ring_hit);
@@ -3302,7 +3309,7 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			if (pixman_region32_empty(&ring_hit)) {
 				pixman_region32_fini(&ring_hit);
 				pixman_region32_fini(&ring);
-				pixman_region32_fini(&node_region);
+				pixman_region32_fini(&cache_region);
 				continue;
 			}
 			pixman_region32_fini(&ring_hit);
@@ -3314,7 +3321,7 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			// the changed content are blurred from fresh pixels
 			pixman_region32_t region;
 			pixman_region32_init(&region);
-			pixman_region32_copy(&region, &node_region);
+			pixman_region32_copy(&region, &cache_region);
 			pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
 
 			if (pixman_region32_not_empty(&region)) {
@@ -3325,7 +3332,6 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 			}
 
 			pixman_region32_fini(&region);
-			pixman_region32_fini(&node_region);
 		}
 	}
 
