@@ -1124,18 +1124,18 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// just sample it; at a partial strength re-blur its clean source, so
 		// the result stays what the cached backdrop was made of.
 		//
-		// The sampled path is **not reproducible between processes** when the
-		// node's surface is translucent, and that is measured, not suspected.
-		// Same scene, same path (`sample_cache = 1` in every run, the cache
-		// filled once in the first frame over the whole output, one blur node
-		// at (200,200) 880x320), six runs: five gave a different picture, up to
-		// 17 LSB, differing pixels strictly inside the node's rectangle, and
-		// two captures in one process are identical. It goes away with the
-		// window opaque (the backdrop is hidden) and with the cache off (the
-		// chain re-blurs the blend image), so it is the translucent node over
-		// the cached image and not the fill: `blur_rect` over the wallpaper, no
-		// surface above it, is byte for byte identical over eight runs.
-		// GLES2 does not have it (eight runs identical).
+		// The sampled path used to be **not reproducible between processes**
+		// when the node's surface was translucent. Same scene, same path
+		// (`sample_cache = 1` in every run, the cache filled once in the first
+		// frame over the whole output, one blur node at (200,200) 880x320), six
+		// runs: five gave a different picture, up to 17 LSB, differing pixels
+		// strictly inside the node's rectangle, and two captures in one process
+		// were identical. It went away with the window opaque (the backdrop is
+		// hidden) and with the cache off (the chain re-blurs the blend image),
+		// so it was the translucent node over the cached image and not the
+		// fill: `blur_rect` over the wallpaper, no surface above it, was byte
+		// for byte identical over eight runs. GLES2 did not have it (eight runs
+		// identical).
 		//
 		// Narrowed since: what differs is the cache's *content*, not the way
 		// the cache is drawn. A `blur_rect` reading the same cache in the same
@@ -1155,23 +1155,40 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// draws happened in the fill's frame (two draws in frame 0) instead of
 		// one there and one after.
 		//
-		// A readback of the fill's source (a probe, since removed) says what the
-		// difference is. Between two runs the blend image is byte for byte the
+		// A readback of the fill's source (a probe, since removed) said what the
+		// difference is. Between two runs the blend image was byte for byte the
 		// same everywhere except in a 4 px ring around the window: 9664 pixels,
 		// exactly the two 888x4 and the two 4x320 strips of the border. There it
-		// holds the wallpaper in one run and (0,0,0,1) in the other, because the
+		// held the wallpaper in one run and (0,0,0,1) in the other, because the
 		// frame drew the root background rect there and the wallpaper had been
 		// culled from that ring: the window's border rects sit above it, are
 		// opaque, and paint the ring later in the same frame, after the cache.
-		// Blurred, that ring is what moves the whole cached backdrop by ~1 LSB.
-		// So the fill is faithful: what is wrong is that it reads a frame which
-		// has not painted the ring yet. The cache has to sample the backdrop as
-		// if the nodes above it had not occluded it, which is what
-		// scene_output_blur_read_region() arranges for blur nodes, only with the
-		// nodes below the cache composed again and not the black rect.
-		// Until then: a test that compares a cached backdrop under a translucent
-		// window has to re-fill the cache with the scene on screen first, which
-		// is what `fx-test/test/wallpaper_cache.py` does.
+		// Blurred, that ring is what moved the whole cached backdrop by ~1 LSB.
+		// The fill was faithful: it read a frame which had not painted the ring
+		// yet.
+		//
+		// Repaired in the scene, not here: scene_update_region() collects the box
+		// of every dirty cache and subtracts it (expanded by
+		// blur_data_calc_size()) from the opaque regions, so on the frames a
+		// cache is filled the backdrop is composed under the nodes above it. The
+		// ring is no longer baked into the cache: with the repair a 16 px border
+		// leaves a cached backdrop that is the blur chain's picture of the same
+		// window without any border, max_delta 1 (the 1:1 sampling's rounding),
+		// where without it the two differed by 8.16 LSB mean, 65 max on Vulkan
+		// (5.54, 44 on GLES2), exactly the ring's pixels
+		// (fx-test/test/blur_cache_backdrop.py, which fails without it).
+		// Cross-process runs of the scene above are now identical as well,
+		// though they had already stopped differing before the repair, so the
+		// flake itself was not reproduced again to confirm it.
+		//
+		// What remains, and is not this: the chain path blurs the frame buffer,
+		// and the border is painted into it after the blur node, so the chain
+		// reads the previous frame's ring where the border is. That is a legible
+		// border ghost in the chain, not in the cache (a test that compares a
+		// cached backdrop against the chain under a border has to account for
+		// it: fx-test/test/blur_cache_ab.py runs without a border, and
+		// blur_cache_backdrop.py takes the chain's picture from a window with
+		// none).
 		struct wlr_vk_fx_target *result = NULL;
 		if (plan.sample_cache) {
 			result = &fx->optimized_blur;
