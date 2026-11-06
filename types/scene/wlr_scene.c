@@ -484,6 +484,11 @@ struct scene_update_data {
 	const pixman_region32_t *update_region;
 	struct wlr_box update_box;
 	struct wl_list *outputs;
+	// The cells a blur cache is about to read its backdrop out of, in scene
+	// coordinates: an opaque node above such a cache must not cull them, or the
+	// fill reads what the buffer held before (see
+	// scene_node_collect_dirty_caches())
+	pixman_region32_t must_compose;
 	bool calculate_visibility;
 	bool restack_xwayland_surfaces;
 
@@ -776,6 +781,9 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 		pixman_region32_t opaque;
 		pixman_region32_init(&opaque);
 		scene_node_opaque_region(node, lx, ly, &opaque);
+		// ...except where a cache below this node is being filled: the backdrop
+		// has to be drawn there even though this node covers it
+		pixman_region32_subtract(&opaque, &opaque, &data->must_compose);
 		pixman_region32_subtract(data->visible, data->visible, &opaque);
 		pixman_region32_fini(&opaque);
 	}
@@ -832,6 +840,53 @@ static void scene_node_boundary_region(struct wlr_scene_node *node,
 		box.width, box.height);
 }
 
+// Collects the box of every enabled blur cache that is dirty and about to be
+// filled, in scene coordinates.
+//
+// A cache holds the backdrop below it, and it is filled by reading the pixels
+// below it out of the frame. The scene culls the background from under an
+// opaque node, and a node above the cache can occlude exactly the cells the
+// fill is going to read: a window's border is a ring of opaque rects above the
+// cache, and the frame paints them after the cache. The fill then reads the
+// black background rect there, and the cache holds a backdrop with a dark frame
+// baked into it - the window's blur is then 6 LSB off the picture the chain
+// draws under it, and the ring is exactly the size of what the border covers
+// (measured in fx-test/test/blur_cache_backdrop.py).
+//
+// So the cells a dirty cache reads are composed as if nothing above it occluded
+// them. Only on the frames a cache is filled: once it is clean, the culling is
+// back to what upstream does.
+static void scene_node_collect_dirty_caches(struct wlr_scene_node *node,
+		int x, int y, pixman_region32_t *region) {
+	if (!node->enabled) {
+		return;
+	}
+
+	if (node->type == WLR_SCENE_NODE_TREE) {
+		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &scene_tree->children, link) {
+			scene_node_collect_dirty_caches(child, x + child->x, y + child->y,
+				region);
+		}
+		return;
+	}
+
+	if (node->type != WLR_SCENE_NODE_OPTIMIZED_BLUR) {
+		return;
+	}
+
+	struct wlr_scene_optimized_blur *scene_oblur =
+		wlr_scene_optimized_blur_from_node(node);
+	if (!scene_oblur->dirty) {
+		return;
+	}
+
+	int width, height;
+	scene_node_get_size(node, &width, &height);
+	pixman_region32_union_rect(region, region, x, y, width, height);
+}
+
 static void scene_update_region(struct wlr_scene *scene,
 		const pixman_region32_t *update_region) {
 	pixman_region32_t visible;
@@ -852,10 +907,24 @@ static void scene_update_region(struct wlr_scene *scene,
 		.calculate_visibility = scene->calculate_visibility,
 		.restack_xwayland_surfaces = scene->restack_xwayland_surfaces,
 	};
+	pixman_region32_init(&data.must_compose);
+
+	if (data.calculate_visibility &&
+			is_scene_blur_enabled(&scene->blur_data)) {
+		int x, y;
+		wlr_scene_node_coords(&scene->tree.node, &x, &y);
+		scene_node_collect_dirty_caches(&scene->tree.node, x, y,
+			&data.must_compose);
+		// The fill reads the blur's sampling size past the node it draws, like
+		// every other blur read
+		wlr_region_expand(&data.must_compose, &data.must_compose,
+			blur_data_calc_size(&scene->blur_data));
+	}
 
 	// update node visibility and output enter/leave events
 	scene_nodes_in_box(&scene->tree.node, &data.update_box, scene_node_update_iterator, &data);
 
+	pixman_region32_fini(&data.must_compose);
 	pixman_region32_fini(&visible);
 }
 
