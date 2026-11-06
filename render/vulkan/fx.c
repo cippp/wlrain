@@ -1135,10 +1135,30 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// chain re-blurs the blend image), so it is the translucent node over
 		// the cached image and not the fill: `blur_rect` over the wallpaper, no
 		// surface above it, is byte for byte identical over eight runs.
-		// GLES2 does not have it (eight runs identical). What is left to find
-		// is what differs between processes here: the fill is reproducible in
-		// isolation, so it is in how the cached image is drawn under the
-		// surface, or in what the surface leaves in the blend image.
+		// GLES2 does not have it (eight runs identical).
+		//
+		// Narrowed since: what differs is the cache's *content*, not the way
+		// the cache is drawn. A `blur_rect` reading the same cache in the same
+		// processes differs by the same kind of amount (up to 4 LSB, in the part
+		// of the cache that lies where the surface had been drawn), and the
+		// pictures are not shifted: the best match over the node's rectangle is
+		// at dx,dy = 0,0, mean 1.6 LSB. The fill's own inputs are identical in
+		// every run (same frame, same clip over the whole output as a single
+		// rectangle, same blur parameters, same target, filled once), and a
+		// vkDeviceWaitIdle right after the fill changes nothing, so it is not
+		// the write being read too early across frames.
+		//
+		// What correlates is the frame the fill lands in. The difference is
+		// there when the cache is created before the surface maps, and gone when
+		// it is created after a frame has drawn the scene (six runs identical);
+		// within a run, the pictures that differ are the ones where the blur
+		// draws happened in the fill's frame (two draws in frame 0) instead of
+		// one there and one after. The fill reads the blend image, and that
+		// image is the *composite*: whatever an effect above the cache has drawn
+		// stays in it, so the pixels the fill takes for the backdrop are only the
+		// backdrop where this frame painted them. That is the remaining
+		// candidate; the next step is a readback of the blend image at the fill
+		// (a probe, not a fix) to see what is in it there.
 		// Until then: a test that compares a cached backdrop under a translucent
 		// window has to re-fill the cache with the scene on screen first, which
 		// is what `fx-test/test/wallpaper_cache.py` does.
@@ -1196,6 +1216,9 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 		return false;
 	}
 
+	/* The cache this fills is not reproducible between processes when a
+	 * translucent node samples it (see vulkan_fx_add_blur): the pixels the fill
+	 * takes for the backdrop come from the blend image, which is a composite */
 	bool ok = false;
 	if (pass_suspend(pass)) {
 		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
