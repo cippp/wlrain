@@ -1153,12 +1153,22 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// it is created after a frame has drawn the scene (six runs identical);
 		// within a run, the pictures that differ are the ones where the blur
 		// draws happened in the fill's frame (two draws in frame 0) instead of
-		// one there and one after. The fill reads the blend image, and that
-		// image is the *composite*: whatever an effect above the cache has drawn
-		// stays in it, so the pixels the fill takes for the backdrop are only the
-		// backdrop where this frame painted them. That is the remaining
-		// candidate; the next step is a readback of the blend image at the fill
-		// (a probe, not a fix) to see what is in it there.
+		// one there and one after.
+		//
+		// A readback of the fill's source (a probe, since removed) says what the
+		// difference is. Between two runs the blend image is byte for byte the
+		// same everywhere except in a 4 px ring around the window: 9664 pixels,
+		// exactly the two 888x4 and the two 4x320 strips of the border. There it
+		// holds the wallpaper in one run and (0,0,0,1) in the other, because the
+		// frame drew the root background rect there and the wallpaper had been
+		// culled from that ring: the window's border rects sit above it, are
+		// opaque, and paint the ring later in the same frame, after the cache.
+		// Blurred, that ring is what moves the whole cached backdrop by ~1 LSB.
+		// So the fill is faithful: what is wrong is that it reads a frame which
+		// has not painted the ring yet. The cache has to sample the backdrop as
+		// if the nodes above it had not occluded it, which is what
+		// scene_output_blur_read_region() arranges for blur nodes, only with the
+		// nodes below the cache composed again and not the black rect.
 		// Until then: a test that compares a cached backdrop under a translucent
 		// window has to re-fill the cache with the scene on screen first, which
 		// is what `fx-test/test/wallpaper_cache.py` does.
