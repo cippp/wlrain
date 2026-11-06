@@ -1122,7 +1122,26 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 		// The optimized blur is a cached blurred backdrop: at full strength
 		// just sample it; at a partial strength re-blur its clean source, so
-		// the result stays what the cached backdrop was made of
+		// the result stays what the cached backdrop was made of.
+		//
+		// The sampled path is **not reproducible between processes** when the
+		// node's surface is translucent, and that is measured, not suspected.
+		// Same scene, same path (`sample_cache = 1` in every run, the cache
+		// filled once in the first frame over the whole output, one blur node
+		// at (200,200) 880x320), six runs: five gave a different picture, up to
+		// 17 LSB, differing pixels strictly inside the node's rectangle, and
+		// two captures in one process are identical. It goes away with the
+		// window opaque (the backdrop is hidden) and with the cache off (the
+		// chain re-blurs the blend image), so it is the translucent node over
+		// the cached image and not the fill: `blur_rect` over the wallpaper, no
+		// surface above it, is byte for byte identical over eight runs.
+		// GLES2 does not have it (eight runs identical). What is left to find
+		// is what differs between processes here: the fill is reproducible in
+		// isolation, so it is in how the cached image is drawn under the
+		// surface, or in what the surface leaves in the blend image.
+		// Until then: a test that compares a cached backdrop under a translucent
+		// window has to re-fill the cache with the scene on screen first, which
+		// is what `fx-test/test/wallpaper_cache.py` does.
 		struct wlr_vk_fx_target *result = NULL;
 		if (plan.sample_cache) {
 			result = &fx->optimized_blur;
