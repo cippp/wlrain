@@ -131,7 +131,12 @@ static bool ensure_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 	int width = buffers->width, height = buffers->height;
 
 	// The effect buffers are sampled and blended, so they need alpha; the copy
-	// of the untouched pixels is opaque and is only ever overwritten wholesale
+	// of the untouched pixels is opaque and is only ever overwritten wholesale.
+	// What the stages read is the pass' own target, which has no alpha, so the
+	// alpha they carry is 1 everywhere: a second premultiply in a stage is a
+	// no-op today, and an effect over a translucent window cannot lose its
+	// transparency there (measured in fx-test/test/alpha_stage.py). It would
+	// stop being a no-op the day the pass target carries alpha.
 	buffers->effects_buffer = allocate_fx_buffer(renderer, output->allocator,
 		width, height, true);
 	buffers->effects_buffer_swapped = allocate_fx_buffer(renderer, output->allocator,
