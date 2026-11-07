@@ -4,6 +4,7 @@
 #include <wlr/types/wlr_color_management_v1.h>
 #include <wlr/types/wlr_color_representation_v1.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_ext_background_effect_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
@@ -213,6 +214,77 @@ static void scene_surface_handle_surface_destroy(
 	wlr_scene_node_destroy(&surface->buffer->node);
 }
 
+static void handle_background_effect_destroy(struct wl_listener *listener,
+		void *data) {
+	struct wlr_scene_surface *surface =
+		wl_container_of(listener, surface, background_effect_destroy);
+
+	surface->background_effect = NULL;
+	wl_list_remove(&surface->background_effect_destroy.link);
+}
+
+/*
+ * ext-background-effect-v1: a surface that has an effect object and a non-empty
+ * blur region gets a blur node of its own, the size of the region it named and
+ * below the surface's content. The scene maintains it here, so a compositor that
+ * speaks the protocol needs no effect code for this case - the client asks, the
+ * backdrop is blurred.
+ *
+ * Blur only: the protocol carries nothing else, and a window that also wants a
+ * shadow or rounded corners still asks for those the way it did before. The
+ * region is in surface-local coordinates, which are the scene's, so nothing has
+ * to be converted; a node that the compositor configures by hand (its own blur
+ * for a window without the protocol) is untouched.
+ */
+static void scene_surface_update_background_effect(
+		struct wlr_scene_surface *surface) {
+	const struct wlr_ext_background_effect_surface_v1_state *state =
+		wlr_ext_background_effect_v1_get_surface_state(surface->surface);
+
+	struct wlr_box region = {0};
+	if (state != NULL) {
+		// Not const-clean in pixman, and the state is what the compositor reads
+		pixman_box32_t *extents = pixman_region32_extents(
+			(pixman_region32_t *)&state->blur_region);
+		region = (struct wlr_box) {
+			.x = extents->x1,
+			.y = extents->y1,
+			.width = extents->x2 - extents->x1,
+			.height = extents->y2 - extents->y1,
+		};
+	}
+
+	if (wlr_box_empty(&region)) {
+		// The object is gone, or the client asked for no effect: the node *is*
+		// the effect, so there is nothing left to draw
+		if (surface->background_effect != NULL) {
+			wlr_scene_node_destroy(&surface->background_effect->node);
+		}
+		return;
+	}
+
+	if (surface->background_effect == NULL) {
+		struct wlr_scene_blur *blur = wlr_scene_blur_create(
+			surface->buffer->node.parent, 1, 1);
+		if (blur == NULL) {
+			return;
+		}
+		surface->background_effect = blur;
+		surface->background_effect_destroy.notify =
+			handle_background_effect_destroy;
+		wl_signal_add(&blur->node.events.destroy,
+			&surface->background_effect_destroy);
+		// The bottom of the surface's own tree: the surface, its subsurfaces and
+		// whatever the compositor puts beside them all stay above the backdrop
+		wlr_scene_node_lower_to_bottom(&blur->node);
+	}
+
+	wlr_scene_blur_set_size(surface->background_effect, region.width,
+		region.height);
+	wlr_scene_node_set_position(&surface->background_effect->node,
+		region.x, region.y);
+}
+
 // This is used for wlr_scene where it unconditionally locks buffers preventing
 // reuse of the existing texture for shm clients. With the usage pattern of
 // wlr_scene surface handling, we can mark its locked buffer as safe
@@ -373,6 +445,7 @@ static void handle_scene_surface_surface_commit(
 	struct wlr_scene_buffer *scene_buffer = surface->buffer;
 
 	surface_reconfigure(surface);
+	scene_surface_update_background_effect(surface);
 
 	// If the surface has requested a frame done event, honour that. The
 	// frame_callback_list will be populated in this case. We should only
@@ -410,6 +483,13 @@ static bool scene_buffer_point_accepts_input(struct wlr_scene_buffer *scene_buff
 
 static void surface_addon_destroy(struct wlr_addon *addon) {
 	struct wlr_scene_surface *surface = wl_container_of(addon, surface, addon);
+
+	// The blur node is a sibling, not a child, so it does not go away with the
+	// buffer node; if the parent tree was destroyed before this, its own destroy
+	// handler has already cleared the pointer
+	if (surface->background_effect != NULL) {
+		wlr_scene_node_destroy(&surface->background_effect->node);
+	}
 
 	scene_buffer_unmark_client_buffer(surface->buffer);
 
@@ -477,6 +557,7 @@ struct wlr_scene_surface *wlr_scene_surface_create(struct wlr_scene_tree *parent
 		scene_buffer, &surface_addon_impl);
 
 	surface_reconfigure(surface);
+	scene_surface_update_background_effect(surface);
 
 	return surface;
 }
