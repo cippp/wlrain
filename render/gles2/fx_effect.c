@@ -451,11 +451,15 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		}
 	}
 
-	/* Draw a quad covering the box in clip space */
+	/* Draw a quad covering the box in clip space. The renderer's other passes
+	 * carry their y flip in the projection matrix, which this raw quad does not
+	 * have: clip y grows the other way round from the scene's, so the box's top
+	 * edge takes the smaller value. The texture read of the framebuffer keeps
+	 * the scene's rows, which is why the uv stays as it was. */
 	float x1 = 2.0f * box->x / buf_w - 1.0f;
-	float y1 = 1.0f - 2.0f * box->y / buf_h;
+	float y1 = 2.0f * box->y / buf_h - 1.0f;
 	float x2 = 2.0f * (box->x + box->width) / buf_w - 1.0f;
-	float y2 = 1.0f - 2.0f * (box->y + box->height) / buf_h;
+	float y2 = 2.0f * (box->y + box->height) / buf_h - 1.0f;
 
 	float uv_x1 = (float)box->x / buf_w;
 	float uv_y1 = (float)box->y / buf_h;
