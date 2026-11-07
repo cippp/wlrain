@@ -125,6 +125,8 @@ struct fx_animation_parameters {
 static inline struct fx_uniform *fx_parameters_add_uniform(
 	struct fx_animation_parameters *parameters, const char *name, enum fx_uniform_type type, unsigned count
 ) {
+	struct fx_uniform *uniform;
+
 	if (parameters->uniform_count >= FX_UNIFORMS_MAX
 	    || strlen(name) >= FX_UNIFORM_NAME_MAX
 	    || count == 0
@@ -132,7 +134,7 @@ static inline struct fx_uniform *fx_parameters_add_uniform(
 	    || ((type == FX_UNIFORM_INT || type == FX_UNIFORM_BOOL) && count > 4)) {
 		return NULL;
 	}
-	struct fx_uniform *uniform = &parameters->uniforms[parameters->uniform_count++];
+	uniform = &parameters->uniforms[parameters->uniform_count++];
 	memset(uniform, 0, sizeof(*uniform));
 	strcpy(uniform->name, name);
 	uniform->type = type;
