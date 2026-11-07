@@ -18,10 +18,17 @@
  *    it must;
  * 6. destroying the object removes the region, and the surface outlives it;
  * 7. a destroyed surface leaves the object inert and set_blur_region answers
- *    with surface_destroyed.
+ *    with surface_destroyed;
+ * 8. the scene wires the effect itself (F3): a surface in a scene gets a blur
+ *    node of the region's size and place, below its own content, and the node
+ *    goes away with the region, the object and the surface.
  *
- * The eighth case in the plan — a capability that goes away at runtime — is F3,
- * because it needs the manager to be able to send a new capabilities event.
+ * The case in the plan that is *not* here — a capability that goes away at
+ * runtime — needs an API to change a manager's capabilities after creation, and
+ * no compositor in this project has a use for it: a manager is created with the
+ * capabilities its compositor has, and turning blur off means not creating it
+ * (dwl) or turning the pass off. It is dropped rather than half-tested
+ * (docs/changelog/effects.md).
  */
 #include <assert.h>
 #include <poll.h>
@@ -39,6 +46,7 @@
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_ext_background_effect_v1.h>
+#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_shm.h>
 
 #include "ext-background-effect-v1-client-protocol.h"
@@ -595,6 +603,152 @@ static bool test_surface_destroyed(void) {
 	return ok;
 }
 
+/* How many blur nodes a tree holds, and the first of them. The scene builds the
+ * one the protocol asks for (F3), so a scene is the only way to see it: nothing
+ * in the protocol object says what was created. */
+static int count_blur_nodes(struct wlr_scene_tree *tree) {
+	int count = 0;
+	struct wlr_scene_node *node;
+	wl_list_for_each(node, &tree->children, link) {
+		if (node->type == WLR_SCENE_NODE_BLUR) {
+			count++;
+		}
+		if (node->type == WLR_SCENE_NODE_TREE) {
+			count += count_blur_nodes(wlr_scene_tree_from_node(node));
+		}
+	}
+	return count;
+}
+
+static struct wlr_scene_blur *first_blur_node(struct wlr_scene_tree *tree) {
+	struct wlr_scene_node *node;
+	wl_list_for_each(node, &tree->children, link) {
+		if (node->type == WLR_SCENE_NODE_BLUR) {
+			return wlr_scene_blur_from_node(node);
+		}
+	}
+	return NULL;
+}
+
+/* Where a node sits among its siblings: the blur has to be drawn before the
+ * surface's own content, so its index is lower. */
+static int sibling_index(struct wlr_scene_tree *tree,
+		struct wlr_scene_node *want) {
+	int index = 0;
+	struct wlr_scene_node *node;
+	wl_list_for_each(node, &tree->children, link) {
+		if (node == want) {
+			return index;
+		}
+		index++;
+	}
+	return -1;
+}
+
+static void set_region(struct test *t, struct ext_background_effect_surface_v1 *effect,
+		int x, int y, int width, int height) {
+	if (width <= 0 || height <= 0) {
+		ext_background_effect_surface_v1_set_blur_region(effect, NULL);
+	} else {
+		struct wl_region *region = wl_compositor_create_region(t->client_compositor);
+		wl_region_add(region, x, y, width, height);
+		ext_background_effect_surface_v1_set_blur_region(effect, region);
+		// Destroyed right after the request: the protocol says the server copies
+		wl_region_destroy(region);
+	}
+	wl_surface_commit(t->client_surface);
+	pump(t);
+}
+
+/* 8. The scene owns the node (F3). */
+static bool test_scene_wiring(void) {
+	struct test t = {0};
+	if (!test_init(&t, BLUR)) {
+		test_fini(&t);
+		return false;
+	}
+
+	bool ok = true;
+
+	// A scene with the surface in it, which is all a compositor has to do
+	struct wlr_scene *scene = wlr_scene_create();
+	assert(scene != NULL);
+	struct wlr_scene_surface *scene_surface =
+		wlr_scene_surface_create(&scene->tree, t.surface);
+	assert(scene_surface != NULL);
+	struct wlr_scene_tree *tree = scene_surface->buffer->node.parent;
+
+	if (count_blur_nodes(tree) != 0) {
+		fprintf(stderr, "scene_wiring: a surface with no region got a blur "
+			"node\n");
+		ok = false;
+	}
+
+	struct ext_background_effect_surface_v1 *effect = get_effect(&t);
+	set_region(&t, effect, 10, 10, 20, 15);
+
+	struct wlr_scene_blur *blur = first_blur_node(tree);
+	if (blur == NULL || count_blur_nodes(tree) != 1) {
+		fprintf(stderr, "scene_wiring: the scene did not create a blur node\n");
+		ok = false;
+	} else if (blur->width != 20 || blur->height != 15 ||
+			blur->node.x != 10 || blur->node.y != 10) {
+		fprintf(stderr, "scene_wiring: the node is %dx%d at %d,%d, expected "
+			"20x15 at 10,10\n", blur->width, blur->height, blur->node.x,
+			blur->node.y);
+		ok = false;
+	} else if (sibling_index(tree, &blur->node) >
+			sibling_index(tree, &scene_surface->buffer->node)) {
+		fprintf(stderr, "scene_wiring: the blur node is above the surface's "
+			"content\n");
+		ok = false;
+	}
+
+	// A new region moves and resizes the same node
+	set_region(&t, effect, 0, 0, 64, 48);
+	blur = first_blur_node(tree);
+	if (blur == NULL || blur->width != 64 || blur->height != 48 ||
+			blur->node.x != 0 || blur->node.y != 0) {
+		fprintf(stderr, "scene_wiring: a new region did not reach the node\n");
+		ok = false;
+	}
+
+	// An empty region is "no effect": the node is the effect
+	set_region(&t, effect, 0, 0, 0, 0);
+	if (count_blur_nodes(tree) != 0) {
+		fprintf(stderr, "scene_wiring: the node outlived an empty region\n");
+		ok = false;
+	}
+
+	// ...and so is destroying the object, with the surface staying in the scene
+	set_region(&t, effect, 4, 4, 8, 8);
+	ext_background_effect_surface_v1_destroy(effect);
+	wl_surface_commit(t.client_surface);
+	pump(&t);
+	if (count_blur_nodes(tree) != 0) {
+		fprintf(stderr, "scene_wiring: the node outlived the effect object\n");
+		ok = false;
+	}
+
+	// The surface dying takes it too, and no tree teardown order frees it
+	// twice: the node is a sibling of the buffer node, not a child of it
+	effect = get_effect(&t);
+	set_region(&t, effect, 2, 2, 30, 20);
+	if (count_blur_nodes(tree) != 1) {
+		fprintf(stderr, "scene_wiring: the scene did not wire the object "
+			"again\n");
+		ok = false;
+	}
+	wlr_scene_node_destroy(&scene->tree.node);
+	if (count_blur_nodes(tree) != 0) {
+		fprintf(stderr, "scene_wiring: the node outlived the scene\n");
+		ok = false;
+	}
+
+	test_fini(&t);
+	return ok;
+}
+
 struct check {
 	const char *name;
 	bool (*run)(void);
@@ -609,6 +763,7 @@ int main(void) {
 		{"region_clipped", test_region_clipped},
 		{"object_destroy", test_object_destroy},
 		{"surface_destroyed", test_surface_destroyed},
+		{"scene_wiring", test_scene_wiring},
 	};
 
 	bool ok = true;

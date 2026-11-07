@@ -128,8 +128,9 @@ test(
 	suite: 'gpu',
 )
 
-# ext-background-effect-v1 as a client sees it: seven conformance cases over a
-# socketpair, no compositor and no renderer (docs/plan-fx-test.md F2b). It needs
+# ext-background-effect-v1 as a client sees it: eight cases over a socketpair, no
+# compositor and no renderer (docs/plan-fx-test.md F2b and F3 — the last one puts
+# the surface in a scene and watches the node the scene creates). It needs
 # the generated client header and its own copy of the interface code — the way
 # examples/ does it — and it cannot be built with the effects out, because the
 # protocol is not generated then.
