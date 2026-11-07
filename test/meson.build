@@ -38,6 +38,19 @@ test(
 	),
 )
 
+# A window's decoration as one object: the border, the shadow and the blur
+# placed and sized together, read back from the nodes the decoration built.
+test(
+	'scene_decoration',
+	executable(
+		'test-scene-decoration',
+		'test_scene_decoration.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 test(
 	'scene',
 	executable(

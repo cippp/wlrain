@@ -29,6 +29,7 @@
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/util/box.h>
+#include <wlr/util/edges.h>
 
 struct wlr_output;
 struct wlr_output_layout;
@@ -664,6 +665,101 @@ void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur
 void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]);
 void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 	struct clipped_region clipped_region);
+
+/**
+ * A window's decoration: the border, the drop shadow and the blur behind the
+ * content, positioned and sized together from one state (see
+ * wlr_scene_decoration_apply()). A compositor builds the tree once per window
+ * and describes the window on every move, resize and focus change; the nodes
+ * are created, ordered and reused here.
+ *
+ * The decoration is a scene tree of its own:
+ *
+ *   blur (bottom) -> shadow -> rounded border -> content -> four plain borders
+ *
+ * The window's surface tree goes in wlr_scene_decoration_content(), so it is
+ * drawn above the blur, the shadow and the rounded border and below the plain
+ * ones.
+ */
+struct wlr_scene_decoration;
+
+/**
+ * One state of the window. Everything is in scene coordinates, except where a
+ * comment says otherwise.
+ */
+struct wlr_scene_decoration_state {
+	// The window's box, border included
+	struct wlr_box box;
+	int border_width;
+	// The content's radii: the border is the same arc, one border width further
+	// out, so the content ends where the border's own hole ends
+	struct fx_corner_radii corners;
+
+	// Premultiplied colour of the border. NULL draws no border at all (a lone
+	// tiled window with a smart border, a fullscreen one)
+	const float *border_color;
+
+	float shadow_color[4];
+	float shadow_sigma;
+	// Off means the node is disabled, not painted transparent: an enabled node
+	// is an entry in the render list (see docs/design-decisions/scanout-guarantee.md)
+	bool shadow_enabled;
+
+	// Off disables the node, for the same reason
+	bool blur_enabled;
+	// Tiled windows sample the cached backdrop of the whole output instead of
+	// blurring what is actually behind them
+	bool blur_bottom_layer_only;
+};
+
+/**
+ * Create the decoration tree of a window. The nodes start out disabled: the
+ * first wlr_scene_decoration_apply() places them and turns on what the state
+ * asks for.
+ */
+struct wlr_scene_decoration *wlr_scene_decoration_create(
+	struct wlr_scene_tree *parent);
+
+/**
+ * The decoration's own tree, which is where the WM reparents or enables the
+ * window. Its position is the window's box: wlr_scene_decoration_apply() sets it.
+ */
+struct wlr_scene_tree *wlr_scene_decoration_tree(
+	struct wlr_scene_decoration *decoration);
+
+/**
+ * The tree the window's content goes in. Adding a node here keeps it above the
+ * blur, the shadow and the rounded border, below the plain borders.
+ */
+struct wlr_scene_tree *wlr_scene_decoration_content(
+	struct wlr_scene_decoration *decoration);
+
+/**
+ * Position, size and colour every node from one window state. Calling it with
+ * an unchanged state costs nothing: each node compares before it invalidates.
+ */
+void wlr_scene_decoration_apply(struct wlr_scene_decoration *decoration,
+	const struct wlr_scene_decoration_state *state);
+
+/**
+ * A node of the decoration, for the compositor to tag with its own data (what
+ * hit-testing a border needs). The rounded border and the four plain ones are
+ * created eagerly; with a 0 radius the rounded one is hidden and the plain ones
+ * are what the state sees.
+ */
+struct wlr_scene_rect *wlr_scene_decoration_border(
+	struct wlr_scene_decoration *decoration);
+struct wlr_scene_rect *wlr_scene_decoration_border_edge(
+	struct wlr_scene_decoration *decoration, enum wlr_edges edge);
+
+/**
+ * The blur node, e.g. to set a transparency mask on it.
+ */
+struct wlr_scene_blur *wlr_scene_decoration_blur(
+	struct wlr_scene_decoration *decoration);
+
+struct wlr_scene_shadow *wlr_scene_decoration_shadow(
+	struct wlr_scene_decoration *decoration);
 
 /**
  * Add a node displaying a buffer to the scene-graph.
