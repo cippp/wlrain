@@ -143,6 +143,12 @@ struct wlr_scene_surface {
 	struct {
 		struct wlr_box clip;
 
+		// The backdrop blur of ext-background-effect-v1, if the surface asked for
+		// one: a blur node below the surface's content, kept in step with the
+		// committed region by the scene (types/scene/surface.c)
+		struct wlr_scene_blur *background_effect;
+		struct wl_listener background_effect_destroy;
+
 		struct wlr_addon addon;
 
 		struct wl_listener outputs_update;
