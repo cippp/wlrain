@@ -3780,6 +3780,14 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	}
 	pixman_region32_fini(&blur_padding_region);
 
+	// Animation slots wrap the composition they are attached to, so they are
+	// drawn once the frame is complete. It has to happen here: the pass belongs
+	// to the scene, and the compositor has no way to reach it between the last
+	// node and the submit. The software cursor goes on top afterwards, so a
+	// fading window does not fade the pointer. With no slots anywhere nothing is
+	// drawn and the walk only visits the tree.
+	wlr_fx_render_pass_end_animation(render_pass, scene_output);
+
 	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
 	pixman_region32_fini(&render_data.damage);
 

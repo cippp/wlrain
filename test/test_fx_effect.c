@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <wlr/render/fx_effect.h>
 #include <wlr/render/interface.h>
@@ -41,6 +42,11 @@ static const char *source_broken =
 
 /* Valid GLSL, but for another kind: window's wrapper has no animation() call to
  * satisfy, so the fragment shader never defines main(). */
+static const char *source_magenta =
+	"vec4 window(vec2 uv) {\n"
+	"  return vec4(1.0, 0.0, 1.0, 1.0);\n"
+	"}\n";
+
 static const char *source_wrong_kind =
 	"vec4 animation(vec2 uv) {\n"
 	"  return vec4(1.0);\n"
@@ -121,6 +127,75 @@ static bool test_animation_expand(struct render_fixture *fx,
 
 	pixman_region32_fini(&damage);
 	wlr_scene_node_destroy(&rect->node);
+	return ok;
+}
+
+/* A slot is only state; the scene is what draws it, inside the pass it builds
+ * and submits. The compositor cannot: the pass does not outlive the commit. This
+ * program ignores the frame and paints magenta, so the assertion is about the
+ * slots being drawn at all, and about the box they are drawn over (a tree
+ * reports the bounding box of its children). */
+static bool test_scene_draws_animation(struct render_fixture *fx,
+		struct wlr_fx_effect_shader *shader) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(tree, 16, 16,
+		(const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(rect != NULL);
+	wlr_scene_node_set_position(&tree->node, 24, 24);
+
+	bool ok = true;
+	uint32_t *frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame did not render\n");
+		return false;
+	}
+	const uint32_t plain = render_frame_pixel(frame, fx->width, 30, 30);
+	const uint32_t corner = render_frame_pixel(frame, fx->width, 2, 2);
+	free(frame);
+
+	struct fx_animation_parameters parameters = {0};
+	wlr_scene_node_set_animation(&tree->node, FX_SLOT_WINDOW, shader, &parameters);
+
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame with a slot did not render\n");
+		return false;
+	}
+	const uint32_t drawn = render_frame_pixel(frame, fx->width, 30, 30);
+	const uint32_t corner_drawn = render_frame_pixel(frame, fx->width, 2, 2);
+	free(frame);
+
+	if (drawn == plain) {
+		fprintf(stderr, "fx_effect: the slot was not drawn over its box\n");
+		ok = false;
+	} else if (render_frame_red(drawn) != 255 || render_frame_green(drawn) != 0 ||
+			render_frame_blue(drawn) != 255) {
+		fprintf(stderr, "fx_effect: the slot drew #%06x, not the shader's "
+			"colour\n", drawn);
+		ok = false;
+	}
+	if (corner_drawn != corner) {
+		fprintf(stderr, "fx_effect: the slot drew outside its box\n");
+		ok = false;
+	}
+
+	// Removing it has to bring the node back: the same frame as before.
+	wlr_scene_node_clear_animations(&tree->node);
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame after the slot did not render\n");
+		return false;
+	}
+	const uint32_t after = render_frame_pixel(frame, fx->width, 30, 30);
+	free(frame);
+	if (after != plain) {
+		fprintf(stderr, "fx_effect: the slot's box is still #%06x after being "
+			"removed, expected #%06x\n", after, plain);
+		ok = false;
+	}
+
+	wlr_scene_node_destroy(&tree->node);
 	return ok;
 }
 
@@ -259,6 +334,18 @@ int main(void) {
 		render_fixture_fini(&fx);
 		return 1;
 	}
+
+	struct wlr_fx_effect_shader *magenta = wlr_fx_effect_shader_create(fx.renderer,
+		FX_EFFECT_WINDOW, source_magenta, "fixture: magenta");
+	assert(magenta != NULL);
+	if (!test_scene_draws_animation(&fx, magenta)) {
+		fprintf(stderr, "fx_effect: the scene does not draw the slots\n");
+		wlr_fx_effect_shader_unref(magenta);
+		wlr_fx_effect_shader_unref(shader);
+		render_fixture_fini(&fx);
+		return 1;
+	}
+	wlr_fx_effect_shader_unref(magenta);
 
 	wlr_fx_effect_shader_unref(shader);
 	wlr_egl_unset_current(egl);
