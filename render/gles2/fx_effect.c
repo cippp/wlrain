@@ -170,28 +170,41 @@ struct wlr_fx_effect_shader *wlr_fx_effect_shader_create(struct wlr_renderer *re
 		label = "(unlabelled)";
 	}
 
-	char *frag_src = fx_build_fragment_src(kind, source);
-	if (frag_src == NULL) {
+	// A compositor builds its programs at startup, when the renderer has already
+	// released the context it created them with. The call takes it for its own
+	// length and puts back what was there, like every other renderer operation,
+	// so creating a program from outside needs no EGL knowledge.
+	struct wlr_gles2_renderer *gles2 = gles2_get_renderer(renderer);
+	struct wlr_egl_context prev_ctx;
+	if (!wlr_egl_make_current(gles2->egl, &prev_ctx)) {
 		return NULL;
 	}
-	GLuint program = link_program(gles2_get_renderer(renderer),
-		fx_vertex_shader_src, frag_src, label);
+
+	char *frag_src = fx_build_fragment_src(kind, source);
+	if (frag_src == NULL) {
+		wlr_egl_restore_context(&prev_ctx);
+		return NULL;
+	}
+	GLuint program = link_program(gles2, fx_vertex_shader_src, frag_src, label);
 	free(frag_src);
 	if (program == 0) {
+		wlr_egl_restore_context(&prev_ctx);
 		return NULL;
 	}
 
 	struct wlr_fx_effect_shader *shader = calloc(1, sizeof(*shader));
 	if (shader == NULL) {
 		glDeleteProgram(program);
+		wlr_egl_restore_context(&prev_ctx);
 		return NULL;
 	}
 	*shader = (struct wlr_fx_effect_shader){
-		.renderer = gles2_get_renderer(renderer),
+		.renderer = gles2,
 		.kind = kind,
 		.program = program,
 		.refcount = 1,
 	};
+	wlr_egl_restore_context(&prev_ctx);
 	return shader;
 }
 
@@ -209,8 +222,14 @@ void wlr_fx_effect_shader_unref(struct wlr_fx_effect_shader *shader) {
 	if (--shader->refcount > 0) {
 		return;
 	}
-	if (shader->program != 0) {
-		glDeleteProgram(shader->program);
+	if (shader->program != 0 && shader->renderer != NULL) {
+		// Same as the creation: the program is deleted with the renderer's
+		// context, which may not be current by now.
+		struct wlr_egl_context prev_ctx;
+		if (wlr_egl_make_current(shader->renderer->egl, &prev_ctx)) {
+			glDeleteProgram(shader->program);
+			wlr_egl_restore_context(&prev_ctx);
+		}
 	}
 	free(shader);
 }

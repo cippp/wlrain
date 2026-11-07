@@ -140,7 +140,9 @@ static inline struct fx_uniform *fx_parameters_add_uniform(
 	return uniform;
 }
 
-/* Compiles with the renderer's context current. The source provides the kind's
+/* Compiles with the renderer's context, taken for the length of the call and
+ * restored afterwards: a compositor can build its programs at startup, when the
+ * renderer is not current. The source provides the kind's
  * entry point (vec4 animation(vec2 uv), border, window, screen, cursor) and may
  * use umbriel_time, umbriel_progress, umbriel_clamped_progress, umbriel_pointer,
  * umbriel_scale, umbriel_expand, umbriel_sample() and umbriel_sample_tex; the
