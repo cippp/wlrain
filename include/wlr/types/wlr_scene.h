@@ -28,6 +28,7 @@
 #include <wlr/util/addon.h>
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
+#include <wlr/types/fx/gradient.h>
 #include <wlr/util/box.h>
 #include <wlr/util/edges.h>
 
@@ -160,7 +161,7 @@ struct wlr_scene_surface {
 	} WLR_PRIVATE;
 };
 
-/** A scene-graph node displaying a solid-colored rectangle */
+/** A scene-graph node displaying a rectangle: a color, or a gradient */
 struct wlr_scene_rect {
 	struct wlr_scene_node node;
 	int width, height;
@@ -170,6 +171,16 @@ struct wlr_scene_rect {
 	struct fx_corner_radii corners;
 	// Node-relative hole cut out of the rect when rendering
 	struct clipped_region clipped_region;
+
+	// The gradient, drawn instead of `color` when `has_gradient` is set: the
+	// last call wins between wlr_scene_rect_set_color() and
+	// wlr_scene_rect_set_gradient(). `gradient.colors` points into
+	// `gradient_colors`, so the node owns its stops (the setter copies them).
+	// Unlike scenefx, which grows a fill union here, the fields are appended:
+	// the offset of `color` is part of the ABI test (see test/abi.c).
+	bool has_gradient;
+	struct fx_gradient gradient;
+	float gradient_colors[FX_GRADIENT_MAX_COLORS * 4];
 };
 
 /**
@@ -583,11 +594,21 @@ struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
 void wlr_scene_rect_set_size(struct wlr_scene_rect *rect, int width, int height);
 
 /**
- * Change the color of an existing rectangle node.
+ * Change the color of an existing rectangle node, replacing a gradient if it
+ * had one.
  *
  * The color argument must be a premultiplied color value.
  */
 void wlr_scene_rect_set_color(struct wlr_scene_rect *rect, const float color[static 4]);
+
+/**
+ * Fill an existing rectangle node with a gradient, replacing its color.
+ *
+ * At most FX_GRADIENT_MAX_COLORS stops are kept; the rest are dropped. The
+ * stops are copied, so the caller may free them after the call.
+ */
+void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
+	const struct fx_gradient *gradient);
 
 /**
  * Round the corners of an existing rectangle node. A radius of 0 disables

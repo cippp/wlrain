@@ -61,5 +61,13 @@ void main() {
 		clip_radius_bottom_right
 	);
 
-	gl_FragColor = color * quad_corner_alpha * clip_corner_alpha;
+	// A gradient is rounded and cut out like a solid fill: the corners are an
+	// alpha mask over whatever the fill produced. Only the gradient program
+	// links gradient.frag (see quad.frag).
+#ifdef GRADIENT_FILL
+	vec4 fill = gradient_fill();
+#else
+	vec4 fill = color;
+#endif
+	gl_FragColor = fill * quad_corner_alpha * clip_corner_alpha;
 }

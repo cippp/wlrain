@@ -15,6 +15,7 @@
 #include <wlr/render/color.h>
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
+#include <wlr/types/fx/gradient.h>
 #include <wlr/util/box.h>
 
 struct wlr_renderer;
@@ -153,8 +154,12 @@ struct wlr_render_color {
 struct wlr_render_rect_options {
 	/* Rectangle coordinates */
 	struct wlr_box box;
-	/* Source color */
+	/* Source color, used when gradient is NULL */
 	struct wlr_render_color color;
+	/* Gradient fill, drawn instead of the color. Its range is relative to the
+	 * box: { 0, 0, box.width, box.height } covers the whole rectangle. NULL
+	 * (the default) fills with the color. */
+	const struct fx_gradient *gradient;
 	/* Clip region, leave NULL to disable clipping */
 	const pixman_region32_t *clip;
 	/* Blend mode */

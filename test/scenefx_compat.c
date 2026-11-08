@@ -18,6 +18,7 @@
 #include <scenefx/types/wlr_scene.h>
 #include <scenefx/types/fx/blur_data.h>
 #include <scenefx/types/fx/clipped_region.h>
+#include <scenefx/types/fx/gradient.h>
 
 static const float BORDER[4] = {0.2f, 0.4f, 0.6f, 1.0f};
 
@@ -57,6 +58,25 @@ int main(void) {
 	wlr_scene_shadow_set_corner_radius(shadow, 12);
 	wlr_scene_shadow_set_blur_sigma(shadow, 20.0f);
 	wlr_scene_shadow_set_color(shadow, (const float[4]) {0.0f, 0.0f, 0.0f, 0.5f});
+
+	// A gradient border, the way scenefx builds one: the fill of the ring is a
+	// gradient whose range is the window's size, and the stops are not owned by
+	// the rect
+	const float stops[] = {
+		0.16f, 0.16f, 0.16f, 1.0f,
+		0.08f, 0.08f, 0.08f, 1.0f,
+	};
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.angle = 90.0f,
+		.range = { .x = 0, .y = 0, .width = 648, .height = 488 },
+		.origin = { 0.5f, 0.5f },
+		.blend = true,
+		.colors_size = 2,
+		.colors = stops,
+	};
+	wlr_scene_rect_set_gradient(border, &gradient);
+	assert(fx_gradient_compare_equal(&gradient, &gradient));
 
 	wlr_scene_node_set_position(&shadow->node, 8, 8);
 	wlr_scene_node_set_position(&blur->node, 4, 4);

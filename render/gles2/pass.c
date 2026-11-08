@@ -348,6 +348,32 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 	pop_gles2_debug(renderer);
 }
 
+/* The gradient's uv frame. The range is relative to the box the rect fills and
+ * the shader works in framebuffer coordinates. No y flip is needed: the quad
+ * projection maps the box so that gl_FragCoord matches it (that is what the
+ * corner uniforms already rely on), which is the same top-left origin Vulkan's
+ * gl_FragCoord has, so both renderers produce the same uv. */
+static void set_gradient_uniforms(struct wlr_gles2_gradient_locations *locs,
+		const struct fx_gradient *gradient, const struct wlr_box *box) {
+	int colors_size = gradient->colors_size;
+	if (colors_size > FX_GRADIENT_MAX_COLORS) {
+		colors_size = FX_GRADIENT_MAX_COLORS;
+	}
+
+	glUniform1i(locs->kind, gradient->kind);
+	glUniform1i(locs->colors_size, colors_size);
+	glUniform4fv(locs->colors, colors_size, gradient->colors);
+	glUniform2f(locs->uv_offset,
+		(float)(box->x + gradient->range.x),
+		(float)(box->y + gradient->range.y));
+	glUniform2f(locs->uv_scale,
+		gradient->range.width > 0 ? 1.0f / (float)gradient->range.width : 0.0f,
+		gradient->range.height > 0 ? 1.0f / (float)gradient->range.height : 0.0f);
+	glUniform1f(locs->angle, gradient->angle);
+	glUniform2f(locs->origin, gradient->origin[0], gradient->origin[1]);
+	glUniform1i(locs->blend, gradient->blend ? 1 : 0);
+}
+
 static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_rect_options *options,
 		const struct wlr_gles2_fx_options *fx) {
@@ -359,7 +385,38 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 	struct wlr_buffer *wlr_buffer = pass->buffer->buffer;
 	wlr_render_rect_options_get_box(options, wlr_buffer, &box);
 
+	// A gradient without stops draws nothing at all: the shader has no color to
+	// interpolate, so the rect is skipped rather than asking it to clamp over an
+	// empty array.
+	bool gradient = options->gradient != NULL && options->gradient->colors != NULL &&
+		options->gradient->colors_size > 0;
+
 	push_gles2_debug(renderer);
+	if (gradient) {
+		// Same rounding and cutout as a solid rect, in the gradient programs.
+		bool fx_active = wlr_gles2_fx_active(fx);
+		setup_blending(fx_active ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
+			options->blend_mode);
+		if (fx_active) {
+			struct wlr_gles2_quad_round_shader *shader =
+				&renderer->shaders.quad_round_gradient;
+			glUseProgram(shader->program);
+			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+			set_fx_corners_uniforms(&shader->corners, &box, fx);
+			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
+			render(&box, options->clip, shader->pos_attrib);
+		} else {
+			struct wlr_gles2_quad_shader *shader =
+				&renderer->shaders.quad_gradient;
+			glUseProgram(shader->program);
+			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
+			render(&box, options->clip, shader->pos_attrib);
+		}
+		pop_gles2_debug(renderer);
+		return;
+	}
+
 	if (wlr_gles2_fx_active(fx)) {
 		// Premultiplied blending keeps the content under the rounded corners
 		setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
