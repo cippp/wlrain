@@ -17,8 +17,12 @@ Reasons for the choices: `../docs/design-decisions/`.
 
 - The effects live at the **scene + renderer** level (GLES2 and Vulkan); the pass
   level entry points are public (`fx_*` lives in `include/wlr/render/pass.h` after the port moved it there).
-- Public scenefx-compatible API: `wlr_scene_blur_*`, `wlr_scene_shadow_*`,
-  `wlr_scene_rect_set_corner_radii`, the types in `include/wlr/types/fx/`.
+- Public API added by the fork: `wlr_scene_blur_*`, `wlr_scene_shadow_*`,
+  `wlr_scene_rect_set_corner_radii`, the types in `include/wlr/types/fx/`, and
+  the animation calls in `wlr_scene.h` (`wlr_scene_node_set_animation_fade()`,
+  `..._set_animation_move()`). The names started as scenefx's; compatibility is
+  no longer a constraint (`../docs/design-decisions/scenefx-compatible-api.md`),
+  and additions are how an effect stays here instead of in the WM.
 - Each effect **stops completely** at 0 (empty radii / sigma ≤ 0 / radius == 0
   or num_passes == 0) → the upstream path (`quad`/`tex_rgba`, with no extra steps).
 - Non-GLES renderers (Vulkan, pixman) implement the effects as well now; the
