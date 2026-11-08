@@ -30,6 +30,7 @@
 #include "tex_rgbx_frag_src.h"
 #include "tex_external_frag_src.h"
 #include "corner_alpha_frag_src.h"
+#include "gradient_frag_src.h"
 #include "quad_round_frag_src.h"
 #include "tex_round_rgba_frag_src.h"
 #include "tex_round_rgbx_frag_src.h"
@@ -514,11 +515,13 @@ error:
 	return 0;
 }
 
-// Same as link_program, but prepends a helper shader source (e.g.
-// corner_alpha_frag_src) that only provides functions to frag_src.
+// Same as link_program, but prepends helper shader sources (e.g.
+// corner_alpha_frag_src, gradient_frag_src) that only provide functions to
+// frag_src. They are concatenated in order, so a helper can use the one before
+// it; NULL entries are skipped.
 static GLuint link_fx_program(struct wlr_gles2_renderer *renderer,
 		const GLchar *vert_src, const GLchar *aux_frag_src,
-		const GLchar *frag_src) {
+		const GLchar *aux2_frag_src, const GLchar *frag_src) {
 	push_gles2_debug(renderer);
 
 	GLuint vert = compile_shader(renderer, GL_VERTEX_SHADER, vert_src);
@@ -526,9 +529,17 @@ static GLuint link_fx_program(struct wlr_gles2_renderer *renderer,
 		goto error;
 	}
 
-	const GLchar *frag_srcs[] = { aux_frag_src, frag_src };
+	const GLchar *frag_srcs[] = {
+		aux_frag_src, aux2_frag_src, frag_src,
+	};
+	int frag_srcs_len = 0;
+	for (size_t i = 0; i < sizeof(frag_srcs) / sizeof(frag_srcs[0]); i++) {
+		if (frag_srcs[i] != NULL) {
+			frag_srcs[frag_srcs_len++] = frag_srcs[i];
+		}
+	}
 	GLuint frag = glCreateShader(GL_FRAGMENT_SHADER);
-	glShaderSource(frag, 2, frag_srcs, NULL);
+	glShaderSource(frag, frag_srcs_len, frag_srcs, NULL);
 	glCompileShader(frag);
 
 	GLint ok;
@@ -575,6 +586,18 @@ static void get_blur_shader_locations(struct wlr_gles2_blur_shader *shader, GLui
 	shader->halfpixel = glGetUniformLocation(prog, "halfpixel");
 	shader->uv_min = glGetUniformLocation(prog, "uv_min");
 	shader->uv_max = glGetUniformLocation(prog, "uv_max");
+}
+
+static void get_gradient_locations(struct wlr_gles2_gradient_locations *locs,
+		GLuint prog) {
+	locs->kind = glGetUniformLocation(prog, "gradient_kind");
+	locs->colors_size = glGetUniformLocation(prog, "gradient_colors_size");
+	locs->colors = glGetUniformLocation(prog, "gradient_colors");
+	locs->uv_offset = glGetUniformLocation(prog, "gradient_uv_offset");
+	locs->uv_scale = glGetUniformLocation(prog, "gradient_uv_scale");
+	locs->angle = glGetUniformLocation(prog, "gradient_angle");
+	locs->origin = glGetUniformLocation(prog, "gradient_origin");
+	locs->blend = glGetUniformLocation(prog, "gradient_blend");
 }
 
 static void get_fx_corners_locations(struct wlr_gles2_fx_corners_locations *locs,
@@ -761,6 +784,9 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	push_gles2_debug(renderer);
 
 	GLuint prog;
+	// The solid and the gradient fill are separate programs: the gradient one
+	// pays for the branch and the extra uniforms in every fragment, and a rect
+	// without a gradient must not (see gradient.frag).
 	renderer->shaders.quad.program = prog =
 		link_program(renderer, common_vert_src, quad_frag_src);
 	if (!renderer->shaders.quad.program) {
@@ -769,6 +795,16 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.quad.proj = glGetUniformLocation(prog, "proj");
 	renderer->shaders.quad.color = glGetUniformLocation(prog, "color");
 	renderer->shaders.quad.pos_attrib = glGetAttribLocation(prog, "pos");
+
+	renderer->shaders.quad_gradient.program = prog =
+		link_fx_program(renderer, common_vert_src, gradient_frag_src, NULL,
+			quad_frag_src);
+	if (!renderer->shaders.quad_gradient.program) {
+		goto error;
+	}
+	renderer->shaders.quad_gradient.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.quad_gradient.pos_attrib = glGetAttribLocation(prog, "pos");
+	get_gradient_locations(&renderer->shaders.quad_gradient.gradient, prog);
 
 	renderer->shaders.tex_rgba.program = prog =
 		link_program(renderer, common_vert_src, tex_rgba_frag_src);
@@ -806,7 +842,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	}
 
 	renderer->shaders.quad_round.program = prog =
-		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, quad_round_frag_src);
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, NULL,
+			quad_round_frag_src);
 	if (!renderer->shaders.quad_round.program) {
 		goto error;
 	}
@@ -815,8 +852,20 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.quad_round.pos_attrib = glGetAttribLocation(prog, "pos");
 	get_fx_corners_locations(&renderer->shaders.quad_round.corners, prog);
 
+	renderer->shaders.quad_round_gradient.program = prog =
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src,
+			gradient_frag_src, quad_round_frag_src);
+	if (!renderer->shaders.quad_round_gradient.program) {
+		goto error;
+	}
+	renderer->shaders.quad_round_gradient.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.quad_round_gradient.pos_attrib = glGetAttribLocation(prog, "pos");
+	get_gradient_locations(&renderer->shaders.quad_round_gradient.gradient, prog);
+	get_fx_corners_locations(&renderer->shaders.quad_round_gradient.corners, prog);
+
 	renderer->shaders.tex_round_rgba.base.program = prog =
-		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, tex_round_rgba_frag_src);
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, NULL,
+			tex_round_rgba_frag_src);
 	if (!renderer->shaders.tex_round_rgba.base.program) {
 		goto error;
 	}
@@ -828,7 +877,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	get_fx_corners_locations(&renderer->shaders.tex_round_rgba.corners, prog);
 
 	renderer->shaders.tex_round_rgbx.base.program = prog =
-		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, tex_round_rgbx_frag_src);
+		link_fx_program(renderer, common_vert_src, corner_alpha_frag_src, NULL,
+			tex_round_rgbx_frag_src);
 	if (!renderer->shaders.tex_round_rgbx.base.program) {
 		goto error;
 	}
@@ -868,7 +918,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.blur2_effects.noise = glGetUniformLocation(prog, "noise");
 
 	renderer->shaders.box_shadow.program = prog =
-		link_fx_program(renderer, box_shadow_vert_src, corner_alpha_frag_src, box_shadow_frag_src);
+		link_fx_program(renderer, box_shadow_vert_src, corner_alpha_frag_src, NULL,
+			box_shadow_frag_src);
 	if (!renderer->shaders.box_shadow.program) {
 		goto error;
 	}

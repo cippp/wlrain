@@ -9,6 +9,7 @@ wlr_files += files(
 	'ext_image_capture_source_v1/scene.c',
 	'fx/blur_data.c',
 	'fx/clipped_region.c',
+	'fx/gradient.c',
 	'output/cursor.c',
 	'output/output.c',
 	'output/render.c',

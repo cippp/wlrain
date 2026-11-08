@@ -68,6 +68,39 @@ struct wlr_gles2_tex_round_shader {
 	struct wlr_gles2_fx_corners_locations corners;
 };
 
+// The gradient fill of a rect, in the gradient programs only (gradient.frag,
+// prepended to the quad sources). uv is derived from gl_FragCoord with the offset
+// and the (signed) scale, so the range is given in the renderer's own y
+// direction: the scale's y is negative on GLES2, where gl_FragCoord counts up
+// from the bottom.
+struct wlr_gles2_gradient_locations {
+	GLint kind;
+	GLint colors_size;
+	GLint colors;
+	GLint uv_offset;
+	GLint uv_scale;
+	GLint angle;
+	GLint origin;
+	GLint blend;
+};
+
+struct wlr_gles2_quad_shader {
+	GLuint program;
+	GLint proj;
+	GLint color;
+	GLint pos_attrib;
+	struct wlr_gles2_gradient_locations gradient;
+};
+
+struct wlr_gles2_quad_round_shader {
+	GLuint program;
+	GLint proj;
+	GLint color;
+	GLint pos_attrib;
+	struct wlr_gles2_gradient_locations gradient;
+	struct wlr_gles2_fx_corners_locations corners;
+};
+
 // Dual-Kawase blur: blur1 downsamples, blur2 upsamples, both by two. Their
 // extra uniforms are the blur radius and the size of a texel at half (blur1)
 // or double (blur2) the source resolution. uv_min/uv_max clamp the samples to
@@ -194,22 +227,13 @@ struct wlr_gles2_renderer {
 	} procs;
 
 	struct {
-		struct {
-			GLuint program;
-			GLint proj;
-			GLint color;
-			GLint pos_attrib;
-		} quad;
+		struct wlr_gles2_quad_shader quad;
+		struct wlr_gles2_quad_shader quad_gradient;
 		struct wlr_gles2_tex_shader tex_rgba;
 		struct wlr_gles2_tex_shader tex_rgbx;
 		struct wlr_gles2_tex_shader tex_ext;
-		struct {
-			GLuint program;
-			GLint proj;
-			GLint color;
-			GLint pos_attrib;
-			struct wlr_gles2_fx_corners_locations corners;
-		} quad_round;
+		struct wlr_gles2_quad_round_shader quad_round;
+		struct wlr_gles2_quad_round_shader quad_round_gradient;
 		struct wlr_gles2_tex_round_shader tex_round_rgba;
 		struct wlr_gles2_tex_round_shader tex_round_rgbx;
 		struct wlr_gles2_blur_shader blur1;

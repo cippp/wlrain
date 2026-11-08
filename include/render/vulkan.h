@@ -207,6 +207,14 @@ enum wlr_vk_output_transform {
 // guarantees - and the instance buffer is written per draw anyway.
 #define WLR_VK_SHADOW_INSTANCE_FLOATS (WLR_VK_FX_INSTANCE_FLOATS + 4)
 
+// The gradient pipeline: the rect, three vec4s of gradient parameters, the eight
+// stops and the four fx vec4s (see shaders/gradient.vert). Everything is per
+// instance because the stops cannot go in the push constants, and the fx block
+// is always there so that one pipeline draws both the plain and the rounded
+// gradient: with the rect that is exactly the 16 vertex attributes the spec
+// guarantees.
+#define WLR_VK_GRADIENT_INSTANCE_FLOATS (4 + 12 + 32 + 16)
+
 struct wlr_vk_pipeline_key {
 	struct wlr_vk_pipeline_layout_key layout;
 	enum wlr_vk_shader_source source;
@@ -228,6 +236,10 @@ struct wlr_vk_pipeline_key {
 	// vertex input and passes its parameters in the (otherwise unused)
 	// fragment push constant range of the texture layout.
 	enum wlr_vk_blur_pass blur;
+
+	// A gradient rect: its own vertex and fragment shaders and a bigger
+	// per-instance record (the stops). Only for the single-color source.
+	bool gradient;
 };
 
 struct wlr_vk_pipeline {
@@ -355,6 +367,9 @@ struct wlr_vk_renderer {
 	// The analytic box shadow (see shaders/box_shadow.*)
 	VkShaderModule box_shadow_vert_module;
 	VkShaderModule box_shadow_frag_module;
+	// A rect filled with a gradient (see shaders/gradient.*)
+	VkShaderModule gradient_vert_module;
+	VkShaderModule gradient_frag_module;
 	// The dual-Kawase blur, one module per step (see shaders/blur*.frag)
 	VkShaderModule blur_down_module;
 	VkShaderModule blur_down_encoded_module;
@@ -524,6 +539,13 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
 void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	const struct fx_corner_fradii *corners,
 	const struct clipped_fregion *clipped_region);
+
+// The gradient parameters that follow the instance rectangle (see
+// shaders/gradient.vert): kind, angle, stop count and blend; the range in output
+// pixels; the origin; then the stops, FX_GRADIENT_MAX_COLORS of them (missing
+// ones are zeroed, extra ones dropped).
+void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradient,
+	const struct wlr_box *box);
 
 // The effects on top of the pass (render/vulkan/fx.c). They only do anything
 // for the two-pass render pass, whose blend image can be sampled.

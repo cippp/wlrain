@@ -647,6 +647,39 @@ void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	inst[15] = clipped_region->corners.bottom_right;
 }
 
+/* The gradient parameters that follow the instance rectangle (see
+ * shaders/gradient.vert). The range is given relative to the box, as the API
+ * says, and turned into output pixels here: gl_FragCoord is in them. */
+void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradient,
+		const struct wlr_box *box) {
+	int colors_size = gradient->colors_size;
+	if (colors_size > FX_GRADIENT_MAX_COLORS) {
+		colors_size = FX_GRADIENT_MAX_COLORS;
+	}
+	if (colors_size < 0) {
+		colors_size = 0;
+	}
+
+	inst[0] = (float)gradient->kind;
+	inst[1] = gradient->angle;
+	inst[2] = (float)colors_size;
+	inst[3] = gradient->blend ? 1.0f : 0.0f;
+	inst[4] = (float)(box->x + gradient->range.x);
+	inst[5] = (float)(box->y + gradient->range.y);
+	inst[6] = (float)gradient->range.width;
+	inst[7] = (float)gradient->range.height;
+	inst[8] = gradient->origin[0];
+	inst[9] = gradient->origin[1];
+	inst[10] = 0.0f;
+	inst[11] = 0.0f;
+	for (int i = 0; i < FX_GRADIENT_MAX_COLORS; i++) {
+		for (int c = 0; c < 4; c++) {
+			inst[12 + 4 * i + c] = i < colors_size ?
+				gradient->colors[4 * i + c] : 0.0f;
+		}
+	}
+}
+
 /* The rect path, and the shadow as a variant of it: a box shadow is the same
  * draw (the box, its rounded corners, the cutout) plus the analytic Gaussian
  * its fragment shader integrates. `blur_sigma` 0 draws a rectangle. */
@@ -654,12 +687,20 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 		const struct wlr_render_rect_options *options, float blur_sigma) {
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	bool shadow = blur_sigma > 0.0f;
+	// A gradient without stops draws nothing: the shader would clamp over an
+	// empty array, so the draw is skipped instead (the GLES2 renderer does the
+	// same).
+	bool gradient = options->gradient != NULL &&
+		options->gradient->colors != NULL && options->gradient->colors_size > 0;
 	bool fx = shadow || fx_is_active(&options->corners, &options->clipped_region);
 	// Rounded corners need blending to punch holes in the destination (the
 	// same rule the GLES2 renderer follows), and the clear path cannot round
 	// anything, so an fx rectangle always goes through the pipeline
+	// A gradient always goes through the pipeline as well: the stops are
+	// premultiplied, so premultiplied blending is the right one (and there is no
+	// clear path for a gradient anyway).
 	enum wlr_render_blend_mode blend_mode = fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
-		options->blend_mode;
+		gradient ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : options->blend_mode;
 
 	// Input color values are given in sRGB space, shader expects
 	// them in linear space. The shader does all computation in linear
@@ -731,13 +772,15 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				.blend_mode = blend_mode,
 				.fx = fx,
 				.box_shadow = shadow,
+				.gradient = gradient,
 			});
 		if (!pipe) {
 			pass->failed = true;
 			break;
 		}
 
-		const size_t instance_floats = shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
+		const size_t instance_floats = gradient ? WLR_VK_GRADIENT_INSTANCE_FLOATS :
+			shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
 			fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
 		const VkDeviceSize instance_size = instance_floats * sizeof(float);
 		struct wlr_vk_buffer_span span = vulkan_get_stage_span(pass->renderer,
@@ -755,7 +798,11 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			inst[1] = (float)(rect->y1 - box.y) / box.height;
 			inst[2] = (float)(rect->x2 - rect->x1) / box.width;
 			inst[3] = (float)(rect->y2 - rect->y1) / box.height;
-			if (fx) {
+			if (gradient) {
+				vulkan_fill_gradient_instance(inst + 4, options->gradient, &box);
+				vulkan_fill_fx_instance(inst + 4 + 12 + 32, &box,
+					&options->corners, &options->clipped_region);
+			} else if (fx) {
 				vulkan_fill_fx_instance(inst + 4, &box, &options->corners,
 					&options->clipped_region);
 			}

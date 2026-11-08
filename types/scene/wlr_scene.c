@@ -36,6 +36,10 @@
 
 static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene_node *node);
 
+static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
+static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
+static bool rect_fill_is_black(const struct wlr_scene_rect *rect);
+
 struct wlr_scene_tree *wlr_scene_tree_from_node(struct wlr_scene_node *node) {
 	assert(node->type == WLR_SCENE_NODE_TREE);
 	struct wlr_scene_tree *tree = wl_container_of(node, tree, node);
@@ -426,7 +430,7 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 
 	if (node->type == WLR_SCENE_NODE_RECT) {
 		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
-		if (scene_rect->color[3] != 1) {
+		if (!rect_fill_is_opaque(scene_rect)) {
 			return;
 		}
 
@@ -1019,6 +1023,57 @@ void scene_node_damage_extents(struct wlr_scene_node *node) {
 	scene_node_update(node, NULL);
 }
 
+/* The three questions the damage and the opaque region ask about a rect, asked
+ * the same way for a color and a gradient. A gradient is opaque only if every
+ * stop is, invisible only if every stop is, and black only if every stop is
+ * opaque black - a gradient that mixes is none of the three. */
+static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect) {
+	if (!rect->has_gradient) {
+		return rect->color[3] == 1.0;
+	}
+	if (rect->gradient.colors_size <= 0) {
+		return false;
+	}
+	for (int32_t i = 0; i < rect->gradient.colors_size; i++) {
+		if (rect->gradient.colors[4 * i + 3] != 1.0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect) {
+	if (!rect->has_gradient) {
+		return rect->color[3] == 0.0;
+	}
+	if (rect->gradient.colors_size <= 0) {
+		return true;
+	}
+	for (int32_t i = 0; i < rect->gradient.colors_size; i++) {
+		if (rect->gradient.colors[4 * i + 3] != 0.0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool rect_fill_is_black(const struct wlr_scene_rect *rect) {
+	if (!rect->has_gradient) {
+		return rect->color[0] == 0 && rect->color[1] == 0 &&
+			rect->color[2] == 0 && rect->color[3] == 1.0;
+	}
+	if (rect->gradient.colors_size <= 0) {
+		return false;
+	}
+	for (int32_t i = 0; i < rect->gradient.colors_size; i++) {
+		const float *color = rect->gradient.colors + 4 * i;
+		if (color[0] != 0 || color[1] != 0 || color[2] != 0 || color[3] != 1.0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 struct wlr_scene_rect *wlr_scene_rect_create(struct wlr_scene_tree *parent,
 		int width, int height, const float color[static 4]) {
 	assert(parent);
@@ -1056,11 +1111,42 @@ void wlr_scene_rect_set_size(struct wlr_scene_rect *rect, int width, int height)
 }
 
 void wlr_scene_rect_set_color(struct wlr_scene_rect *rect, const float color[static 4]) {
-	if (memcmp(rect->color, color, sizeof(rect->color)) == 0) {
+	if (!rect->has_gradient &&
+			memcmp(rect->color, color, sizeof(rect->color)) == 0) {
 		return;
 	}
 
+	rect->has_gradient = false;
 	memcpy(rect->color, color, sizeof(rect->color));
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
+		const struct fx_gradient *gradient) {
+	struct fx_gradient stored = *gradient;
+
+	int32_t colors_size = stored.colors_size;
+	if (colors_size > FX_GRADIENT_MAX_COLORS) {
+		colors_size = FX_GRADIENT_MAX_COLORS;
+	}
+	if (colors_size < 0) {
+		colors_size = 0;
+	}
+	stored.colors_size = colors_size;
+
+	if (colors_size > 0) {
+		memcpy(rect->gradient_colors, stored.colors,
+			sizeof(float) * 4 * (size_t)colors_size);
+	}
+	stored.colors = rect->gradient_colors;
+
+	if (rect->has_gradient &&
+			fx_gradient_compare_equal(&rect->gradient, &stored)) {
+		return;
+	}
+
+	rect->has_gradient = true;
+	rect->gradient = stored;
 	scene_node_update(&rect->node, NULL);
 }
 
@@ -2202,14 +2288,18 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 
 		struct wlr_render_rect_options rect_options = {
 			.box = dst_box,
-			.color = {
+			.clip = &render_region,
+		};
+		if (scene_rect->has_gradient) {
+			rect_options.gradient = &scene_rect->gradient;
+		} else {
+			rect_options.color = (struct wlr_render_color) {
 				.r = scene_rect->color[0],
 				.g = scene_rect->color[1],
 				.b = scene_rect->color[2],
 				.a = scene_rect->color[3],
-			},
-			.clip = &render_region,
-		};
+			};
+		}
 
 		/* Rounded corners and the cutout go through the generic options: every
 		 * renderer applies them (they used to be GLES2-only, which left the
@@ -2725,7 +2815,7 @@ bool scene_node_is_invisible(struct wlr_scene_node *node) {
 	} else if (node->type == WLR_SCENE_NODE_RECT) {
 		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
 
-		return rect->color[3] == 0.f;
+		return rect_fill_is_invisible(rect);
 	} else if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
 
@@ -2780,9 +2870,8 @@ static bool construct_render_list_iterator(struct wlr_scene_node *node,
 	if (node->type == WLR_SCENE_NODE_RECT && data->calculate_visibility &&
 			(!data->fractional_scale || data->render_list->size == 0)) {
 		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
-		float *black = (float[4]){ 0.f, 0.f, 0.f, 1.f };
 
-		if (memcmp(rect->color, black, sizeof(float) * 4) == 0 &&
+		if (rect_fill_is_black(rect) &&
 				fx_corner_radii_is_empty(&rect->corners)) {
 			return false;
 		}

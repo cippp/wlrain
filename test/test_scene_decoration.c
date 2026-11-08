@@ -250,7 +250,8 @@ static bool test_square_border(void) {
 		fprintf(stderr, "square: the strips are not the frame\n");
 		ok = false;
 	}
-	if (memcmp(top->color, BORDER_COLOR, sizeof(top->color)) != 0) {
+	if (top->has_gradient ||
+			memcmp(top->color, BORDER_COLOR, sizeof(top->color)) != 0) {
 		fprintf(stderr, "square: the strip is not the border colour\n");
 		ok = false;
 	}

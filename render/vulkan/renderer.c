@@ -29,6 +29,8 @@
 #include "render/vulkan/shaders/texture.frag.fx.h"
 #include "render/vulkan/shaders/quad.frag.h"
 #include "render/vulkan/shaders/quad.frag.fx.h"
+#include "render/vulkan/shaders/gradient.vert.h"
+#include "render/vulkan/shaders/gradient.frag.h"
 #include "render/vulkan/shaders/box_shadow.vert.h"
 #include "render/vulkan/shaders/box_shadow.frag.h"
 #include "render/vulkan/shaders/blur1.frag.h"
@@ -1310,6 +1312,8 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->tex_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->gradient_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->gradient_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_down_module, NULL);
@@ -1920,7 +1924,7 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 	}
 
 	if (a->fx != b->fx || a->box_shadow != b->box_shadow ||
-			a->blur != b->blur) {
+			a->blur != b->blur || a->gradient != b->gradient) {
 		return false;
 	}
 
@@ -2006,6 +2010,57 @@ static const VkPipelineVertexInputStateCreateInfo shadow_instance_vert_input = {
 	.pVertexAttributeDescriptions = shadow_instance_vert_attrs,
 };
 
+// The gradient pipeline takes the rect, three vec4s of parameters, the eight
+// stops and the four fx vec4s: sixteen attributes, the number the spec
+// guarantees, which is why the stops are capped at eight and the fx block is
+// always present (see shaders/gradient.vert).
+#define GRADIENT_INSTANCE_ATTRS 15
+static const VkVertexInputBindingDescription gradient_instance_vert_binding = {
+	.binding = 0,
+	.stride = sizeof(float) * WLR_VK_GRADIENT_INSTANCE_FLOATS,
+	.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+};
+static const VkVertexInputAttributeDescription gradient_instance_vert_attrs[1 + GRADIENT_INSTANCE_ATTRS] = {
+	{ .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0 },
+	{ .location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 4 },
+	{ .location = 2, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 8 },
+	{ .location = 3, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 12 },
+	{ .location = 4, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 16 },
+	{ .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 20 },
+	{ .location = 6, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 24 },
+	{ .location = 7, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 28 },
+	{ .location = 8, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 32 },
+	{ .location = 9, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 36 },
+	{ .location = 10, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 40 },
+	{ .location = 11, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 44 },
+	{ .location = 12, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 48 },
+	{ .location = 13, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 52 },
+	{ .location = 14, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 56 },
+	{ .location = 15, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 60 },
+};
+static const VkPipelineVertexInputStateCreateInfo gradient_instance_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 1,
+	.pVertexBindingDescriptions = &gradient_instance_vert_binding,
+	.vertexAttributeDescriptionCount = 1 + GRADIENT_INSTANCE_ATTRS,
+	.pVertexAttributeDescriptions = gradient_instance_vert_attrs,
+};
+
 // Initializes the pipeline for rendering textures and using the given
 // VkRenderPass and VkPipelineLayout.
 struct wlr_vk_pipeline *setup_get_or_create_pipeline(
@@ -2057,7 +2112,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->box_shadow ? renderer->box_shadow_vert_module :
+		.module = key->gradient ? renderer->gradient_vert_module :
+			key->box_shadow ? renderer->box_shadow_vert_module :
 			key->fx ? renderer->fx_vert_module : renderer->vert_module,
 		.pName = "main",
 	};
@@ -2088,7 +2144,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = key->box_shadow ? renderer->box_shadow_frag_module :
+			.module = key->gradient ? renderer->gradient_frag_module :
+				key->box_shadow ? renderer->box_shadow_frag_module :
 				key->fx ? renderer->quad_fx_frag_module :
 				renderer->quad_frag_module,
 			.pName = "main",
@@ -2177,7 +2234,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->box_shadow ? &shadow_instance_vert_input :
+		.pVertexInputState = key->gradient ? &gradient_instance_vert_input :
+			key->box_shadow ? &shadow_instance_vert_input :
 			key->fx ? &fx_instance_vert_input : &instance_vert_input,
 	};
 
@@ -2596,6 +2654,28 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->quad_fx_frag_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create fx quad fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(gradient_vert_data),
+		.pCode = gradient_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->gradient_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create gradient vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(gradient_frag_data),
+		.pCode = gradient_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->gradient_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create gradient fragment shader module", res);
 		return false;
 	}
 

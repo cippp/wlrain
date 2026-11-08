@@ -141,6 +141,23 @@ test(
 	suite: 'gpu',
 )
 
+# A rect filled with a gradient, measured on the frame: the ends and the middle
+# of a linear one, a hard step, the radial center, and the rounded path. Both
+# renderers draw gradients through separate code (GLES2 in the quad programs,
+# Vulkan in a pipeline of its own), and they disagree about which way y counts,
+# so the assertions are in scene coordinates and run on both.
+test(
+	'gradient',
+	executable(
+		'test-gradient',
+		'test_gradient.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+	suite: 'gpu',
+)
+
 # ext-background-effect-v1 as a client sees it: eight cases over a socketpair, no
 # compositor and no renderer (docs/plan-fx-test.md F2b and F3 — the last one puts
 # the surface in a scene and watches the node the scene creates). It needs
