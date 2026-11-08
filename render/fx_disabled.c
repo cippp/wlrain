@@ -88,6 +88,10 @@ void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
 		enum wlr_scene_animation_fade fade, float progress) {
 }
 
+void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
+		float progress) {
+}
+
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
 }
 

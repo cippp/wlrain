@@ -66,6 +66,13 @@ enum fx_animation_builtin {
 	FX_ANIMATION_BUILTIN_FADE_IN,
 	/* Into black: rgb * (1 - progress) */
 	FX_ANIMATION_BUILTIN_FADE_OUT,
+	/* Through black: rgb * |2 * progress - 1|, unchanged at both ends and
+	 * black in the middle — one workspace leaves, the other arrives */
+	FX_ANIMATION_BUILTIN_FADE_THROUGH,
+	/* A restrained squash-and-settle: the frame compressed by 2% across and
+	 * 4.5% down at the middle, unchanged at both ends */
+	FX_ANIMATION_BUILTIN_SQUASH,
+	FX_ANIMATION_BUILTIN_COUNT,
 };
 
 /* The program for a built-in effect on this renderer, compiled on first use and

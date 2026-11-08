@@ -227,6 +227,177 @@ static bool test_scene_draws_builtin_fade(struct render_fixture *fx) {
 	return ok;
 }
 
+/* The first row of the frame that is blue, which is where the boundary between
+ * the two rects is drawn. */
+static bool first_blue_row(struct render_fixture *fx, int *row) {
+	uint32_t *frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		return false;
+	}
+	bool found = false;
+	for (int y = 0; y < fx->height; y++) {
+		uint32_t pixel = render_frame_pixel(frame, fx->width, 10, y);
+		if (render_frame_blue(pixel) > 200 && render_frame_red(pixel) < 60) {
+			*row = y;
+			found = true;
+			break;
+		}
+	}
+	free(frame);
+	return found;
+}
+
+/* The move transition: the node's frame is squashed around its centre while the
+ * node travels, so a feature away from the centre is drawn further out at the
+ * middle of the transition. The boundary between the two rects is a quarter of
+ * the way down; at the middle of the squash it has to move down by a pixel and
+ * at both ends the node is drawn as it is. */
+static bool test_scene_draws_squash(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *top = wlr_scene_rect_create(tree, fx->width,
+		fx->height / 4, (const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(top != NULL);
+	struct wlr_scene_rect *bottom = wlr_scene_rect_create(tree, fx->width,
+		fx->height - fx->height / 4, (const float[4]){0.0f, 0.0f, 1.0f, 1.0f});
+	assert(bottom != NULL);
+	wlr_scene_node_set_position(&bottom->node, 0, fx->height / 4);
+
+	bool ok = true;
+	int plain = 0, start = 0, middle = 0, end = 0;
+	if (!first_blue_row(fx, &plain)) {
+		fprintf(stderr, "fx_effect: the two rects did not render\n");
+		wlr_scene_node_destroy(&tree->node);
+		return false;
+	}
+	if (plain != fx->height / 4) {
+		fprintf(stderr, "fx_effect: the boundary is at row %d, not %d\n",
+			plain, fx->height / 4);
+		ok = false;
+	}
+
+	wlr_scene_node_set_animation_move(&tree->node, 0.0f);
+	if (!first_blue_row(fx, &start)) {
+		fprintf(stderr, "fx_effect: the frame at progress 0 did not render\n");
+		wlr_scene_node_destroy(&tree->node);
+		return false;
+	}
+	if (start != plain) {
+		fprintf(stderr, "fx_effect: the squash at 0 moved the boundary to "
+			"row %d, expected %d\n", start, plain);
+		ok = false;
+	}
+
+	wlr_scene_node_set_animation_move(&tree->node, 0.5f);
+	if (!first_blue_row(fx, &middle)) {
+		fprintf(stderr, "fx_effect: the frame at progress 0.5 did not "
+			"render\n");
+		wlr_scene_node_destroy(&tree->node);
+		return false;
+	}
+	/* 4.5% of a 64 pixel box is 2.88 pixels at the box's edge, and the
+	 * boundary a quarter of the way down sits at 0.26125 of the height: one
+	 * pixel lower than where it is without the squash */
+	if (middle != plain + 1) {
+		fprintf(stderr, "fx_effect: the squash at 0.5 drew the boundary at "
+			"row %d, expected %d\n", middle, plain + 1);
+		ok = false;
+	}
+
+	wlr_scene_node_set_animation_move(&tree->node, 1.0f);
+	struct fx_slot slots[FX_ANIMATION_SLOTS];
+	if (wlr_scene_node_animation_slots(&tree->node, slots,
+			FX_ANIMATION_SLOTS) != 0) {
+		fprintf(stderr, "fx_effect: the squash at 1 left its slot behind\n");
+		ok = false;
+	}
+	if (!first_blue_row(fx, &end)) {
+		fprintf(stderr, "fx_effect: the frame at progress 1 did not render\n");
+		wlr_scene_node_destroy(&tree->node);
+		return false;
+	}
+	if (end != plain) {
+		fprintf(stderr, "fx_effect: the frame at 1 has the boundary at row "
+			"%d, the node without a squash at %d\n", end, plain);
+		ok = false;
+	}
+
+	wlr_scene_node_destroy(&tree->node);
+	return ok;
+}
+
+/* A workspace switch through black: the tree that leaves darkens to nothing at
+ * the middle of the transition and the one that arrives comes back out of it, so
+ * both ends are the frame the node has without the effect. */
+static bool test_scene_draws_fade_through(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(tree, 16, 16,
+		(const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(rect != NULL);
+	wlr_scene_node_set_position(&tree->node, 24, 24);
+
+	bool ok = true;
+	uint32_t *frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame did not render\n");
+		return false;
+	}
+	const uint32_t plain = render_frame_pixel(frame, fx->width, 30, 30);
+	free(frame);
+
+	const float progresses[] = {0.0f, 0.25f, 0.5f, 0.75f};
+	const uint32_t expected_green[] = {255, 127, 0, 127};
+	for (size_t i = 0; i < 4; i++) {
+		wlr_scene_node_set_animation_fade(&tree->node,
+			WLR_SCENE_ANIMATION_FADE_THROUGH, progresses[i]);
+		frame = render_fixture_frame(fx);
+		if (frame == NULL) {
+			fprintf(stderr, "fx_effect: the frame at progress %g did not "
+				"render\n", (double)progresses[i]);
+			wlr_scene_node_destroy(&tree->node);
+			return false;
+		}
+		const uint32_t drawn = render_frame_pixel(frame, fx->width, 30, 30);
+		free(frame);
+		const uint32_t green = render_frame_green(drawn);
+		if (render_frame_red(drawn) != 0 || render_frame_blue(drawn) != 0 ||
+				green + 2 < expected_green[i] ||
+				green > expected_green[i] + 2) {
+			fprintf(stderr, "fx_effect: the fade through at %g drew "
+				"#%06x, expected green %u (the node is #%06x)\n",
+				(double)progresses[i], drawn, expected_green[i], plain);
+			ok = false;
+		}
+	}
+
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_THROUGH, 1.0f);
+	struct fx_slot slots[FX_ANIMATION_SLOTS];
+	if (wlr_scene_node_animation_slots(&tree->node, slots,
+			FX_ANIMATION_SLOTS) != 0) {
+		fprintf(stderr, "fx_effect: the fade through at 1 left its slot "
+			"behind\n");
+		ok = false;
+	}
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame at progress 1 did not render\n");
+		wlr_scene_node_destroy(&tree->node);
+		return false;
+	}
+	const uint32_t end = render_frame_pixel(frame, fx->width, 30, 30);
+	free(frame);
+	if (end != plain) {
+		fprintf(stderr, "fx_effect: the frame at 1 is #%06x, the node "
+			"without a fade is #%06x\n", end, plain);
+		ok = false;
+	}
+
+	wlr_scene_node_destroy(&tree->node);
+	return ok;
+}
+
 static bool test_scene_draws_animation(struct render_fixture *fx,
 		struct wlr_fx_effect_shader *shader) {
 	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
@@ -432,6 +603,22 @@ int main(void) {
 	assert(magenta != NULL);
 	if (!test_scene_draws_builtin_fade(&fx)) {
 		fprintf(stderr, "fx_effect: the built-in fades do not draw\n");
+		wlr_fx_effect_shader_unref(magenta);
+		wlr_fx_effect_shader_unref(shader);
+		render_fixture_fini(&fx);
+		return 1;
+	}
+
+	if (!test_scene_draws_fade_through(&fx)) {
+		fprintf(stderr, "fx_effect: the fade through does not draw\n");
+		wlr_fx_effect_shader_unref(magenta);
+		wlr_fx_effect_shader_unref(shader);
+		render_fixture_fini(&fx);
+		return 1;
+	}
+
+	if (!test_scene_draws_squash(&fx)) {
+		fprintf(stderr, "fx_effect: the squash does not draw\n");
 		wlr_fx_effect_shader_unref(magenta);
 		wlr_fx_effect_shader_unref(shader);
 		render_fixture_fini(&fx);

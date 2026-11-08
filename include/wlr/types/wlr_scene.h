@@ -391,19 +391,34 @@ void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled);
 enum wlr_scene_animation_fade {
 	WLR_SCENE_ANIMATION_FADE_IN = 0,
 	WLR_SCENE_ANIMATION_FADE_OUT,
+	/* Unchanged at 0, black at 0.5, unchanged at 1: the two halves of a
+	 * workspace switch, on the tree that leaves and on the tree that arrives */
+	WLR_SCENE_ANIMATION_FADE_THROUGH,
 };
 
 /**
  * Fade the node's own frame by @progress (0 to 1, clamped): from black for
- * WLR_SCENE_ANIMATION_FADE_IN, to black for WLR_SCENE_ANIMATION_FADE_OUT. The
- * program is wlroots' — a compositor that only wants a fade does not write GLSL
- * and does not need the renderer's headers. At 1 the slot is taken off, so a
- * finished fade leaves the frame the node has without one; there is nothing to
- * undo and no final frame to draw. On a renderer without the animation pass
- * (Vulkan today) the fade is a no-op that still ends at 1.
+ * WLR_SCENE_ANIMATION_FADE_IN, to black for WLR_SCENE_ANIMATION_FADE_OUT,
+ * through black and back for WLR_SCENE_ANIMATION_FADE_THROUGH. The program is
+ * wlroots' — a compositor that only wants a fade does not write GLSL and does
+ * not need the renderer's headers. At 1 the slot is taken off, so a finished
+ * fade leaves the frame the node has without one; there is nothing to undo and
+ * no final frame to draw. On a renderer without the animation pass (Vulkan
+ * today) the fade is a no-op that still ends at 1.
  */
 void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
 	enum wlr_scene_animation_fade fade, float progress);
+
+/**
+ * Squash the node's frame a little while it moves or resizes, by @progress (0
+ * to 1, clamped): unchanged at both ends, compressed by 2% across and 4.5% down
+ * at the middle. The node's position is the scene's business — this is only the
+ * frame, so a compositor animating a window into place composites the movement
+ * and calls this with the same progress. At 1 the slot is taken off; like the
+ * fades, nothing is left to undo.
+ */
+void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
+	float progress);
 
 /**
  * Set the position of the node relative to its parent.
