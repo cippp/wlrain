@@ -21,11 +21,25 @@ bool fx_blur_plan_init(struct fx_blur_plan *plan,
 		return false;
 	}
 
-	/* The blur reads pixels from further out than the node it is drawn for,
-	 * so the region that has to be valid is the clip expanded by the blur
-	 * size, kept inside the buffer. */
+	/* The blur reads pixels from further out than the node it is drawn for, so
+	 * the region the chain has to cover is the node expanded by the blur size,
+	 * kept inside the buffer. It is the node's own box and not the clip it is
+	 * drawn with: the clip is the damage in a partial frame, and a chain run
+	 * over a smaller region did not reproduce a run over the whole node — the
+	 * same scene state came out up to 4 LSB apart depending on how the frame
+	 * had been damaged (dwl's `damage_blur`: the band next to a window that
+	 * leaves from a position that straddles the node's edge). With the box, the
+	 * chain sees the same input for the same state whatever the damage was.
+	 * What the difference is caused by is not established yet (TODO.md keeps
+	 * the measurements); the pixels outside the clip are drawn over by the
+	 * nodes above the blur, and the drawing itself stays inside the clip. */
 	pixman_region32_init(&plan->damage);
-	if (options->base.clip != NULL) {
+	struct wlr_box box;
+	wlr_render_texture_options_get_dst_box(&options->base, &box);
+	if (!wlr_box_empty(&box)) {
+		pixman_region32_init_rect(&plan->damage, box.x, box.y,
+			box.width, box.height);
+	} else if (options->base.clip != NULL) {
 		pixman_region32_copy(&plan->damage, options->base.clip);
 	} else {
 		pixman_region32_init_rect(&plan->damage, 0, 0, width, height);
