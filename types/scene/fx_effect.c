@@ -20,6 +20,7 @@
 struct fx_slot_internal {
 	unsigned slot;
 	struct wlr_fx_effect_shader *shader;
+	enum fx_animation_builtin builtin;
 	struct fx_animation_parameters parameters;
 	struct wl_list link; /* fx_node_state.slots, ascending slot */
 };
@@ -59,8 +60,12 @@ static struct fx_node_state *fx_node_state_get(struct wlr_scene_node *node) {
 	return state;
 }
 
-void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
-		struct wlr_fx_effect_shader *shader,
+/* A slot is either a program the caller compiled (`shader`) or one of the
+ * built-ins, resolved to the renderer's program when it is drawn; neither means
+ * "remove this slot". */
+static void
+fx_set_slot(struct wlr_scene_node *node, unsigned slot,
+		struct wlr_fx_effect_shader *shader, enum fx_animation_builtin builtin,
 		const struct fx_animation_parameters *parameters) {
 	if (node == NULL) {
 		return;
@@ -88,7 +93,7 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 		free(old);
 	}
 
-	if (shader == NULL) {
+	if (shader == NULL && builtin == FX_ANIMATION_BUILTIN_NONE) {
 		// Removing the last slot takes the state with it, so an unused node
 		// does not keep an addon around.
 		if (state != NULL && wl_list_empty(&state->slots)) {
@@ -117,6 +122,7 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 	*slot_entry = (struct fx_slot_internal){
 		.slot = slot,
 		.shader = wlr_fx_effect_shader_ref(shader),
+		.builtin = builtin,
 	};
 	if (parameters != NULL) {
 		slot_entry->parameters = *parameters;
@@ -137,6 +143,43 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 	// has to damage that area too: it asks the slots for it (see
 	// wlr_scene_node_animation_expand()).
 	scene_node_damage_extents(node);
+}
+
+void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *parameters) {
+	fx_set_slot(node, slot, shader, FX_ANIMATION_BUILTIN_NONE, parameters);
+}
+
+void wlr_scene_node_set_animation_builtin(struct wlr_scene_node *node,
+		unsigned slot, enum fx_animation_builtin builtin,
+		const struct fx_animation_parameters *parameters) {
+	fx_set_slot(node, slot, NULL, builtin, parameters);
+}
+
+void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
+		enum wlr_scene_animation_fade fade, float progress) {
+	const bool in = fade == WLR_SCENE_ANIMATION_FADE_IN;
+	const unsigned slot = in ? FX_SLOT_WINDOWS_IN : FX_SLOT_WINDOWS_OUT;
+
+	/* A finished fade is the node's own frame: the slot goes away instead of
+	 * being drawn with a program that would return the frame unchanged. `!(p <
+	 * 1)` and not `p >= 1` so a NaN removes the slot too rather than leaving it
+	 * stuck at a progress nobody can advance. */
+	if (!(progress < 1.0f)) {
+		fx_set_slot(node, slot, NULL, FX_ANIMATION_BUILTIN_NONE, NULL);
+		return;
+	}
+	if (progress < 0.0f) {
+		progress = 0.0f;
+	}
+
+	struct fx_animation_parameters parameters = {0};
+	parameters.progress = progress;
+	parameters.linear_progress = progress;
+	fx_set_slot(node, slot, NULL,
+		in ? FX_ANIMATION_BUILTIN_FADE_IN : FX_ANIMATION_BUILTIN_FADE_OUT,
+		&parameters);
 }
 
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
@@ -213,6 +256,7 @@ unsigned wlr_scene_node_animation_slots(struct wlr_scene_node *node,
 			slots[count] = (struct fx_slot){
 				.slot = iter->slot,
 				.shader = iter->shader,
+				.builtin = iter->builtin,
 				.parameters = iter->parameters,
 			};
 			// Take a reference so the caller's copy stays valid

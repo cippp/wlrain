@@ -56,6 +56,25 @@ static inline bool fx_slot_persistent(unsigned slot) { return slot <= FX_SLOT_BO
 static inline bool fx_slot_in_place(unsigned slot) { return slot <= FX_SLOT_OVERLAY; }
 static inline bool fx_slot_expands(unsigned slot) { return slot == FX_SLOT_BORDER_EFFECT || slot == FX_SLOT_DRAG; }
 
+/* Programs that ship with wlroots. The two fades are what every compositor
+ * writes first, and writing them meant a WM with GLSL in it: a node asks for one
+ * by name and the renderer that draws the slot compiles it, once, when the slot
+ * is first drawn. */
+enum fx_animation_builtin {
+	FX_ANIMATION_BUILTIN_NONE = 0,
+	/* Out of black: rgb * progress */
+	FX_ANIMATION_BUILTIN_FADE_IN,
+	/* Into black: rgb * (1 - progress) */
+	FX_ANIMATION_BUILTIN_FADE_OUT,
+};
+
+/* The program for a built-in effect on this renderer, compiled on first use and
+ * owned by the renderer; NULL when the renderer cannot draw the animation pass
+ * at all (Vulkan today) or the built-in is unknown. The caller does not unref
+ * it. */
+struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
+	struct wlr_renderer *renderer, enum fx_animation_builtin builtin);
+
 /* Each kind has its own entry point, which is all the wrapper below needs to
  * know about it: the source supplies that function instead of a main(). */
 enum fx_effect_kind {
@@ -186,6 +205,14 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 	const struct fx_animation_parameters *parameters);
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node);
 
+/* The same slot, but drawn by a program that ships with wlroots instead of one
+ * the compositor compiled: a node that fades does not need GLSL in the WM. A
+ * `builtin` of FX_ANIMATION_BUILTIN_NONE (or a NULL slot) removes the slot, the
+ * way a NULL shader does. */
+void wlr_scene_node_set_animation_builtin(struct wlr_scene_node *node,
+	unsigned slot, enum fx_animation_builtin builtin,
+	const struct fx_animation_parameters *parameters);
+
 /* What the programs bound on this node require: a persistent slot means the
  * subtree cannot be culled, an in-place one means it cannot be captured. */
 struct fx_effect_requirements {
@@ -201,6 +228,9 @@ int wlr_scene_node_animation_expand(struct wlr_scene_node *node);
 struct fx_slot {
 	unsigned slot;
 	struct wlr_fx_effect_shader *shader;
+	/* Set when the slot asked for a built-in instead of a shader: `shader` is
+	 * NULL and the drawing side resolves this to the renderer's program. */
+	enum fx_animation_builtin builtin;
 	struct fx_animation_parameters parameters;
 };
 

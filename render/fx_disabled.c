@@ -79,7 +79,21 @@ void wlr_scene_node_set_animation(struct wlr_scene_node *node, unsigned slot,
 		const struct fx_animation_parameters *parameters) {
 }
 
+void wlr_scene_node_set_animation_builtin(struct wlr_scene_node *node,
+		unsigned slot, enum fx_animation_builtin builtin,
+		const struct fx_animation_parameters *parameters) {
+}
+
+void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
+		enum wlr_scene_animation_fade fade, float progress) {
+}
+
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
+}
+
+struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
+		struct wlr_renderer *renderer, enum fx_animation_builtin builtin) {
+	return NULL;
 }
 
 struct fx_effect_requirements wlr_scene_node_effect_requirements(
