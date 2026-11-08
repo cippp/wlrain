@@ -367,7 +367,18 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	int buf_w = pass->buffer->buffer->width;
 	int buf_h = pass->buffer->buffer->height;
 
-	/* Capture the current framebuffer contents into a texture */
+	/* Capture the current framebuffer contents into a texture. The copy has to
+	 * have the read buffer's component count and not more: the target is an
+	 * XRGB8888 dmabuf on some machines, which is a three-component framebuffer
+	 * there, and a driver refuses to up-convert it into an RGBA texture
+	 * (Mesa: "Unable to up-convert the component count") — the copy is then
+	 * empty and the effect draws white over the node. Asking GL what it can
+	 * read keeps the texture RGBA where the buffer is, and RGB where it is
+	 * not, without guessing from the DRM format. */
+	GLint read_format = GL_RGBA;
+	glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
+	GLenum tex_format = read_format == GL_RGB ? GL_RGB : GL_RGBA;
+
 	GLuint tex = 0;
 	glGenTextures(1, &tex);
 	glBindTexture(GL_TEXTURE_2D, tex);
@@ -375,7 +386,8 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, buf_w, buf_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glTexImage2D(GL_TEXTURE_2D, 0, tex_format, buf_w, buf_h, 0, tex_format,
+		GL_UNSIGNED_BYTE, NULL);
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, buf_w, buf_h);
 
 	push_gles2_debug(renderer);
