@@ -10,6 +10,7 @@
 #include <wayland-server-protocol.h>
 #include <wayland-util.h>
 #include <wlr/render/egl.h>
+#include <wlr/render/fx_effect.h>
 #include <wlr/render/interface.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/util/box.h>
@@ -213,6 +214,14 @@ struct wlr_egl *wlr_gles2_renderer_get_egl(struct wlr_renderer *wlr_renderer) {
 
 static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
+
+	/* the built-in programs belong to the renderer: the nodes that asked for
+	 * them never owned a reference */
+	for (size_t i = 0; i < sizeof(renderer->anim_builtins) /
+			sizeof(renderer->anim_builtins[0]); i++) {
+		wlr_fx_effect_shader_unref(renderer->anim_builtins[i]);
+		renderer->anim_builtins[i] = NULL;
+	}
 
 	wlr_egl_make_current(renderer->egl, NULL);
 

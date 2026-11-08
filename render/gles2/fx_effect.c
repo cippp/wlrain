@@ -157,6 +157,53 @@ static char *fx_build_fragment_src(enum fx_effect_kind kind, const char *user_sr
 	return src;
 }
 
+/* The programs that ship with wlroots. Both are the same fragment function with
+ * the progress used one way or the other: a compositor that wants a window to
+ * appear or disappear should not have to write these down, and a WM with GLSL in
+ * it is the thing this is here to avoid. */
+static const struct {
+	const char *source;
+	const char *label;
+} builtin_sources[] = {
+	[FX_ANIMATION_BUILTIN_FADE_IN - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  vec4 src = umbriel_sample(uv);\n"
+		"  return vec4(src.rgb * umbriel_clamped_progress, src.a);\n"
+		"}\n",
+		"wlroots: fade in",
+	},
+	[FX_ANIMATION_BUILTIN_FADE_OUT - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  vec4 src = umbriel_sample(uv);\n"
+		"  return vec4(src.rgb * (1.0 - umbriel_clamped_progress), src.a);\n"
+		"}\n",
+		"wlroots: fade out",
+	},
+};
+
+struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
+		struct wlr_renderer *renderer, enum fx_animation_builtin builtin) {
+	if (renderer == NULL || !wlr_renderer_is_gles2(renderer)) {
+		/* the pass has no Vulkan implementation yet; a caller that asks is
+		 * told so instead of getting a slot that draws nothing */
+		return NULL;
+	}
+	if (builtin <= FX_ANIMATION_BUILTIN_NONE ||
+			builtin > FX_ANIMATION_BUILTIN_FADE_OUT) {
+		return NULL;
+	}
+
+	struct wlr_gles2_renderer *gles2 = gles2_get_renderer(renderer);
+	struct wlr_fx_effect_shader **cache =
+		&gles2->anim_builtins[builtin - 1];
+	if (*cache == NULL) {
+		*cache = wlr_fx_effect_shader_create(renderer, FX_EFFECT_WINDOW,
+			builtin_sources[builtin - 1].source,
+			builtin_sources[builtin - 1].label);
+	}
+	return *cache;
+}
+
 struct wlr_fx_effect_shader *wlr_fx_effect_shader_create(struct wlr_renderer *renderer,
 		enum fx_effect_kind kind, const char *source, const char *label) {
 	if (renderer == NULL || source == NULL) {
@@ -333,8 +380,18 @@ static void fx_render_node_animation(struct wlr_gles2_render_pass *pass,
 
 		if (box.width > 0 && box.height > 0) {
 			for (unsigned i = 0; i < count; i++) {
+				/* A built-in slot has no program of its own: the renderer
+				 * that draws it owns one, compiled on first use */
+				struct wlr_fx_effect_shader *shader = slots[i].shader;
+				if (shader == NULL && slots[i].builtin !=
+						FX_ANIMATION_BUILTIN_NONE) {
+					shader = wlr_fx_effect_shader_get_builtin(
+						&pass->buffer->renderer->wlr_renderer,
+						slots[i].builtin);
+				}
+
 				/* Apply the effect over the node's region */
-				wlr_fx_render_pass_apply_effect(&pass->base, slots[i].shader,
+				wlr_fx_render_pass_apply_effect(&pass->base, shader,
 					&slots[i].parameters, &box);
 				if (slots[i].shader != NULL) {
 					wlr_fx_effect_shader_unref(slots[i].shader);

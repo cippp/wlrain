@@ -148,11 +148,19 @@ void wlr_gles2_fx_buffers_destroy(struct wlr_gles2_fx_buffers *buffers);
 // output's current size (see wlr_render_pass_add_optimized_blur()).
 bool wlr_gles2_fx_buffers_has_optimized_blur(struct wlr_output *output);
 
+struct wlr_fx_effect_shader;
+
 struct wlr_gles2_renderer {
 	struct wlr_renderer wlr_renderer;
 
 	struct wlr_egl *egl;
 	int drm_fd;
+
+	/* The programs that ship with wlroots for the animation slots
+	 * (`wlr_fx_effect_shader_get_builtin()`), compiled by the first slot that
+	 * asks for one and freed with the renderer: entry i is the program for
+	 * builtin i + 1, i.e. FX_ANIMATION_BUILTIN_FADE_IN at 0. */
+	struct wlr_fx_effect_shader *anim_builtins[2];
 
 	struct wlr_drm_format_set shm_texture_formats;
 

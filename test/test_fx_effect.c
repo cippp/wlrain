@@ -135,6 +135,98 @@ static bool test_animation_expand(struct render_fixture *fx,
  * program ignores the frame and paints magenta, so the assertion is about the
  * slots being drawn at all, and about the box they are drawn over (a tree
  * reports the bounding box of its children). */
+/* The built-in fades: the node asks for one by name and the renderer owns the
+ * program, so a compositor does not need a shader of its own. Three states have
+ * to be told apart — progress 0 (the node is black), progress 1 (the slot is
+ * gone and the node is itself) and half way (its colour halved) — because the
+ * point of the built-in is that the frame at 1 is the frame without one. */
+static bool test_scene_draws_builtin_fade(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(tree, 16, 16,
+		(const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	assert(rect != NULL);
+	wlr_scene_node_set_position(&tree->node, 24, 24);
+
+	bool ok = true;
+	uint32_t *frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame did not render\n");
+		return false;
+	}
+	const uint32_t plain = render_frame_pixel(frame, fx->width, 30, 30);
+	const uint32_t corner = render_frame_pixel(frame, fx->width, 2, 2);
+	free(frame);
+
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_IN, 0.0f);
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame at progress 0 did not render\n");
+		return false;
+	}
+	const uint32_t start = render_frame_pixel(frame, fx->width, 30, 30);
+	free(frame);
+	if (render_frame_red(start) != 0 || render_frame_green(start) != 0 ||
+			render_frame_blue(start) != 0) {
+		fprintf(stderr, "fx_effect: the fade at 0 drew #%06x, expected black\n",
+			start);
+		ok = false;
+	}
+
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_IN, 0.5f);
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame at progress 0.5 did not render\n");
+		return false;
+	}
+	const uint32_t half = render_frame_pixel(frame, fx->width, 30, 30);
+	const uint32_t half_corner = render_frame_pixel(frame, fx->width, 2, 2);
+	free(frame);
+	if (half == plain || half == start) {
+		fprintf(stderr, "fx_effect: the fade at 0.5 drew #%06x, which is not "
+			"between black and the node\n", half);
+		ok = false;
+	} else if (render_frame_red(half) != 0 ||
+			render_frame_green(half) < 120 || render_frame_green(half) > 135 ||
+			render_frame_blue(half) != 0) {
+		fprintf(stderr, "fx_effect: the fade at 0.5 drew #%06x, not half of "
+			"#%06x\n", half, plain);
+		ok = false;
+	}
+	if (half_corner != corner) {
+		fprintf(stderr, "fx_effect: the fade drew outside its box\n");
+		ok = false;
+	}
+
+	// At 1 there is no slot left: the node is drawn as it is, and a caller does
+	// not have to remember to take anything off.
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_IN, 1.0f);
+	struct fx_slot slots[FX_ANIMATION_SLOTS];
+	if (wlr_scene_node_animation_slots(&tree->node, slots,
+			FX_ANIMATION_SLOTS) != 0) {
+		fprintf(stderr, "fx_effect: the fade at 1 left its slot behind\n");
+		ok = false;
+	}
+	frame = render_fixture_frame(fx);
+	if (frame == NULL) {
+		fprintf(stderr, "fx_effect: the frame at progress 1 did not render\n");
+		return false;
+	}
+	const uint32_t end = render_frame_pixel(frame, fx->width, 30, 30);
+	free(frame);
+	if (end != plain) {
+		fprintf(stderr, "fx_effect: the frame at 1 is #%06x, the node without "
+			"a fade is #%06x\n", end, plain);
+		ok = false;
+	}
+
+	wlr_scene_node_destroy(&tree->node);
+	return ok;
+}
+
 static bool test_scene_draws_animation(struct render_fixture *fx,
 		struct wlr_fx_effect_shader *shader) {
 	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
@@ -338,6 +430,14 @@ int main(void) {
 	struct wlr_fx_effect_shader *magenta = wlr_fx_effect_shader_create(fx.renderer,
 		FX_EFFECT_WINDOW, source_magenta, "fixture: magenta");
 	assert(magenta != NULL);
+	if (!test_scene_draws_builtin_fade(&fx)) {
+		fprintf(stderr, "fx_effect: the built-in fades do not draw\n");
+		wlr_fx_effect_shader_unref(magenta);
+		wlr_fx_effect_shader_unref(shader);
+		render_fixture_fini(&fx);
+		return 1;
+	}
+
 	if (!test_scene_draws_animation(&fx, magenta)) {
 		fprintf(stderr, "fx_effect: the scene does not draw the slots\n");
 		wlr_fx_effect_shader_unref(magenta);

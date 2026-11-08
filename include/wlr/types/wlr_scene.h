@@ -385,6 +385,27 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node);
  */
 void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled);
 /**
+ * The two fades every compositor has: a node appearing out of black and one
+ * disappearing into it.
+ */
+enum wlr_scene_animation_fade {
+	WLR_SCENE_ANIMATION_FADE_IN = 0,
+	WLR_SCENE_ANIMATION_FADE_OUT,
+};
+
+/**
+ * Fade the node's own frame by @progress (0 to 1, clamped): from black for
+ * WLR_SCENE_ANIMATION_FADE_IN, to black for WLR_SCENE_ANIMATION_FADE_OUT. The
+ * program is wlroots' — a compositor that only wants a fade does not write GLSL
+ * and does not need the renderer's headers. At 1 the slot is taken off, so a
+ * finished fade leaves the frame the node has without one; there is nothing to
+ * undo and no final frame to draw. On a renderer without the animation pass
+ * (Vulkan today) the fade is a no-op that still ends at 1.
+ */
+void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
+	enum wlr_scene_animation_fade fade, float progress);
+
+/**
  * Set the position of the node relative to its parent.
  */
 void wlr_scene_node_set_position(struct wlr_scene_node *node, int x, int y);
