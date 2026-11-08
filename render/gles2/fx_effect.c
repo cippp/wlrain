@@ -179,7 +179,29 @@ static const struct {
 		"}\n",
 		"wlroots: fade out",
 	},
+	[FX_ANIMATION_BUILTIN_FADE_THROUGH - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  vec4 src = umbriel_sample(uv);\n"
+		"  return vec4(src.rgb * abs(2.0 * umbriel_clamped_progress - 1.0),"
+		"    src.a);\n"
+		"}\n",
+		"wlroots: fade through",
+	},
+	[FX_ANIMATION_BUILTIN_SQUASH - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  float p = umbriel_clamped_progress;\n"
+		"  float pulse = 16.0 * p * p * (1.0 - p) * (1.0 - p);\n"
+		"  vec2 scale = vec2(1.0 - 0.02 * pulse, 1.0 - 0.045 * pulse);\n"
+		"  return umbriel_sample((uv - 0.5) / scale + 0.5);\n"
+		"}\n",
+		"wlroots: squash",
+	},
 };
+
+static_assert(FX_ANIMATION_BUILTIN_COUNT - 1 ==
+		sizeof(((struct wlr_gles2_renderer *)0)->anim_builtins) /
+		sizeof(((struct wlr_gles2_renderer *)0)->anim_builtins[0]),
+	"the renderer's built-in cache and enum fx_animation_builtin disagree");
 
 struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
 		struct wlr_renderer *renderer, enum fx_animation_builtin builtin) {
@@ -189,7 +211,7 @@ struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
 		return NULL;
 	}
 	if (builtin <= FX_ANIMATION_BUILTIN_NONE ||
-			builtin > FX_ANIMATION_BUILTIN_FADE_OUT) {
+			builtin >= FX_ANIMATION_BUILTIN_COUNT) {
 		return NULL;
 	}
 
