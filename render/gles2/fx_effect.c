@@ -367,14 +367,31 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	int buf_w = pass->buffer->buffer->width;
 	int buf_h = pass->buffer->buffer->height;
 
-	/* Capture the current framebuffer contents into a texture. The copy has to
-	 * have the read buffer's component count and not more: the target is an
-	 * XRGB8888 dmabuf on some machines, which is a three-component framebuffer
-	 * there, and a driver refuses to up-convert it into an RGBA texture
-	 * (Mesa: "Unable to up-convert the component count") — the copy is then
-	 * empty and the effect draws white over the node. Asking GL what it can
-	 * read keeps the texture RGBA where the buffer is, and RGB where it is
-	 * not, without guessing from the DRM format. */
+	/* Only the box is saved, not the whole framebuffer: a 400x300 window on a
+	 * 1280x720 output copies a tenth of the pixels, and the copy is what an
+	 * animated frame costs (measured: 6.4 ms of 7.4 ms per frame on llvmpipe
+	 * with the whole buffer, see fx-test/tools/animation_cost.py). The box is
+	 * clipped to the buffer here and the uv is taken from the clipped region,
+	 * so a window hanging off the edge still samples the right texels —
+	 * GL_CLAMP_TO_EDGE covers the part outside. */
+	int cx1 = box->x < 0 ? 0 : box->x;
+	int cy1 = box->y < 0 ? 0 : box->y;
+	int cx2 = box->x + box->width > buf_w ? buf_w : box->x + box->width;
+	int cy2 = box->y + box->height > buf_h ? buf_h : box->y + box->height;
+	if (cx2 <= cx1 || cy2 <= cy1) {
+		return;
+	}
+	int copy_w = cx2 - cx1;
+	int copy_h = cy2 - cy1;
+
+	/* Capture the box into a texture. The copy has to have the read buffer's
+	 * component count and not more: the target is an XRGB8888 dmabuf on some
+	 * machines, which is a three-component framebuffer there, and a driver
+	 * refuses to up-convert it into an RGBA texture (Mesa: "Unable to
+	 * up-convert the component count") — the copy is then empty and the effect
+	 * draws white over the node. Asking GL what it can read keeps the texture
+	 * RGBA where the buffer is, and RGB where it is not, without guessing from
+	 * the DRM format. */
 	GLint read_format = GL_RGBA;
 	glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
 	GLenum tex_format = read_format == GL_RGB ? GL_RGB : GL_RGBA;
@@ -386,9 +403,12 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexImage2D(GL_TEXTURE_2D, 0, tex_format, buf_w, buf_h, 0, tex_format,
+	glTexImage2D(GL_TEXTURE_2D, 0, tex_format, copy_w, copy_h, 0, tex_format,
 		GL_UNSIGNED_BYTE, NULL);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, buf_w, buf_h);
+	/* The box' y is already a row of this framebuffer: the pass draws with the
+	 * scene's y flip in its projection matrix, so the framebuffer's row 0 is the
+	 * scene's top row, which is also how the uv below reads it back. */
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cx1, cy1, copy_w, copy_h);
 
 	push_gles2_debug(renderer);
 	glUseProgram(shader->program);
@@ -473,10 +493,10 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	float x2 = 2.0f * (box->x + box->width) / buf_w - 1.0f;
 	float y2 = 2.0f * (box->y + box->height) / buf_h - 1.0f;
 
-	float uv_x1 = (float)box->x / buf_w;
-	float uv_y1 = (float)box->y / buf_h;
-	float uv_x2 = (float)(box->x + box->width) / buf_w;
-	float uv_y2 = (float)(box->y + box->height) / buf_h;
+	float uv_x1 = (float)(box->x - cx1) / copy_w;
+	float uv_y1 = (float)(box->y - cy1) / copy_h;
+	float uv_x2 = (float)(box->x + box->width - cx1) / copy_w;
+	float uv_y2 = (float)(box->y + box->height - cy1) / copy_h;
 
 	GLfloat verts[] = {
 		x1, y1,   uv_x1, uv_y1,
