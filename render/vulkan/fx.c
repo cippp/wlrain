@@ -957,18 +957,28 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 
 /* ---- drawing back into the pass ---- */
 
+/* The texture coordinates a drawn image is sampled with, in the pass' normalized
+ * coordinates: uv = @offset + position * @size. NULL means the identity, which
+ * is what every draw that copies a region one to one wants. */
+struct image_uv {
+	float offset_x, offset_y;
+	float size_x, size_y;
+};
+
 /* Draws an image over the whole of the pass' target, one to one. The record of
  * what was written goes to the pass' updated region, so the blend-to-output
  * subpass redraws it. @alpha multiplies the drawn color, which is what the
  * built-in animation fades use: a fade is the node's box copied and drawn back
  * over itself with a smaller alpha, and with the blend mode NONE that is the
- * frame multiplied by the factor. */
+ * frame multiplied by the factor. @uv is how the built-in squash samples the box
+ * larger than it is. */
 static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		VkDescriptorSet source_ds, const pixman_region32_t *clip,
 		enum wlr_render_blend_mode blend_mode,
 		const struct fx_corner_fradii *corners,
 		const struct clipped_fregion *clipped_region,
-		const struct wlr_box *fx_box, float alpha) {
+		const struct wlr_box *fx_box, float alpha,
+		const struct image_uv *uv) {
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
@@ -1034,6 +1044,12 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		.uv_off = { 0, 0 },
 		.uv_size = { 1, 1 },
 	};
+	if (uv != NULL) {
+		vert.uv_off[0] = uv->offset_x;
+		vert.uv_off[1] = uv->offset_y;
+		vert.uv_size[0] = uv->size_x;
+		vert.uv_size[1] = uv->size_y;
+	}
 	memcpy(vert.proj_packed, proj, sizeof(vert.proj_packed));
 
 	// The image is drawn one to one and is already in the pass' color space
@@ -1224,7 +1240,8 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
-				&options->base.clipped_region, &options->base.dst_box, 1.0f);
+				&options->base.clipped_region, &options->base.dst_box, 1.0f,
+				NULL);
 
 			if (options->base.clip == NULL) {
 				pixman_region32_fini(&full);
@@ -1334,7 +1351,7 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	// the region had before the redraw
 	fx->used_this_frame = true;
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
-		NULL, NULL, NULL, 1.0f);
+		NULL, NULL, NULL, 1.0f, NULL);
 }
 
 /* ---- per-output state ---- */
@@ -1515,17 +1532,20 @@ static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 
 /* ---- the animation pass ---- */
 
-/* What a built-in animation is: the node's box sampled back over itself with
- * this factor, drawn with the blend mode NONE — the frame multiplied, exactly
- * what the GLES2 programs return (render/gles2/fx_effect.c). A program of the
- * caller's own cannot run here: those are GLSL compiled at runtime and Vulkan
- * has no compiler, so only the built-ins have a pipeline. */
-static void apply_animation_fade(struct wlr_vk_render_pass *pass,
-		struct wlr_output *output, const struct wlr_box *box, float factor) {
-	// At 1 the frame is the one the animation started from: no copy and no
-	// draw, which is also what makes the last frame of a fade byte-identical
-	// to the frame without the animation
-	if (factor >= 1.0f) {
+/* What a built-in animation is: the node's box copied and drawn back over
+ * itself, with the colors multiplied by @factor and the texture sampled with
+ * @scale_x/@scale_y around the box's middle, drawn with the blend mode NONE —
+ * the frame multiplied, and the squash sampled larger, exactly what the GLES2
+ * programs return (render/gles2/fx_effect.c). A program of the caller's own
+ * cannot run here: those are GLSL compiled at runtime and Vulkan has no
+ * compiler, so only the built-ins have a path. */
+static void apply_animation_draw(struct wlr_vk_render_pass *pass,
+		struct wlr_output *output, const struct wlr_box *box, float factor,
+		float scale_x, float scale_y) {
+	// Where the animation changes nothing the frame is the one it started from:
+	// no copy and no draw, which is also what makes the last frame of an
+	// animation byte-identical to the frame without one
+	if (factor >= 1.0f && scale_x >= 1.0f && scale_y >= 1.0f) {
 		return;
 	}
 
@@ -1574,8 +1594,26 @@ static void apply_animation_fade(struct wlr_vk_render_pass *pass,
 	}
 
 	if (copied) {
+		// The squash magnifies about the box's middle, in the pass'
+		// normalized coordinates: uv' = middle + (uv - middle) / scale, i.e.
+		// the offset and size the vertex shader puts on top of the position.
+		// The middle is the box's and not the drawn region's, so that a box
+		// hanging off the output is shrunk like the whole of it would be.
+		struct image_uv uv = {
+			.size_x = 1.0f / scale_x,
+			.size_y = 1.0f / scale_y,
+		};
+		const bool scaled = scale_x < 1.0f || scale_y < 1.0f;
+		if (scaled) {
+			float middle_x = ((float)box->x + box->width * 0.5f) / width;
+			float middle_y = ((float)box->y + box->height * 0.5f) / height;
+			uv.offset_x = middle_x * (1.0f - uv.size_x);
+			uv.offset_y = middle_y * (1.0f - uv.size_y);
+		}
+
 		draw_image_in_pass(pass, fx->anim.ds, &region,
-			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, NULL, factor);
+			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, NULL, factor,
+			scaled ? &uv : NULL);
 	}
 
 	pixman_region32_fini(&region);
@@ -1601,9 +1639,9 @@ static void draw_animation_slot(void *data, const struct fx_slot *slot,
 		return;
 	}
 
-	float factor;
-	if (!fx_animation_fade_factor(slot->builtin,
-			slot->parameters.linear_progress, &factor)) {
+	float factor, scale_x, scale_y;
+	if (!fx_animation_builtin_at(slot->builtin,
+			slot->parameters.linear_progress, &factor, &scale_x, &scale_y)) {
 		static bool warned_builtin = false;
 		if (!warned_builtin) {
 			wlr_log(WLR_INFO, "Built-in animation %d has no Vulkan path; "
@@ -1613,7 +1651,8 @@ static void draw_animation_slot(void *data, const struct fx_slot *slot,
 		return;
 	}
 
-	apply_animation_fade(ctx->pass, ctx->output, box, factor);
+	apply_animation_draw(ctx->pass, ctx->output, box, factor, scale_x,
+		scale_y);
 }
 
 void vulkan_fx_end_animation(struct wlr_vk_render_pass *pass,

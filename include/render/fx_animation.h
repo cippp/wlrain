@@ -20,10 +20,16 @@ typedef void (*fx_animation_draw_fn)(void *ctx, const struct fx_slot *slot,
 void fx_animation_walk(struct wlr_scene_node *node, fx_animation_draw_fn draw,
 	void *ctx);
 
-/* The factor a built-in fade multiplies the frame by at @progress, clamped to
- * [0, 1]. Returns false for the built-ins that are not a fade: the Vulkan pass
- * draws the fades from this, and has no equivalent for the rest. */
-bool fx_animation_fade_factor(enum fx_animation_builtin builtin,
-	float progress, float *factor);
+/* What a built-in animation does to the node's box at @progress, clamped to
+ * [0, 1]: the factor the box's colors are multiplied by (@factor, 1 = unchanged)
+ * and the scale the box is sampled with around its middle (@scale_x, @scale_y,
+ * 1 = unchanged). The two are separate because a fade is the first and the
+ * squash is the second; both are 1 where the animation changes nothing.
+ *
+ * Returns false for a built-in that is not one of those, i.e. one this API
+ * cannot express: the Vulkan pass, which draws from these numbers instead of a
+ * program, skips it. */
+bool fx_animation_builtin_at(enum fx_animation_builtin builtin, float progress,
+	float *factor, float *scale_x, float *scale_y);
 
 #endif

@@ -254,9 +254,10 @@ void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_outpu
  *
  * GLES2 draws the built-in effects with a program compiled on first use and a
  * caller's program as given. Vulkan has no runtime compiler, so it draws the
- * built-in fades from the slot's enum — the same arithmetic, on a copy of the
- * box — and skips a slot that carries a program, where the program cannot run
- * (see design-decisions/renderer-divergences.md). */
+ * built-ins from the slot's enum instead — the same arithmetic on a copy of the
+ * box: the fades multiply it, the squash samples it larger — and skips a slot
+ * that carries a program, where the program cannot run (see
+ * design-decisions/renderer-divergences.md). */
 void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
 		struct wlr_scene_output *scene_output);
 

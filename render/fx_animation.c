@@ -88,13 +88,17 @@ void fx_animation_walk(struct wlr_scene_node *node, fx_animation_draw_fn draw,
 	walk(node, 0, 0, draw, ctx);
 }
 
-bool fx_animation_fade_factor(enum fx_animation_builtin builtin,
-		float progress, float *factor) {
+bool fx_animation_builtin_at(enum fx_animation_builtin builtin,
+		float progress, float *factor, float *scale_x, float *scale_y) {
 	if (progress < 0.0f) {
 		progress = 0.0f;
 	} else if (progress > 1.0f) {
 		progress = 1.0f;
 	}
+
+	*factor = 1.0f;
+	*scale_x = 1.0f;
+	*scale_y = 1.0f;
 
 	switch (builtin) {
 	case FX_ANIMATION_BUILTIN_FADE_IN:
@@ -106,8 +110,21 @@ bool fx_animation_fade_factor(enum fx_animation_builtin builtin,
 	case FX_ANIMATION_BUILTIN_FADE_THROUGH:
 		*factor = fabsf(2.0f * progress - 1.0f);
 		return true;
-	case FX_ANIMATION_BUILTIN_NONE:
 	case FX_ANIMATION_BUILTIN_SQUASH:
+		/* The same numbers as the GLES2 built-in's program
+		 * (render/gles2/fx_effect.c): a pulse that is 0 at both ends and 1 in
+		 * the middle, shrinking the box by 2% across and 4.5% down, which is
+		 * drawn by sampling it larger - `(uv - 0.5) / scale + 0.5` there, the
+		 * inverse scale here. A test asserts both on the same pixels
+		 * (test/test_animation.c), so the two cannot drift apart quietly. */
+		{
+			float pulse = 16.0f * progress * progress *
+				(1.0f - progress) * (1.0f - progress);
+			*scale_x = 1.0f - 0.02f * pulse;
+			*scale_y = 1.0f - 0.045f * pulse;
+		}
+		return true;
+	case FX_ANIMATION_BUILTIN_NONE:
 	case FX_ANIMATION_BUILTIN_COUNT:
 		break;
 	}
