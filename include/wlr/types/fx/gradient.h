@@ -9,7 +9,9 @@
  * "as many as the driver's uniform array allows". Here the limit is fixed
  * (FX_GRADIENT_MAX_COLORS) and a rect that is given more keeps the first ones,
  * because the shader is compiled once: a recompilation would be a stall per new
- * stop count, and no compositor switches gradients that often.
+ * stop count, and no compositor switches gradients that often. The first time
+ * that happens the scene logs it at WLR_ERROR, once, because the rect is then
+ * not the picture the compositor asked for.
  */
 
 #ifndef WLR_TYPES_FX_GRADIENT_H

@@ -1127,6 +1127,17 @@ void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
 
 	int32_t colors_size = stored.colors_size;
 	if (colors_size > FX_GRADIENT_MAX_COLORS) {
+		// Say it once, at the level a compositor shows by default: the
+		// gradient it asked for is not the one it gets, and the only other
+		// sign would be a picture that differs from scenefx's. Once,
+		// because an animated gradient would repeat it on every frame.
+		static bool warned = false;
+		if (!warned) {
+			wlr_log(WLR_ERROR, "A gradient has %d stops, but the shader keeps "
+				"%d: the extra stops are ignored (see fx_gradient)", colors_size,
+				FX_GRADIENT_MAX_COLORS);
+			warned = true;
+		}
 		colors_size = FX_GRADIENT_MAX_COLORS;
 	}
 	if (colors_size < 0) {
