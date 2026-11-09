@@ -253,6 +253,38 @@ static void test_back_to_solid(struct render_fixture *fx) {
 	free(frame);
 }
 
+/* The shader keeps a fixed number of stops, so a gradient with more carries the
+ * first ones and says so once. That is a deliberate difference from scenefx,
+ * which recompiles its program to allow any count, so it is asserted where it
+ * happens: the stored count and the stored colors. */
+static void test_too_many_stops(struct render_fixture *fx) {
+	enum { COUNT = FX_GRADIENT_MAX_COLORS + 2 };
+	float colors[4 * COUNT];
+	for (int i = 0; i < COUNT; i++) {
+		colors[4 * i + 0] = (float)i / (float)(COUNT - 1);
+		colors[4 * i + 1] = 0.0f;
+		colors[4 * i + 2] = 0.0f;
+		colors[4 * i + 3] = 1.0f;
+	}
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.range = { .x = 0, .y = 0, .width = RECT, .height = RECT },
+		.origin = { 0.5f, 0.5f },
+		.blend = true,
+		.colors_size = COUNT,
+		.colors = colors,
+	};
+	struct wlr_scene_rect *rect = add_rect(fx);
+	wlr_scene_rect_set_gradient(rect, &gradient);
+
+	assert(rect->gradient.colors_size == FX_GRADIENT_MAX_COLORS);
+	for (int i = 0; i < FX_GRADIENT_MAX_COLORS; i++) {
+		assert(rect->gradient.colors[4 * i] == colors[4 * i]);
+	}
+
+	wlr_scene_node_destroy(&rect->node);
+}
+
 int main(void) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, SIZE, SIZE)) {
@@ -266,6 +298,7 @@ int main(void) {
 	test_rounded(&fx);
 	test_rounded_solid(&fx);
 	test_back_to_solid(&fx);
+	test_too_many_stops(&fx);
 
 	render_fixture_fini(&fx);
 
