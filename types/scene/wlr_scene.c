@@ -413,8 +413,94 @@ static void scene_corner_region_subtract(pixman_region32_t *region, int x, int y
 	pixman_region32_fini(&corners);
 }
 
-static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
-		pixman_region32_t *opaque) {
+/* The clip of a node, in the node's own coordinates, kept in an addon instead
+ * of a scene node field: a field added to wlr_scene_node would push every field
+ * of wlr_scene_tree and of the nodes below it out of their upstream offsets
+ * (test/abi.c), and a clip only exists on the nodes that ask for one. */
+struct scene_node_clip {
+	struct wlr_addon addon;
+	pixman_region32_t region;
+};
+
+static void scene_node_clip_destroy(struct wlr_addon *addon) {
+	struct scene_node_clip *clip = wl_container_of(addon, clip, addon);
+	pixman_region32_fini(&clip->region);
+	free(clip);
+}
+
+static const struct wlr_addon_interface scene_node_clip_impl = {
+	.name = "wlr_scene_node_clip",
+	.destroy = scene_node_clip_destroy,
+};
+
+// NULL when the node is not clipped
+static struct scene_node_clip *scene_node_get_clip(struct wlr_scene_node *node) {
+	struct wlr_addon *addon =
+		wlr_addon_find(&node->addons, node, &scene_node_clip_impl);
+	if (addon == NULL) {
+		return NULL;
+	}
+	struct scene_node_clip *clip = NULL;
+	return wl_container_of(addon, clip, addon);
+}
+
+// Cuts `region`, which is in scene coordinates, by the clip of the node and of
+// every ancestor of it.
+static void scene_node_apply_clip(struct wlr_scene_node *node,
+		pixman_region32_t *region) {
+	pixman_region32_t clip;
+
+	for (; node != NULL; node = node->parent != NULL ? &node->parent->node : NULL) {
+		struct scene_node_clip *node_clip = scene_node_get_clip(node);
+		if (node_clip == NULL) {
+			continue;
+		}
+
+		int x, y;
+		if (!wlr_scene_node_coords(node, &x, &y)) {
+			return;
+		}
+
+		pixman_region32_init(&clip);
+		pixman_region32_copy(&clip, &node_clip->region);
+		pixman_region32_translate(&clip, x, y);
+		pixman_region32_intersect(region, region, &clip);
+		pixman_region32_fini(&clip);
+	}
+}
+
+// Whether the scene coordinate (`x`, `y`) is inside the clip of the node and of
+// every ancestor: a clipped-away part does not receive input.
+static bool scene_node_contains_clip(struct wlr_scene_node *node, int x, int y) {
+	pixman_region32_t clip;
+
+	for (; node != NULL; node = node->parent != NULL ? &node->parent->node : NULL) {
+		struct scene_node_clip *node_clip = scene_node_get_clip(node);
+		if (node_clip == NULL) {
+			continue;
+		}
+
+		int nx, ny;
+		if (!wlr_scene_node_coords(node, &nx, &ny)) {
+			return false;
+		}
+
+		pixman_region32_init(&clip);
+		pixman_region32_copy(&clip, &node_clip->region);
+		pixman_region32_translate(&clip, nx, ny);
+		bool inside = pixman_region32_contains_point(&clip, x, y, NULL);
+		pixman_region32_fini(&clip);
+
+		if (!inside) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static void scene_node_opaque_region_unclipped(struct wlr_scene_node *node,
+		int x, int y, pixman_region32_t *opaque) {
 	int width, height;
 	scene_node_get_size(node, &width, &height);
 
@@ -481,6 +567,13 @@ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
 	pixman_region32_fini(opaque);
 	pixman_region32_init_rect(opaque, x, y, width, height);
 	scene_corner_region_subtract(opaque, x, y, width, height, corners);
+}
+
+static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
+		pixman_region32_t *opaque) {
+	scene_node_opaque_region_unclipped(node, x, y, opaque);
+	// What a clip cuts away draws nothing, so it does not occlude what is below
+	scene_node_apply_clip(node, opaque);
 }
 
 struct scene_update_data {
@@ -781,6 +874,10 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 	pixman_region32_intersect_rect(&node->visible, &node->visible,
 		visible_box.x, visible_box.y, visible_box.width, visible_box.height);
 
+	// A node only shows inside its clip and the clips above it, so that is the
+	// region it is damaged over and the clip the render list hands down
+	scene_node_apply_clip(node, &node->visible);
+
 	if (data->calculate_visibility) {
 		pixman_region32_t opaque;
 		pixman_region32_init(&opaque);
@@ -1020,6 +1117,40 @@ void scene_node_damage_extents(struct wlr_scene_node *node) {
 	// The node itself did not move or change size, so nothing is known to have
 	// changed: the old region comes from node->visible and the new one from the
 	// boundary of where the node now reaches.
+	scene_node_update(node, NULL);
+}
+
+void wlr_scene_node_set_clip_region(struct wlr_scene_node *node,
+		const pixman_region32_t *region) {
+	struct scene_node_clip *clip = scene_node_get_clip(node);
+
+	if (region == NULL || pixman_region32_empty(region)) {
+		if (clip == NULL) {
+			return;
+		}
+		wlr_addon_finish(&clip->addon);
+		scene_node_update(node, NULL);
+		return;
+	}
+
+	if (clip != NULL && pixman_region32_equal(&clip->region, region)) {
+		return;
+	}
+
+	if (clip == NULL) {
+		clip = calloc(1, sizeof(*clip));
+		if (clip == NULL) {
+			return;
+		}
+		pixman_region32_init(&clip->region);
+		wlr_addon_init(&clip->addon, &node->addons, node,
+			&scene_node_clip_impl);
+	}
+	pixman_region32_copy(&clip->region, region);
+
+	// The old shape is the node's visible region, the new one is the boundary
+	// of the subtree: the update damages both and recomputes the visibility of
+	// every node under it with the new clip in place
 	scene_node_update(node, NULL);
 }
 
@@ -2167,6 +2298,11 @@ struct node_at_data {
 static bool scene_node_at_iterator(struct wlr_scene_node *node,
 		int lx, int ly, void *data) {
 	struct node_at_data *at_data = data;
+
+	if (!scene_node_contains_clip(node, (int)floor(at_data->lx),
+			(int)floor(at_data->ly))) {
+		return false;
+	}
 
 	double rx = at_data->lx - lx;
 	double ry = at_data->ly - ly;
