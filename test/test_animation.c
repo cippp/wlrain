@@ -21,6 +21,14 @@
  * animation is also asked for at a third of the way (a value no other frame of
  * the test has).
  *
+ * The squash is not a factor but a resample: the box is drawn back over itself
+ * sampled 2% wider and 4.5% taller, so it grows instead of changing color. The
+ * frame that catches it is the middle one, and it is caught by *where* the
+ * content is: a one pixel red line near the right edge of a 400 pixel box moves
+ * three pixels left, one near the bottom edge moves seven up. A scale with the
+ * wrong sign, or a resample about the wrong middle, moves them the other way and
+ * leaves the old position green.
+ *
  * Runs where the fixture runs: GLES2 by default, Vulkan with
  * WLR_TEST_RENDERER=vulkan. No renderer means skip (77), not pass.
  */
@@ -34,7 +42,7 @@
 
 #include "render_fixture.h"
 
-#define SIZE 128
+#define SIZE 512
 #define RECT 40
 #define RECT_XY 24
 // A couple of pixels inside the rect, and one outside it
@@ -43,7 +51,18 @@
 #define OUTSIDE_X 4
 #define OUTSIDE_Y 4
 
+// The squash is measured on a box big enough that a 2% resample moves a line by
+// a few pixels: 400 px, centred on the output, from (56, 56) to (456, 456)
+#define BOX 400
+#define BOX_XY 56
+#define BOX_MID (BOX_XY + BOX / 2)
+// The red lines are 1 px, and they are at 90% of the box: 363 px in, 419 global
+#define LINE_AT (BOX_XY + 363)
+#define LINE_LEN 100
+#define LINE_START (BOX_XY + 150)
+
 static const float GREEN[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+static const float RED[4] = {1.0f, 0.0f, 0.0f, 1.0f};
 
 static bool checks_ok = true;
 
@@ -81,6 +100,84 @@ static void expect_between(uint32_t px, uint32_t from, uint32_t to,
 			"#%06x\n", label, px, from, to);
 		checks_ok = false;
 	}
+}
+
+/* Where the two red lines sit after the squash at its middle: the 2% across and
+ * 4.5% down of the box's middle, in pixels of a 400 px box. */
+#define LINE_DUE_X (LINE_AT - 3)
+#define LINE_DUE_Y (LINE_AT - 7)
+
+static void expect_line(struct render_fixture *fx, int x, int y, bool red,
+		const char *label) {
+	uint32_t px = render_pixel(fx, x, y);
+	int red_channel = render_frame_red(px);
+
+	if (red && red_channel < 100) {
+		fprintf(stderr, "animation: %s at (%d, %d) is #%06x, expected the red "
+			"line\n", label, x, y, px);
+		checks_ok = false;
+	} else if (!red && red_channel > 60) {
+		fprintf(stderr, "animation: %s at (%d, %d) is #%06x, expected green\n",
+			label, x, y, px);
+		checks_ok = false;
+	}
+}
+
+/* A green box with a one pixel red line at 90% across and another at 90% down.
+ * The squash draws the box back over itself and samples it larger, so both lines
+ * move towards the middle and the pixels they came from become green; the scale
+ * is small, so they only move by 3 and 7 pixels and nothing else may change. */
+static bool check_squash(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *box = wlr_scene_rect_create(tree, BOX, BOX, GREEN);
+	assert(box != NULL);
+	struct wlr_scene_rect *column = wlr_scene_rect_create(tree, 1, LINE_LEN,
+		RED);
+	assert(column != NULL);
+	wlr_scene_node_set_position(&column->node, 363, 150);
+	struct wlr_scene_rect *row = wlr_scene_rect_create(tree, LINE_LEN, 1, RED);
+	assert(row != NULL);
+	wlr_scene_node_set_position(&row->node, 150, 363);
+	wlr_scene_node_set_position(&tree->node, BOX_XY, BOX_XY);
+
+	// No slot: the lines are where they are, and the pixels beside them are not
+	expect_line(fx, LINE_AT, BOX_MID, true, "the box without a squash");
+	expect_line(fx, BOX_MID, LINE_AT, true, "the box without a squash");
+	expect_line(fx, LINE_DUE_X, BOX_MID, false, "the box without a squash");
+	expect_line(fx, BOX_MID, LINE_DUE_Y, false, "the box without a squash");
+
+	// The pulse is 0 at both ends, so both frames are the box as it is
+	wlr_scene_node_set_animation_move(&tree->node, 0.0f);
+	expect_line(fx, LINE_AT, BOX_MID, true, "the squash at 0");
+	expect_line(fx, BOX_MID, LINE_AT, true, "the squash at 0");
+
+	// Halfway is the widest the pulse gets: the lines have moved inwards
+	wlr_scene_node_set_animation_move(&tree->node, 0.5f);
+	expect_line(fx, LINE_AT, BOX_MID, false, "the squash at 0.5");
+	expect_line(fx, BOX_MID, LINE_AT, false, "the squash at 0.5");
+	expect_line(fx, LINE_DUE_X, BOX_MID, true, "the squash at 0.5");
+	expect_line(fx, BOX_MID, LINE_DUE_Y, true, "the squash at 0.5");
+	// The resample must not touch the middle of the box or what is around it
+	const uint32_t middle = render_pixel(fx, BOX_MID, BOX_MID);
+	if (render_frame_green(middle) < 200 || render_frame_red(middle) > 60) {
+		fprintf(stderr, "animation: the squash at 0.5 drew #%06x in the middle "
+			"of the box\n", middle);
+		checks_ok = false;
+	}
+	if (render_pixel(fx, OUTSIDE_X, OUTSIDE_Y) != 0) {
+		fprintf(stderr, "animation: the squash drew outside its box\n");
+		checks_ok = false;
+	}
+
+	wlr_scene_node_set_animation_move(&tree->node, 1.0f);
+	expect_line(fx, LINE_AT, BOX_MID, true, "the squash at 1");
+	expect_line(fx, BOX_MID, LINE_AT, true, "the squash at 1");
+	expect_line(fx, LINE_DUE_X, BOX_MID, false, "the squash at 1");
+	expect_line(fx, BOX_MID, LINE_DUE_Y, false, "the squash at 1");
+
+	wlr_scene_node_destroy(&tree->node);
+	return checks_ok;
 }
 
 int main(void) {
@@ -152,6 +249,11 @@ int main(void) {
 	}
 
 	wlr_scene_node_destroy(&tree->node);
+
+	if (!check_squash(&fx)) {
+		checks_ok = false;
+	}
+
 	render_fixture_fini(&fx);
 
 	if (!checks_ok) {
@@ -159,6 +261,6 @@ int main(void) {
 		return 1;
 	}
 
-	printf("animation: a fade darkens the node's box and ends as it is\n");
+	printf("animation: a fade darkens the node's box, a squash resamples it\n");
 	return 0;
 }

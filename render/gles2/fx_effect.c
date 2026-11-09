@@ -207,8 +207,9 @@ static_assert(FX_ANIMATION_BUILTIN_COUNT - 1 ==
 struct wlr_fx_effect_shader *wlr_fx_effect_shader_get_builtin(
 		struct wlr_renderer *renderer, enum fx_animation_builtin builtin) {
 	if (renderer == NULL || !wlr_renderer_is_gles2(renderer)) {
-		/* the pass has no Vulkan implementation yet; a caller that asks is
-		 * told so instead of getting a slot that draws nothing */
+		/* On Vulkan a built-in is not a program at all: the pass draws it
+		 * from the slot's enum (render/vulkan/fx.c), so there is nothing to
+		 * return here and nothing is missing */
 		return NULL;
 	}
 	if (builtin <= FX_ANIMATION_BUILTIN_NONE ||
