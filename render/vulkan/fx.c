@@ -30,11 +30,13 @@
 #include <wlr/render/pass.h>
 #include <wlr/render/tracy.h>
 #include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_scene.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 
+#include "render/fx_animation.h"
 #include "render/fx_blur.h"
 #include "render/fx_failures.h"
 #include "render/vulkan.h"
@@ -73,6 +75,9 @@ struct wlr_vk_fx {
 	struct wlr_vk_fx_target chain[2];
 	/* Copy of a region around a redraw (wlr_render_pass_save_region) */
 	struct wlr_vk_fx_target saved;
+	/* The box of an animating node, for the animation pass: it has to be a
+	 * copy, because the box is drawn back over itself */
+	struct wlr_vk_fx_target anim;
 	/* The cached blurred backdrop and the clean source for a partial re-blur */
 	struct wlr_vk_fx_target optimized_blur;
 	struct wlr_vk_fx_target optimized_no_blur;
@@ -373,6 +378,7 @@ static void fx_release_targets(struct wlr_vk_fx *fx) {
 		destroy_target(fx, &fx->chain[i]);
 	}
 	destroy_target(fx, &fx->saved);
+	destroy_target(fx, &fx->anim);
 	destroy_target(fx, &fx->optimized_blur);
 	destroy_target(fx, &fx->optimized_no_blur);
 	// Whatever the cache held is gone with the images
@@ -953,13 +959,16 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 
 /* Draws an image over the whole of the pass' target, one to one. The record of
  * what was written goes to the pass' updated region, so the blend-to-output
- * subpass redraws it. */
+ * subpass redraws it. @alpha multiplies the drawn color, which is what the
+ * built-in animation fades use: a fade is the node's box copied and drawn back
+ * over itself with a smaller alpha, and with the blend mode NONE that is the
+ * frame multiplied by the factor. */
 static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		VkDescriptorSet source_ds, const pixman_region32_t *clip,
 		enum wlr_render_blend_mode blend_mode,
 		const struct fx_corner_fradii *corners,
 		const struct clipped_fregion *clipped_region,
-		const struct wlr_box *fx_box) {
+		const struct wlr_box *fx_box, float alpha) {
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
@@ -1029,7 +1038,7 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 
 	// The image is drawn one to one and is already in the pass' color space
 	struct wlr_vk_frag_texture_pcr_data frag = {
-		.alpha = 1.0f,
+		.alpha = alpha,
 		.luminance_multiplier = 1.0f,
 	};
 	frag.matrix[0][0] = frag.matrix[1][1] = frag.matrix[2][2] = 1.0f;
@@ -1215,7 +1224,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
-				&options->base.clipped_region, &options->base.dst_box);
+				&options->base.clipped_region, &options->base.dst_box, 1.0f);
 
 			if (options->base.clip == NULL) {
 				pixman_region32_fini(&full);
@@ -1325,7 +1334,7 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	// the region had before the redraw
 	fx->used_this_frame = true;
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
-		NULL, NULL, NULL);
+		NULL, NULL, NULL, 1.0f);
 }
 
 /* ---- per-output state ---- */
@@ -1403,6 +1412,7 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 		destroy_target(fx, &fx->chain[i]);
 	}
 	destroy_target(fx, &fx->saved);
+	destroy_target(fx, &fx->anim);
 	destroy_target(fx, &fx->optimized_blur);
 	destroy_target(fx, &fx->optimized_no_blur);
 
@@ -1501,4 +1511,117 @@ static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 	}
 
 	return fx;
+}
+
+/* ---- the animation pass ---- */
+
+/* What a built-in animation is: the node's box sampled back over itself with
+ * this factor, drawn with the blend mode NONE — the frame multiplied, exactly
+ * what the GLES2 programs return (render/gles2/fx_effect.c). A program of the
+ * caller's own cannot run here: those are GLSL compiled at runtime and Vulkan
+ * has no compiler, so only the built-ins have a pipeline. */
+static void apply_animation_fade(struct wlr_vk_render_pass *pass,
+		struct wlr_output *output, const struct wlr_box *box, float factor) {
+	// At 1 the frame is the one the animation started from: no copy and no
+	// draw, which is also what makes the last frame of a fade byte-identical
+	// to the frame without the animation
+	if (factor >= 1.0f) {
+		return;
+	}
+
+	// The copy comes from the blend image, which only the two-pass render
+	// pass has: the one-pass paths render onto the output image, which is not
+	// allocated for sampling.
+	if (!pass->two_pass) {
+		static bool warned_two_pass = false;
+		if (!warned_two_pass) {
+			wlr_log(WLR_INFO, "Animations need the two-pass render pass; "
+				"the slot is skipped");
+			warned_two_pass = true;
+		}
+		return;
+	}
+
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+	int width = buffer->wlr_buffer->width;
+	int height = buffer->wlr_buffer->height;
+
+	int x1 = box->x < 0 ? 0 : box->x;
+	int y1 = box->y < 0 ? 0 : box->y;
+	int x2 = box->x + box->width > width ? width : box->x + box->width;
+	int y2 = box->y + box->height > height ? height : box->y + box->height;
+	if (x2 <= x1 || y2 <= y1) {
+		return;
+	}
+
+	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output, width, height);
+	if (fx == NULL) {
+		return;
+	}
+	fx->used_this_frame = true;
+
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, x1, y1, x2 - x1, y2 - y1);
+
+	bool copied = false;
+	if (pass_suspend(pass)) {
+		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+		if (blend_ds != VK_NULL_HANDLE) {
+			copied = copy_region_to_target(fx, pass, &fx->anim, blend_ds,
+				&region);
+		}
+		pass_resume(pass);
+	}
+
+	if (copied) {
+		draw_image_in_pass(pass, fx->anim.ds, &region,
+			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, NULL, factor);
+	}
+
+	pixman_region32_fini(&region);
+}
+
+struct vulkan_animation_ctx {
+	struct wlr_vk_render_pass *pass;
+	struct wlr_output *output;
+};
+
+static void draw_animation_slot(void *data, const struct fx_slot *slot,
+		const struct wlr_box *box) {
+	struct vulkan_animation_ctx *ctx = data;
+
+	if (slot->shader != NULL) {
+		static bool warned_program = false;
+		if (!warned_program) {
+			wlr_log(WLR_INFO, "An animated effect program is GLES2-only; "
+				"the slot is skipped on Vulkan (see "
+				"design-decisions/renderer-divergences.md)");
+			warned_program = true;
+		}
+		return;
+	}
+
+	float factor;
+	if (!fx_animation_fade_factor(slot->builtin,
+			slot->parameters.linear_progress, &factor)) {
+		static bool warned_builtin = false;
+		if (!warned_builtin) {
+			wlr_log(WLR_INFO, "Built-in animation %d has no Vulkan path; "
+				"the slot is skipped", (int)slot->builtin);
+			warned_builtin = true;
+		}
+		return;
+	}
+
+	apply_animation_fade(ctx->pass, ctx->output, box, factor);
+}
+
+void vulkan_fx_end_animation(struct wlr_vk_render_pass *pass,
+		struct wlr_scene_output *scene_output) {
+	struct vulkan_animation_ctx ctx = {
+		.pass = pass,
+		.output = scene_output->output,
+	};
+	fx_animation_walk(&scene_output->scene->tree.node, draw_animation_slot,
+		&ctx);
 }

@@ -19,6 +19,10 @@
 static const struct wlr_render_pass_impl render_pass_impl;
 static const struct wlr_addon_interface vk_color_transform_impl;
 
+bool is_vulkan_render_pass(const struct wlr_render_pass *render_pass) {
+	return render_pass != NULL && render_pass->impl == &render_pass_impl;
+}
+
 static struct wlr_vk_render_pass *get_render_pass(struct wlr_render_pass *wlr_pass) {
 	assert(wlr_pass->impl == &render_pass_impl);
 	struct wlr_vk_render_pass *pass = wl_container_of(wlr_pass, pass, base);

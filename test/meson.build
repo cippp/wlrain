@@ -146,6 +146,23 @@ test(
 # renderers draw gradients through separate code (GLES2 in the quad programs,
 # Vulkan in a pipeline of its own), and they disagree about which way y counts,
 # so the assertions are in scene coordinates and run on both.
+# A built-in fade drawn by the scene, measured on the frame at four progress
+# values. GLES2 runs a compiled program for it, Vulkan multiplies a sampled copy
+# of the node's box, and the two have to produce the same picture — before the
+# Vulkan pass existed, the fade simply was not drawn there and the first frame
+# of this test was the node itself.
+test(
+	'animation',
+	executable(
+		'test-animation',
+		'test_animation.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+	suite: 'gpu',
+)
+
 test(
 	'gradient',
 	executable(

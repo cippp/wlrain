@@ -322,6 +322,12 @@ struct wlr_gles2_render_pass {
  * rather than read as this one - see design-decisions/renderer-divergences.md. */
 bool is_gles2_render_pass(const struct wlr_render_pass *render_pass);
 
+/* Draws the animation slots of @scene_output's scene over the pass: the uniform
+ * and shader part is shared, the copy of the box and the draw are not. */
+struct wlr_scene_output;
+void wlr_gles2_fx_end_animation(struct wlr_render_pass *wlr_pass,
+	struct wlr_scene_output *scene_output);
+
 bool is_gles2_pixel_format_supported(const struct wlr_gles2_renderer *renderer,
 	const struct wlr_gles2_pixel_format *format);
 const struct wlr_gles2_pixel_format *get_gles2_format_from_drm(uint32_t fmt);
