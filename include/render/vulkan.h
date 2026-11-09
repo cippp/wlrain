@@ -557,6 +557,17 @@ void vulkan_fx_save_region(struct wlr_vk_render_pass *pass,
 	const pixman_region32_t *region, struct wlr_output *output);
 void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	const pixman_region32_t *region, struct wlr_output *output);
+/* Draws the animation slots of the scene: the built-in fades, which are a
+ * sampled copy of the node's box multiplied by a factor. A slot with a program
+ * of its own is skipped (render/fx_animation.c): those are GLSL compiled at
+ * runtime, and this renderer has no compiler. */
+struct wlr_scene_output;
+void vulkan_fx_end_animation(struct wlr_vk_render_pass *pass,
+	struct wlr_scene_output *scene_output);
+
+/* True when the pass was started by this renderer, for the shared code that has
+ * to dispatch on it (render/fx_animation.c) */
+bool is_vulkan_render_pass(const struct wlr_render_pass *render_pass);
 
 // Suballocates a buffer span with the given size from the staging ring buffer
 // that is mapped for CPU access. vulkan_stage_mark_submit must be called after

@@ -27,7 +27,7 @@ gen_pixel_format = [
 ]
 
 if fx_enabled
-	wlr_files += files('fx_blur.c')
+	wlr_files += files('fx_blur.c', 'fx_animation.c')
 else
 	wlr_files += files('fx_disabled.c')
 endif

@@ -249,10 +249,14 @@ void wlr_scene_output_damage_whole_for_test(struct wlr_scene_output *scene_outpu
 
 /* Apply animation effects (slots on scene nodes) to the render pass buffer.
  * Called after all scene content has been rendered but before
- * wlr_render_pass_submit. Walks the scene tree for @scene_output, finds nodes
- * with animation slots, and draws their effect programs over their regions.
- * Does nothing on a renderer that is not GLES2: the effects have no Vulkan
- * implementation (see design-decisions/renderer-divergences.md). */
+ * wlr_render_pass_submit. Walks the scene tree for @scene_output and draws every
+ * slot over the box of the node it is on.
+ *
+ * GLES2 draws the built-in effects with a program compiled on first use and a
+ * caller's program as given. Vulkan has no runtime compiler, so it draws the
+ * built-in fades from the slot's enum — the same arithmetic, on a copy of the
+ * box — and skips a slot that carries a program, where the program cannot run
+ * (see design-decisions/renderer-divergences.md). */
 void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
 		struct wlr_scene_output *scene_output);
 

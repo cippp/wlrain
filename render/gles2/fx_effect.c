@@ -19,6 +19,7 @@
 #include <wlr/render/fx_effect.h>
 #include <wlr/render/wlr_renderer.h>
 
+#include "render/fx_animation.h"
 #include "render/gles2.h"
 
 #include <wlr/types/wlr_scene.h>
@@ -365,71 +366,26 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		const struct fx_animation_parameters *params,
 		const struct wlr_box *box);
 
-/* Recursively walk the scene tree and draw animation effects for nodes with
- * slots. @lx and @ly are the accumulated offset of this node relative to the
- * scene output origin. */
-static void fx_render_node_animation(struct wlr_gles2_render_pass *pass,
-		struct wlr_scene_node *node, int lx, int ly) {
-	if (!node->enabled) {
-		return;
+struct gles2_animation_ctx {
+	struct wlr_render_pass *wlr_pass;
+	struct wlr_renderer *renderer;
+};
+
+/* Draw one slot over the node's box. A built-in slot has no program of its own:
+ * this renderer owns one, compiled on first use (see
+ * wlr_fx_effect_shader_get_builtin). */
+static void gles2_draw_animation_slot(void *data, const struct fx_slot *slot,
+		const struct wlr_box *box) {
+	struct gles2_animation_ctx *ctx = data;
+
+	struct wlr_fx_effect_shader *shader = slot->shader;
+	if (shader == NULL && slot->builtin != FX_ANIMATION_BUILTIN_NONE) {
+		shader = wlr_fx_effect_shader_get_builtin(ctx->renderer,
+			slot->builtin);
 	}
 
-	lx += node->x;
-	ly += node->y;
-
-	/* Draw animation slots for this node */
-	struct fx_slot slots[FX_ANIMATION_SLOTS];
-	unsigned count = wlr_scene_node_animation_slots(node, slots, FX_ANIMATION_SLOTS);
-
-	if (count > 0) {
-		struct wlr_box box = {lx, ly, 0, 0};
-
-		/* Get node geometry */
-		if (node->type == WLR_SCENE_NODE_BUFFER) {
-			struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(node);
-			box.width = sb->buffer->width;
-			box.height = sb->buffer->height;
-		} else if (node->type == WLR_SCENE_NODE_TREE) {
-			/* For tree nodes, use the bounding box if valid */
-			struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-			if (tree->bounding_box_valid) {
-				box.x = lx + tree->bounding_box.x;
-				box.y = ly + tree->bounding_box.y;
-				box.width = tree->bounding_box.width;
-				box.height = tree->bounding_box.height;
-			}
-		}
-
-		if (box.width > 0 && box.height > 0) {
-			for (unsigned i = 0; i < count; i++) {
-				/* A built-in slot has no program of its own: the renderer
-				 * that draws it owns one, compiled on first use */
-				struct wlr_fx_effect_shader *shader = slots[i].shader;
-				if (shader == NULL && slots[i].builtin !=
-						FX_ANIMATION_BUILTIN_NONE) {
-					shader = wlr_fx_effect_shader_get_builtin(
-						&pass->buffer->renderer->wlr_renderer,
-						slots[i].builtin);
-				}
-
-				/* Apply the effect over the node's region */
-				wlr_fx_render_pass_apply_effect(&pass->base, shader,
-					&slots[i].parameters, &box);
-				if (slots[i].shader != NULL) {
-					wlr_fx_effect_shader_unref(slots[i].shader);
-				}
-			}
-		}
-	}
-
-	/* Recurse into children (only tree nodes have children) */
-	if (node->type == WLR_SCENE_NODE_TREE) {
-		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-		struct wlr_scene_node *child;
-		wl_list_for_each(child, &tree->children, link) {
-			fx_render_node_animation(pass, child, lx, ly);
-		}
-	}
+	wlr_fx_render_pass_apply_effect(ctx->wlr_pass, shader, &slot->parameters,
+		box);
 }
 
 /* Apply a single animation effect: bind the shader, upload uniforms, sample
@@ -605,17 +561,17 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	pop_gles2_debug(renderer);
 }
 
-void wlr_fx_render_pass_end_animation(struct wlr_render_pass *wlr_pass,
+void wlr_gles2_fx_end_animation(struct wlr_render_pass *wlr_pass,
 		struct wlr_scene_output *scene_output) {
-	if (wlr_pass == NULL || scene_output == NULL) {
-		return;
-	}
-
 	struct wlr_gles2_render_pass *pass = wlr_fx_get_render_pass(wlr_pass);
 	if (pass == NULL) {
 		return;
 	}
 
-	/* Walk the scene tree from the root */
-	fx_render_node_animation(pass, &scene_output->scene->tree.node, 0, 0);
+	struct gles2_animation_ctx ctx = {
+		.wlr_pass = wlr_pass,
+		.renderer = &pass->buffer->renderer->wlr_renderer,
+	};
+	fx_animation_walk(&scene_output->scene->tree.node,
+		gles2_draw_animation_slot, &ctx);
 }
