@@ -432,6 +432,19 @@ void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
 	float progress);
 
 /**
+ * Limit what the node draws to `region`, in the node's own coordinates: every
+ * pixel outside it is left untouched, and so is every pixel outside the clip
+ * of a parent (a tree's node clips its whole subtree, which is how a snapshot
+ * is cut to an output). Damage, hit-testing and the opaque region follow the
+ * clip: a clipped-away part neither occludes what is below it nor receives
+ * input, and changing the clip damages both the old and the new shape.
+ *
+ * A NULL or empty region removes the clip.
+ */
+void wlr_scene_node_set_clip_region(struct wlr_scene_node *node,
+	const pixman_region32_t *region);
+
+/**
  * Set the position of the node relative to its parent.
  */
 void wlr_scene_node_set_position(struct wlr_scene_node *node, int x, int y);
