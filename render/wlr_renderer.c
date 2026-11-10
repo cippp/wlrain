@@ -328,6 +328,13 @@ int wlr_render_timer_get_duration_ns(struct wlr_render_timer *timer) {
 	return timer->impl->get_duration_ns(timer);
 }
 
+bool wlr_render_timer_wait(struct wlr_render_timer *timer, int64_t timeout_ns) {
+	if (timer == NULL || !timer->impl->wait) {
+		return false;
+	}
+	return timer->impl->wait(timer, timeout_ns);
+}
+
 void wlr_render_timer_destroy(struct wlr_render_timer *timer) {
 	if (timer == NULL) {
 		return;
