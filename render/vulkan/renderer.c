@@ -1701,6 +1701,42 @@ static void vulkan_render_timer_destroy(
 		struct wlr_render_timer *wlr_timer) {
 	struct wlr_vk_render_timer *timer =
 		wl_container_of(wlr_timer, timer, base);
+
+	// A query pool whose timestamps the device has not written yet must not be
+	// destroyed: the device would then write them into freed memory, which is an
+	// invalid use (VUID-vkDestroyQueryPool-queryPool-00793) that a driver may
+	// survive silently or, as nouveau does on a channel fault, not survive at
+	// all. Destroying a timer is not supposed to wait, but the only handle this
+	// API has on the submission is the query itself, so wait for it: it is a
+	// host read, and by the time a caller destroys a timer the frame is usually
+	// long done. Without the wait, `perf_start`/`perf_frame` (the only callers)
+	// would kill the device on the second card here - a WRITE fault at the same
+	// address on every run.
+	// Availability, not VK_QUERY_RESULT_WAIT_BIT: a timer whose frame was never
+	// submitted would never become available, and this function may not hang the
+	// compositor on it. Two hundred milliseconds is far more than a frame.
+	uint64_t data[4] = {0};
+	VkResult res = VK_NOT_READY;
+	for (int i = 0; i < 2000; i++) {
+		res = vkGetQueryPoolResults(timer->renderer->dev->dev,
+			timer->query_pool, 0, 2, sizeof(data), data,
+			2 * sizeof(uint64_t),
+			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		// Both timestamps, not either: the second one is written at the end of
+		// the pass, and destroying the pool before it lands is the fault.
+		if (res != VK_NOT_READY && data[1] != 0 && data[3] != 0) {
+			break;
+		}
+		struct timespec delay = {.tv_nsec = 100 * 1000};
+		nanosleep(&delay, NULL);
+	}
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("vkGetQueryPoolResults (waiting to destroy a timer)", res);
+	} else if (data[1] == 0 || data[3] == 0) {
+		wlr_log(WLR_ERROR, "Destroying a render timer whose timestamps the "
+			"device has not written: the frame was never submitted");
+	}
+
 	vkDestroyQueryPool(timer->renderer->dev->dev, timer->query_pool, NULL);
 	free(timer);
 }
