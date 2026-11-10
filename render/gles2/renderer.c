@@ -390,6 +390,47 @@ static int gles2_get_render_time(struct wlr_render_timer *wlr_timer) {
 	return gl_render_end - timer->gl_cpu_end + cpu_nsec_total;
 }
 
+static bool gles2_render_timer_wait(struct wlr_render_timer *wlr_timer,
+		int64_t timeout_ns) {
+	struct wlr_gles2_render_timer *timer = gles2_get_render_timer(wlr_timer);
+	struct wlr_gles2_renderer *renderer = timer->renderer;
+
+	struct wlr_egl_context prev_ctx;
+	wlr_egl_make_current(renderer->egl, &prev_ctx);
+
+	bool ready = false;
+	struct timespec start;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	while (true) {
+		// A disjoint operation invalidates the query: the results are never
+		// coming, and get_duration_ns() would refuse them anyway
+		GLint64 disjoint;
+		renderer->procs.glGetInteger64vEXT(GL_GPU_DISJOINT_EXT, &disjoint);
+		if (disjoint) {
+			break;
+		}
+
+		GLint available = 0;
+		renderer->procs.glGetQueryObjectivEXT(timer->id,
+			GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+		if (available) {
+			ready = true;
+			break;
+		}
+
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (timespec_to_nsec(&now) - timespec_to_nsec(&start) >= timeout_ns) {
+			break;
+		}
+		struct timespec delay = {.tv_nsec = 100 * 1000};
+		nanosleep(&delay, NULL);
+	}
+
+	wlr_egl_restore_context(&prev_ctx);
+	return ready;
+}
+
 static void gles2_render_timer_destroy(struct wlr_render_timer *wlr_timer) {
 	struct wlr_gles2_render_timer *timer = wl_container_of(wlr_timer, timer, base);
 	struct wlr_gles2_renderer *renderer = timer->renderer;
@@ -413,6 +454,7 @@ static const struct wlr_renderer_impl renderer_impl = {
 
 static const struct wlr_render_timer_impl render_timer_impl = {
 	.get_duration_ns = gles2_get_render_time,
+	.wait = gles2_render_timer_wait,
 	.destroy = gles2_render_timer_destroy,
 };
 

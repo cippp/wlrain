@@ -4063,6 +4063,16 @@ int64_t wlr_scene_timer_get_duration_ns(struct wlr_scene_timer *timer) {
 	return render != -1 ? pre_render + render : -1;
 }
 
+bool wlr_scene_timer_wait(struct wlr_scene_timer *timer, int64_t timeout_ns) {
+	if (timer->render_timer == NULL) {
+		// Nothing was rendered for this frame (it was scanned out, or the pass
+		// never started): the duration is whatever was measured while building
+		// the state, and it is there already
+		return true;
+	}
+	return wlr_render_timer_wait(timer->render_timer, timeout_ns);
+}
+
 void wlr_scene_timer_finish(struct wlr_scene_timer *timer) {
 	if (timer->render_timer) {
 		wlr_render_timer_destroy(timer->render_timer);

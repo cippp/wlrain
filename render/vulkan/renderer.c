@@ -40,6 +40,7 @@
 #include "render/vulkan/shaders/blur2_decode.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
+#include "util/time.h"
 
 // TODO:
 // - use a pipeline cache (not sure when to save though, after every pipeline
@@ -1697,6 +1698,47 @@ static int vulkan_render_timer_get_duration_ns(
 	return (int)(ticks * renderer->dev->timestamp_period);
 }
 
+static bool vulkan_render_timer_wait(struct wlr_render_timer *wlr_timer,
+		int64_t timeout_ns) {
+	struct wlr_vk_render_timer *timer =
+		wl_container_of(wlr_timer, timer, base);
+
+	struct timespec start;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+
+	// Availability, not VK_QUERY_RESULT_WAIT_BIT: a timer whose frame was never
+	// submitted would never become available, and this may not hang the
+	// compositor on it. The poll interval is a fraction of a frame.
+	while (true) {
+		// Layout: [ timestamp1, avail1, timestamp2, avail2 ]
+		uint64_t data[4] = {0};
+		VkResult res = vkGetQueryPoolResults(timer->renderer->dev->dev,
+			timer->query_pool, 0, 2, sizeof(data), data,
+			2 * sizeof(uint64_t),
+			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		// Both timestamps, not either: the second one is written at the end of
+		// the pass. A read that lands between the two writes comes back as
+		// success with one of them missing, so the flags decide, not the result.
+		if ((res == VK_SUCCESS || res == VK_NOT_READY) &&
+				data[1] != 0 && data[3] != 0) {
+			return true;
+		}
+		if (res != VK_SUCCESS && res != VK_NOT_READY) {
+			wlr_vk_error("vkGetQueryPoolResults", res);
+			return false;
+		}
+
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (timespec_to_nsec(&now) - timespec_to_nsec(&start) >= timeout_ns) {
+			return false;
+		}
+
+		struct timespec delay = {.tv_nsec = 100 * 1000};
+		nanosleep(&delay, NULL);
+	}
+}
+
 static void vulkan_render_timer_destroy(
 		struct wlr_render_timer *wlr_timer) {
 	struct wlr_vk_render_timer *timer =
@@ -1712,29 +1754,10 @@ static void vulkan_render_timer_destroy(
 	// long done. Without the wait, `perf_start`/`perf_frame` (the only callers)
 	// would kill the device on the second card here - a WRITE fault at the same
 	// address on every run.
-	// Availability, not VK_QUERY_RESULT_WAIT_BIT: a timer whose frame was never
-	// submitted would never become available, and this function may not hang the
-	// compositor on it. Two hundred milliseconds is far more than a frame.
-	uint64_t data[4] = {0};
-	VkResult res = VK_NOT_READY;
-	for (int i = 0; i < 2000; i++) {
-		res = vkGetQueryPoolResults(timer->renderer->dev->dev,
-			timer->query_pool, 0, 2, sizeof(data), data,
-			2 * sizeof(uint64_t),
-			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-		// Both timestamps, not either: the second one is written at the end of
-		// the pass, and destroying the pool before it lands is the fault.
-		if (res != VK_NOT_READY && data[1] != 0 && data[3] != 0) {
-			break;
-		}
-		struct timespec delay = {.tv_nsec = 100 * 1000};
-		nanosleep(&delay, NULL);
-	}
-	if (res != VK_SUCCESS) {
-		wlr_vk_error("vkGetQueryPoolResults (waiting to destroy a timer)", res);
-	} else if (data[1] == 0 || data[3] == 0) {
+	// Two hundred milliseconds is far more than a frame.
+	if (!vulkan_render_timer_wait(wlr_timer, 200 * 1000 * 1000)) {
 		wlr_log(WLR_ERROR, "Destroying a render timer whose timestamps the "
-			"device has not written: the frame was never submitted");
+			"device has not written in 200 ms");
 	}
 
 	vkDestroyQueryPool(timer->renderer->dev->dev, timer->query_pool, NULL);
@@ -1743,6 +1766,7 @@ static void vulkan_render_timer_destroy(
 
 static const struct wlr_render_timer_impl render_timer_impl = {
 	.get_duration_ns = vulkan_render_timer_get_duration_ns,
+	.wait = vulkan_render_timer_wait,
 	.destroy = vulkan_render_timer_destroy,
 };
 

@@ -124,6 +124,20 @@ struct wlr_render_timer *wlr_render_timer_create(struct wlr_renderer *renderer);
 int wlr_render_timer_get_duration_ns(struct wlr_render_timer *timer);
 
 /**
+ * Wait, up to timeout_ns, for the pass the timer measures to finish on the GPU.
+ *
+ * The duration is only there once the device has written the timestamps, so a
+ * caller that reads the timer of a frame that may still be running - a
+ * benchmark keeping several frames in flight - asks here first instead of
+ * reading too early, which wlr_render_timer_get_duration_ns() reports as an
+ * error.
+ *
+ * Returns true if the duration can be read now, false if it is not there within
+ * the timeout (or the renderer cannot tell).
+ */
+bool wlr_render_timer_wait(struct wlr_render_timer *timer, int64_t timeout_ns);
+
+/**
  * Destroy the render timer.
  */
 void wlr_render_timer_destroy(struct wlr_render_timer *timer);

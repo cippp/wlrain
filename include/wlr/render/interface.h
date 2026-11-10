@@ -84,6 +84,10 @@ struct wlr_render_timer {
 
 struct wlr_render_timer_impl {
 	int (*get_duration_ns)(struct wlr_render_timer *timer);
+	/* Waits, up to timeout_ns, for the pass the timer measures to finish on the
+	 * GPU, so that the duration can be read. Returns false if it is not there by
+	 * then; a caller may ask again later. */
+	bool (*wait)(struct wlr_render_timer *timer, int64_t timeout_ns);
 	void (*destroy)(struct wlr_render_timer *timer);
 };
 

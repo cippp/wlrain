@@ -1016,6 +1016,15 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
  * Returns -1 if the duration is unavailable.
  */
 int64_t wlr_scene_timer_get_duration_ns(struct wlr_scene_timer *timer);
+
+/**
+ * Wait, up to timeout_ns, for the frame this timer measured to finish on the
+ * GPU, so that its duration can be read.
+ *
+ * Returns true if the duration can be read now. A timer of a frame that was
+ * scanned out directly is always ready: it has no GPU pass of its own.
+ */
+bool wlr_scene_timer_wait(struct wlr_scene_timer *timer, int64_t timeout_ns);
 void wlr_scene_timer_finish(struct wlr_scene_timer *timer);
 
 /**
