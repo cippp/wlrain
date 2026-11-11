@@ -464,11 +464,13 @@ static bool output_test(struct wlr_output *wlr_output,
 
 	if (state->committed & WLR_OUTPUT_STATE_MODE) {
 		assert(state->mode_type == WLR_OUTPUT_STATE_MODE_CUSTOM);
-
-		if (state->custom_mode.refresh != 0) {
-			wlr_log(WLR_DEBUG, "Refresh rates are not supported");
-			return false;
-		}
+		// The refresh rate is not something this backend can ask the host for:
+		// the frames come when the host gives them. It is still reported to the
+		// compositor's own clients, and a mode with no refresh rate is not a mode
+		// they can use — GTK4 computes a frame interval as one second over the
+		// refresh rate in mHz and dies on the zero (a nested compositor's output
+		// advertised 0 Hz and every GTK4 application crashed on it). So a
+		// nominal rate is accepted and passed on.
 	}
 
 	if ((state->committed & WLR_OUTPUT_STATE_BUFFER) &&
