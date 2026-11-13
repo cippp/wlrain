@@ -64,4 +64,18 @@ wlr_files += custom_target(
 	input: 'blur2_decode.frag',
 	command: blur2_decode_effects_args)
 
+# The same upsample for a pass that composites in the display space: the
+# effects, and no decode at the end (see blur2_decode.frag's KEEP_DISPLAY).
+blur2_effects_display_args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@',
+	'--vn', 'blur2_effects_display_frag_data', '-DBLUR_EFFECTS',
+	'-DKEEP_DISPLAY']
+if glslang_version.version_compare('>=11.0.0')
+	blur2_effects_display_args += '--quiet'
+endif
+wlr_files += custom_target(
+	'blur2_decode.frag.effects_display_spv',
+	output: 'blur2_decode.frag.effects_display.h',
+	input: 'blur2_decode.frag',
+	command: blur2_effects_display_args)
+
 wlr_files += vulkan_shaders

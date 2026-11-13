@@ -37,6 +37,7 @@
 #include "render/vulkan/shaders/blur1_encoded.frag.h"
 #include "render/vulkan/shaders/blur2.frag.h"
 #include "render/vulkan/shaders/blur2_decode.frag.effects.h"
+#include "render/vulkan/shaders/blur2_decode.frag.effects_display.h"
 #include "render/vulkan/shaders/blur2_decode.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
@@ -2814,6 +2815,19 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 		&renderer->blur_up_decode_effects_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create blur decode + effects shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur2_effects_display_frag_data),
+		.pCode = blur2_effects_display_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL,
+		&renderer->blur_up_effects_display_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create blur effects (display space) shader "
+			"module", res);
 		return false;
 	}
 

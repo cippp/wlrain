@@ -97,5 +97,11 @@ void main() {
 		value;
 	value.xyz += noise_amount(uv_in);
 #endif
+#ifndef KEEP_DISPLAY
 	out_color = vec4(pow(max(value.rgb, vec3(0.0)), vec3(2.2)), value.a);
+#else
+	// The pass composites in the display space, so the chain stays there: what
+	// is above is already what the display gets, nothing to decode.
+	out_color = value;
+#endif
 }
