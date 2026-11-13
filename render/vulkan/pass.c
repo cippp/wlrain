@@ -55,6 +55,8 @@ static void convert_pixman_box_to_vk_rect(const pixman_box32_t *box, VkRect2D *r
 	};
 }
 
+/* The draws are given sRGB-encoded values. Whether they have to be linearised
+ * depends on where the pass composites: see wlr_vk_render_pass->display_space. */
 static float color_to_linear(float non_linear) {
 	return pow(non_linear, 2.2);
 }
@@ -213,7 +215,12 @@ static bool render_pass_submit_impl(struct wlr_render_pass *wlr_pass) {
 		pack_proj_matrix(final_matrix, vert_pcr_data.proj_packed);
 
 		float matrix[9];
-		enum wlr_color_transfer_function tf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
+		// The blend image holds what the draws wrote: sRGB-encoded values in a
+		// display-space pass, linear light in a colour-managed one. The copy to the
+		// target undoes the second, and leaves the first alone.
+		enum wlr_color_transfer_function tf = pass->display_space ?
+			WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR :
+			WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
 		bool need_lut = false;
 		size_t dim = 1;
 		struct wlr_vk_color_transform *transform = NULL;
@@ -706,26 +713,29 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	enum wlr_render_blend_mode blend_mode = fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
 		gradient ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : options->blend_mode;
 
-	// Input color values are given in sRGB space, shader expects
-	// them in linear space. The shader does all computation in linear
-	// space and expects in inputs in linear space since it outputs
-	// colors in linear space as well (and vulkan then automatically
-	// does the conversion for out sRGB render targets).
+	// Input color values are given in sRGB space. The shader expects them in the
+	// space the pass composites in: linearised in a colour-managed pass (the
+	// shader computes in linear and the output copy encodes), untouched in a
+	// display-space one, which is what GLES2 is given as well.
 	/* The shadow is the one draw whose alpha is not the color's: its coverage
 	 * is the Gaussian mask, and the color only gives the tint (the GLES2
 	 * shadow writes `color.rgb * mask` with `mask` as the alpha). The channels
 	 * are therefore linearized as they are, without the premultiply split the
 	 * rect path does, so that the same config color casts the same shadow on
 	 * both renderers. */
-	float linear_color[] = {
-		shadow ? color_to_linear(options->color.r) :
-			color_to_linear_premult(options->color.r, options->color.a),
-		shadow ? color_to_linear(options->color.g) :
-			color_to_linear_premult(options->color.g, options->color.a),
-		shadow ? color_to_linear(options->color.b) :
-			color_to_linear_premult(options->color.b, options->color.a),
+	float draw_color[] = {
+		options->color.r,
+		options->color.g,
+		options->color.b,
 		options->color.a, // no conversion for alpha
 	};
+	if (!pass->display_space) {
+		for (int i = 0; i < 3; i++) {
+			draw_color[i] = shadow ?
+				color_to_linear(draw_color[i]) :
+				color_to_linear_premult(draw_color[i], options->color.a);
+		}
+	}
 
 	struct wlr_box box;
 	wlr_render_rect_options_get_box(options, pass->render_buffer->wlr_buffer, &box);
@@ -830,7 +840,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data), &vert_pcr_data);
 		vkCmdPushConstants(cb, pipe->layout->vk,
 			VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert_pcr_data), sizeof(float) * 4,
-			linear_color);
+			draw_color);
 
 		VkDeviceSize vb_offset = span.offset;
 		vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &vb_offset);
@@ -841,10 +851,10 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
 			.colorAttachment = 0,
 			.clearValue.color.float32 = {
-				linear_color[0],
-				linear_color[1],
-				linear_color[2],
-				linear_color[3],
+				draw_color[0],
+				draw_color[1],
+				draw_color[2],
+				draw_color[3],
 			},
 		};
 		VkClearRect clear_rect = {
@@ -946,7 +956,13 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	pack_proj_matrix(matrix, vert_pcr_data.proj_packed);
 
 	enum wlr_color_transfer_function tf = options->transfer_function;
-	if (tf == 0) {
+	if (pass->display_space) {
+		// The target is encoded in the space of the values themselves, so the
+		// encoding the caller declares is not undone: this is the texture GLES2
+		// samples, and GLES2 has no transfer function at all. Undoing it and not
+		// re-applying it is what made a client's window come out darker here.
+		tf = WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
+	} else if (tf == 0) {
 		tf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
 	}
 
@@ -1426,6 +1442,9 @@ static const struct wlr_addon_interface vk_color_transform_impl = {
 struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *renderer,
 		struct wlr_vk_render_buffer *buffer, const struct wlr_buffer_pass_options *options) {
 	uint32_t inv_eotf;
+	// A pass composites either in the space its target is encoded in (display
+	// space) or, when the compositor asks for one, through a colour transform.
+	bool display_space = options == NULL || options->color_transform == NULL;
 	if (options != NULL && options->color_transform != NULL) {
 		if (options->color_transform->type == WLR_COLOR_TRANSFORM_INVERSE_EOTF) {
 			struct wlr_color_transform_inverse_eotf *tr =
@@ -1436,11 +1455,20 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
 			inv_eotf = 0;
 		}
 	} else {
-		// This is the default when unspecified
-		inv_eotf = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22;
+		// Upstream's default is an inverse gamma 2.2: the draws linearise their
+		// inputs, the blend image holds linear light and the copy to the target
+		// encodes. This fork composites in the display space instead, like GLES2 and
+		// the effect programs do, so that a translucent pixel lands on the same value
+		// on both renderers (docs/design-decisions/renderer-divergences.md). The
+		// blend image is kept: the effects that read it (the blur chain, the
+		// animation fade) work in the display space here as well.
+		inv_eotf = WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
 	}
 
-	bool using_linear_pathway = inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
+	// A linear target is one the transform above *asked* for; without a transform
+	// the pass goes through the blend image, copy it out unchanged.
+	bool using_linear_pathway = !display_space &&
+		inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR;
 	bool using_srgb_pathway = inv_eotf == WLR_COLOR_TRANSFER_FUNCTION_SRGB &&
 		buffer->srgb.out.framebuffer != VK_NULL_HANDLE;
 	bool using_two_pass_pathway = !using_linear_pathway && !using_srgb_pathway;
@@ -1497,6 +1525,7 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
 	wlr_render_pass_init(&pass->base, &render_pass_impl);
 	pass->renderer = renderer;
 	pass->two_pass = using_two_pass_pathway;
+	pass->display_space = display_space;
 	if (options != NULL && options->color_transform != NULL) {
 		pass->color_transform = wlr_color_transform_ref(options->color_transform);
 	}

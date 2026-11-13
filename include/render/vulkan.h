@@ -377,6 +377,9 @@ struct wlr_vk_renderer {
 	VkShaderModule blur_up_decode_module;
 	// The last upsample with the effects folded in (blur2_decode.frag -DBLUR_EFFECTS)
 	VkShaderModule blur_up_decode_effects_module;
+	// The same, for a pass that composites in the display space: no decode at
+	// the end (-DBLUR_EFFECTS -DKEEP_DISPLAY)
+	VkShaderModule blur_up_effects_display_module;
 	VkShaderModule output_module;
 
 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link
@@ -520,6 +523,10 @@ struct wlr_vk_render_pass {
 	float projection[9];
 	bool failed;
 	bool two_pass; // rendering via intermediate blending buffer
+	// The pass composites in the space the target is encoded in (no colour
+	// transform); its draws keep their sRGB-encoded values, and the blend image is
+	// copied out without decoding or encoding it.
+	bool display_space;
 	struct wlr_color_transform *color_transform;
 
 	struct wlr_drm_syncobj_timeline *signal_timeline;

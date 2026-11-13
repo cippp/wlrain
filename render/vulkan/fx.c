@@ -105,6 +105,9 @@ struct wlr_vk_fx {
 	VkPipeline pipe_down_encoded;
 	VkPipeline pipe_up_decode;
 	VkPipeline pipe_up_decode_effects;
+	/* The effects without the decode, for a pass that composites in the display
+	 * space (see shaders/blur2_decode.frag's KEEP_DISPLAY) */
+	VkPipeline pipe_up_effects_display;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
 };static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
@@ -867,10 +870,13 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			blur_step_params(fx, blur_data, i, true);
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << (i + 1)));
-		// The first step reads the linear blend image and encodes by hand; the
-		// ones after it read a level the chain already wrote encoded, so the
-		// sampler filters in the space of the display
-		VkPipeline down = i == 0 ? fx->pipe_down : fx->pipe_down_encoded;
+		// The first step reads the blend image and encodes by hand — unless the
+		// pass composites in the display space, where the image already holds
+		// what the display gets and the chain stays there; the ones after it read
+		// a level the chain already wrote encoded, so the sampler filters in the
+		// space of the display
+		VkPipeline down = i == 0 && !pass->display_space ?
+			fx->pipe_down : fx->pipe_down_encoded;
 #ifdef TRACY_ENABLE
 		// The level is in the zone name (see fx_blur_step_zone_name()); this
 		// step reads level `i` and writes the one after it
@@ -901,12 +907,21 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			blur_step_params(fx, blur_data, i + 1, false);
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
-		// The last step decodes: everything that consumes the chain is linear.
-		// When the post-processing parameters are not neutral it does that
-		// and the effects in one pass, instead of one pass more
+		// The last step decodes: everything that consumes the chain on the linear
+		// pathway is linear. A display-space pass consumes display values, so the
+		// chain ends where it is and nothing is decoded. When the post-processing
+		// parameters are not neutral the step does that and the effects in one
+		// pass, instead of one pass more
 		bool folded = effects && i == 0;
-		VkPipeline up = i == 0 ? (folded ? fx->pipe_up_decode_effects :
-			fx->pipe_up_decode) : fx->pipe_up;
+		VkPipeline up;
+		if (i != 0) {
+			up = fx->pipe_up;
+		} else if (folded) {
+			up = pass->display_space ? fx->pipe_up_effects_display :
+				fx->pipe_up_decode_effects;
+		} else {
+			up = pass->display_space ? fx->pipe_up : fx->pipe_up_decode;
+		}
 
 		struct wlr_vk_frag_blur_up_effects_pcr_data folded_params;
 		const void *up_params = &params;
@@ -1377,10 +1392,13 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 		fx->renderer->blur_up_decode_module, NULL);
 	fx->pipe_up_decode_effects = create_fx_pipeline(fx,
 		fx->renderer->blur_up_decode_effects_module, NULL);
+	fx->pipe_up_effects_display = create_fx_pipeline(fx,
+		fx->renderer->blur_up_effects_display_module, NULL);
 	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
 			fx->pipe_down_encoded == VK_NULL_HANDLE ||
 			fx->pipe_up_decode == VK_NULL_HANDLE ||
-			fx->pipe_up_decode_effects == VK_NULL_HANDLE) {
+			fx->pipe_up_decode_effects == VK_NULL_HANDLE ||
+			fx->pipe_up_effects_display == VK_NULL_HANDLE) {
 		return false;
 	}
 
@@ -1450,6 +1468,9 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 	}
 	if (fx->pipe_up_decode_effects != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_up_decode_effects, NULL);
+	}
+	if (fx->pipe_up_effects_display != VK_NULL_HANDLE) {
+		vkDestroyPipeline(dev, fx->pipe_up_effects_display, NULL);
 	}
 	if (fx->pipe_copy != VK_NULL_HANDLE) {
 		vkDestroyPipeline(dev, fx->pipe_copy, NULL);
