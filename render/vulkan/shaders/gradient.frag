@@ -9,13 +9,14 @@
  * render/gles2/shaders/gradient.frag, which is the reference for the math, and
  * the same corner rounding as quad.frag's FX variant.
  *
- * The interpolation happens in sRGB space (the stops are given in it, and GLES2
- * interpolates them there too), and the result is linearized at the end because
- * the target converts back: the same compensation the rect path applies to a
- * solid color on the CPU. With stops at 0 and 1 - what a compositor uses - the
- * two renderers produce the same bytes; a stop in between differs in the middle
- * of the ramp by the difference between the two blending spaces, which is
- * already true of every other color this compositor draws.
+ * The interpolation happens in sRGB space, where the stops are given and where
+ * GLES2 interpolates them too. What happens at the end depends on the pass: a
+ * colour-managed one composites in linear light and encodes on the copy out, so
+ * the result is linearized here (the same compensation the rect path applies to
+ * a solid colour on the CPU); a display-space pass writes these bytes directly,
+ * and linearizing them would move the middle of the ramp by the difference
+ * between the two spaces - which is how this shader came to disagree with GLES2
+ * about every gradient with a soft stop, the border's included.
  */
 
 #define GRADIENT_LINEAR 0
@@ -156,7 +157,9 @@ void main() {
 		);
 	}
 
-	vec3 rgb = vec3(
+	// grad_origin.z is the pass's space: 1 in a display-space pass, where the
+	// stops are already the values to write
+	vec3 rgb = grad_origin.z > 0.0 ? color.rgb : vec3(
 		srgb_to_linear(color.r),
 		srgb_to_linear(color.g),
 		srgb_to_linear(color.b)

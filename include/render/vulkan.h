@@ -549,10 +549,11 @@ void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 
 // The gradient parameters that follow the instance rectangle (see
 // shaders/gradient.vert): kind, angle, stop count and blend; the range in output
-// pixels; the origin; then the stops, FX_GRADIENT_MAX_COLORS of them (missing
-// ones are zeroed, extra ones dropped).
+// pixels; the origin and the pass's space; then the stops, FX_GRADIENT_MAX_COLORS
+// of them (missing ones are zeroed, extra ones dropped). `display_space` says the
+// pass writes the stops' own space, so the shader does not linearize them.
 void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradient,
-	const struct wlr_box *box);
+	const struct wlr_box *box, bool display_space);
 
 // The effects on top of the pass (render/vulkan/fx.c). They only do anything
 // for the two-pass render pass, whose blend image can be sampled.
