@@ -662,7 +662,7 @@ void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
  * shaders/gradient.vert). The range is given relative to the box, as the API
  * says, and turned into output pixels here: gl_FragCoord is in them. */
 void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradient,
-		const struct wlr_box *box) {
+		const struct wlr_box *box, bool display_space) {
 	int colors_size = gradient->colors_size;
 	if (colors_size > FX_GRADIENT_MAX_COLORS) {
 		colors_size = FX_GRADIENT_MAX_COLORS;
@@ -681,7 +681,10 @@ void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradie
 	inst[7] = (float)gradient->range.height;
 	inst[8] = gradient->origin[0];
 	inst[9] = gradient->origin[1];
-	inst[10] = 0.0f;
+	// The pass's space, and not a number of its own: the stops are sRGB like
+	// every colour the API takes, and only a colour-managed pass wants them
+	// linearized (the same rule the solid rect path follows above)
+	inst[10] = display_space ? 1.0f : 0.0f;
 	inst[11] = 0.0f;
 	for (int i = 0; i < FX_GRADIENT_MAX_COLORS; i++) {
 		for (int c = 0; c < 4; c++) {
@@ -813,7 +816,8 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			inst[2] = (float)(rect->x2 - rect->x1) / box.width;
 			inst[3] = (float)(rect->y2 - rect->y1) / box.height;
 			if (gradient) {
-				vulkan_fill_gradient_instance(inst + 4, options->gradient, &box);
+				vulkan_fill_gradient_instance(inst + 4, options->gradient, &box,
+					pass->display_space);
 				vulkan_fill_fx_instance(inst + 4 + 12 + 32, &box,
 					&options->corners, &options->clipped_region);
 			} else if (fx) {
