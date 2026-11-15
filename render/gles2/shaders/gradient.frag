@@ -64,14 +64,14 @@ vec4 gradient_color_from_factor(float factor) {
 	return mix(gradient_colors[inx], gradient_colors[inx + 1], blend_factor);
 }
 
-vec4 gradient_linear(vec2 uv) {
+vec4 gradient_linear(vec2 uv, float angle) {
 	// For reference, see CSS linear-gradient.
 	//
 	// n is the unit vector of the axis, derived from the angle; the gradient
 	// runs between the two farthest endpoints of the box projected onto it.
 	// Their distance is 2 * max(|s + c|, |s - c|) = 2 * (|s| + |c|), which is
 	// where axis_length comes from.
-	vec2 n = vec2(-sin(gradient_angle), cos(gradient_angle));
+	vec2 n = vec2(-sin(angle), cos(angle));
 	float axis_length = abs(n.x) + abs(n.y);
 	float factor = dot(uv - vec2(0.5, 0.5), n) / axis_length + 0.5;
 	// Reversed to match CSS's order.
@@ -113,7 +113,7 @@ vec4 gradient_fill(void) {
 	vec2 uv = (gl_FragCoord.xy - gradient_uv_offset) * gradient_uv_scale;
 	float angle = radians(gradient_angle);
 	if (gradient_kind == GRADIENT_LINEAR) {
-		return gradient_linear(uv);
+		return gradient_linear(uv, angle);
 	} else if (gradient_kind == GRADIENT_RADIAL) {
 		return gradient_radial(uv);
 	} else if (gradient_kind == GRADIENT_CONIC) {
