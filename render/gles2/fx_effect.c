@@ -406,7 +406,7 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	/* Only the box is saved, not the whole framebuffer: a 400x300 window on a
 	 * 1280x720 output copies a tenth of the pixels, and the copy is what an
 	 * animated frame costs (measured: 6.4 ms of 7.4 ms per frame on llvmpipe
-	 * with the whole buffer, see fx-test/tools/animation_cost.py). The box is
+	 * with the whole buffer, see umbrella/tools/animation_cost.py). The box is
 	 * clipped to the buffer here and the uv is taken from the clipped region,
 	 * so a window hanging off the edge still samples the right texels —
 	 * GL_CLAMP_TO_EDGE covers the part outside. */

@@ -135,7 +135,7 @@ static bool ensure_fx_buffers(struct wlr_gles2_fx_buffers *buffers) {
 	// What the stages read is the pass' own target, which has no alpha, so the
 	// alpha they carry is 1 everywhere: a second premultiply in a stage is a
 	// no-op today, and an effect over a translucent window cannot lose its
-	// transparency there (measured in fx-test/test/alpha_stage.py). It would
+	// transparency there (measured in umbrella/test/alpha_stage.py). It would
 	// stop being a no-op the day the pass target carries alpha.
 	buffers->effects_buffer = allocate_fx_buffer(renderer, output->allocator,
 		width, height, true);

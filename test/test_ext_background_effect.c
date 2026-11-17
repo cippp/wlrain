@@ -6,7 +6,7 @@
  * this file is about — copy semantics, double buffering, an error posted on a
  * destroyed surface.
  *
- * What is checked (docs/plan-fx-test.md F2b):
+ * What is checked (docs/plan-umbrella.md F2b):
  *
  * 1. the capabilities the compositor advertises at bind — the value, not "an
  *    event arrived", and twice, so a hardcoded 1 cannot pass both;
