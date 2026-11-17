@@ -952,7 +952,7 @@ static void scene_node_boundary_region(struct wlr_scene_node *node,
 // black background rect there, and the cache holds a backdrop with a dark frame
 // baked into it - the window's blur is then 6 LSB off the picture the chain
 // draws under it, and the ring is exactly the size of what the border covers
-// (measured in fx-test/test/blur_cache_backdrop.py).
+// (measured in umbrella/test/blur_cache_backdrop.py).
 //
 // So the cells a dirty cache reads are composed as if nothing above it occluded
 // them. Only on the frames a cache is filled: once it is clean, the culling is

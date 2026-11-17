@@ -1216,7 +1216,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// window without any border, max_delta 1 (the 1:1 sampling's rounding),
 		// where without it the two differed by 8.16 LSB mean, 65 max on Vulkan
 		// (5.54, 44 on GLES2), exactly the ring's pixels
-		// (fx-test/test/blur_cache_backdrop.py, which fails without it).
+		// (umbrella/test/blur_cache_backdrop.py, which fails without it).
 		// Cross-process runs of the scene above are now identical as well,
 		// though they had already stopped differing before the repair, so the
 		// flake itself was not reproduced again to confirm it.
@@ -1226,7 +1226,7 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// reads the previous frame's ring where the border is. That is a legible
 		// border ghost in the chain, not in the cache (a test that compares a
 		// cached backdrop against the chain under a border has to account for
-		// it: fx-test/test/blur_cache_ab.py runs without a border, and
+		// it: umbrella/test/blur_cache_ab.py runs without a border, and
 		// blur_cache_backdrop.py takes the chain's picture from a window with
 		// none).
 		struct wlr_vk_fx_target *result = NULL;
