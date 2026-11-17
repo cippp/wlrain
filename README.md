@@ -1,5 +1,11 @@
 # wlroots
 
+> This tree is **wlrain**, the fork of wlroots that carries the optional effects
+> (blur, shadow, corner radius, animations) used by `wet-wm` and `dwl`. The
+> library keeps the wlroots name — `libwlroots-0.21`, pkg-config `wlroots`,
+> headers under `wlr/` — so a compositor links it unchanged: `wlrain` names the
+> tree, not a new API. Upstream is `gitlab.freedesktop.org/wlroots/wlroots`.
+
 Pluggable, composable, unopinionated modules for building a [Wayland]
 compositor; or about 60,000 lines of code you were going to write anyway.
 
