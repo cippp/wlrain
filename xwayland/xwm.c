@@ -1561,6 +1561,15 @@ static void xwm_handle_configure_notify(struct wlr_xwm *xwm,
 		xsurface->y = ev->y;
 		xsurface->width = ev->width;
 		xsurface->height = ev->height;
+
+		// The shape is relative to the window's size, and a window is created
+		// 1x1 and grows afterwards: the region read in xwm_surface_create() is
+		// the default one for a 1x1 window, and a client that never sets a
+		// shape sends no ShapeNotify to correct it. Kept as it is, the window
+		// accepts input on 1x1 at its origin and nowhere else
+		if (xwm->shape_input_supported) {
+			read_surface_input_shape(xwm, xsurface);
+		}
 	}
 
 	xwm_update_override_redirect(xsurface, ev->override_redirect);
@@ -2460,6 +2469,13 @@ void wlr_xwayland_surface_configure(struct wlr_xwayland_surface *xsurface,
 		XCB_CONFIG_WINDOW_BORDER_WIDTH;
 	uint32_t values[] = {x, y, width, height, 0};
 	xcb_configure_window(xwm->xcb_conn, xsurface->window_id, mask, values);
+
+	// The size is ours now and the shape is read against it: the configure above
+	// is queued first, so the shape the X server reports is the region of the
+	// window at its new size (see the same read in xwm_handle_configure_notify())
+	if ((width != old_w || height != old_h) && xwm->shape_input_supported) {
+		read_surface_input_shape(xwm, xsurface);
+	}
 
 	// If the window size did not change, then we cannot rely on
 	// the X server to generate a ConfigureNotify event. Instead,
