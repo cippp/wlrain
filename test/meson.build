@@ -280,6 +280,15 @@ test(
 	suite: 'property',
 )
 
+# Not a `test`: it prints whether the blur chain's result depends on the region
+# it is run over, and the numbers are the point (see the file's header).
+executable(
+	'test-blur-region-probe',
+	'test_blur_region.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+)
+
 test(
 	'blur_properties',
 	executable(
