@@ -263,12 +263,66 @@ static bool test_cached_backdrop_damage(void) {
 	return ok;
 }
 
+/* A gradient that changes only its colours is a change. The rect keeps the
+ * stops in a buffer of its own, and a call that writes the new ones into it
+ * before asking whether anything moved compares the new colours with
+ * themselves: no damage is asked for, and the screen keeps the gradient it was
+ * painted with while a full frame would show the new one. */
+static bool test_gradient_damage(void) {
+	struct render_fixture fx;
+	if (!init_fixture(&fx)) {
+		return false;
+	}
+
+	struct wlr_scene_rect *node = wlr_scene_rect_create(&fx.scene->tree, 16, 16,
+		WHITE);
+	assert(node != NULL);
+	wlr_scene_node_set_position(&node->node, 24, 24);
+
+	float colors[8] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f};
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.angle = 90,
+		.range = { .x = 0, .y = 0, .width = 16, .height = 16 },
+		.origin = { 0.5f, 0.5f },
+		.blend = true,
+		.colors_size = 2,
+		.colors = colors,
+	};
+	wlr_scene_rect_set_gradient(node, &gradient);
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	assert(render_fixture_frame_damage(&fx, &damage));
+
+	bool ok = true;
+
+	// The same gradient, other colours: the angle, the range and the kind stay
+	colors[0] = 0.0f;
+	colors[1] = 1.0f;
+	colors[2] = 0.0f;
+	wlr_scene_rect_set_gradient(node, &gradient);
+	if (!render_fixture_frame_damage(&fx, &damage)) {
+		fprintf(stderr, "gradient_damage: the frame did not commit\n");
+		ok = false;
+	} else if (!damage_has(&damage, 30, 30)) {
+		damage_print("gradient_damage", "a gradient that changed its "
+			"colours was not damaged", &damage);
+		ok = false;
+	}
+
+	pixman_region32_fini(&damage);
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = true;
 	ok = test_damage_confinement() && ok;
 	ok = test_whole_box_invalidation() && ok;
 	ok = test_no_damage_without_change() && ok;
 	ok = test_cached_backdrop_damage() && ok;
+	ok = test_gradient_damage() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "damage: FAILED\n");
