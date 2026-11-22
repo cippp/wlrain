@@ -39,12 +39,17 @@
  * are not the chain's: in the node's box the readback is zero even in the
  * comparison against the sharp backdrop, with the whole buffer as the clip, and
  * with a magenta rect drawn after the blur (which does come back on GLES2). The
- * pass there is the two-pass one in the display space, the same the compositor
- * uses, and the scene harness does blur on Vulkan (test_blur_properties passes
- * with WLR_TEST_RENDERER=vulkan) — the difference is the buffer: one from the
- * allocator here, the output's own in the compositor. So the region question is
- * answered for GLES2 here; for Vulkan it has to be asked in the scene harness
- * (umbrella/test/damage_blur.py, and the item in TODO.md).
+ * reason is the readback, not the pass: with the backdrop dumped to a file, what
+ * Vulkan reads back is not what was drawn — the coloured pattern that covers the
+ * buffer comes back as content in the left quarter of it (grey diagonal streaks)
+ * and black everywhere else, while GLES2's dump of the same run is the whole
+ * pattern. Drawing the same backdrop twice and reading it twice gives identical
+ * pictures, so it is not a missing wait for the GPU: the image itself is wrong.
+ * The pass there is the two-pass one in the display space, the same the
+ * compositor uses, and the scene harness does blur on Vulkan
+ * (test_blur_properties passes with WLR_TEST_RENDERER=vulkan), where the target
+ * is the output's own buffer. So the region question is answered for GLES2 here;
+ * on Vulkan it cannot be asked until this binary reads back the buffer it drew.
  */
 #include <assert.h>
 #include <drm_fourcc.h>
