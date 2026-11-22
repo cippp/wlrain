@@ -263,6 +263,20 @@ test(
 	suite: 'gpu',
 )
 
+# A frame drawn with the damage the compositor asked for, compared with a full
+# render of the same state: what a partial render leaves behind (a node moved in
+# small steps over a blurred backdrop).
+test(
+	'partial_frame',
+	executable(
+		'test-partial-frame',
+		'test_partial_frame.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+	),
+	suite: ['property', 'gpu'],
+)
+
 # Properties of the effects rather than golden images: they hold across Mesa and
 # across the effect parameters, and say how far off a failure is. `meson test
 # --suite property` runs only these.
