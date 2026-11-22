@@ -1276,16 +1276,21 @@ void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
 	}
 	stored.colors_size = colors_size;
 
+	// The comparison comes before the copy, and against the caller's colours:
+	// `rect->gradient.colors` points into `rect->gradient_colors`, so copying
+	// first would compare the new colours with themselves, and a gradient that
+	// only changed them would look like a call that changed nothing — drawn by
+	// the next full frame, but never asked for by the damage, which is a screen
+	// that keeps the colour of the gradient before it
+	if (rect->has_gradient &&
+			fx_gradient_compare_equal(&rect->gradient, &stored)) {
+		return;
+	}
 	if (colors_size > 0) {
 		memcpy(rect->gradient_colors, stored.colors,
 			sizeof(float) * 4 * (size_t)colors_size);
 	}
 	stored.colors = rect->gradient_colors;
-
-	if (rect->has_gradient &&
-			fx_gradient_compare_equal(&rect->gradient, &stored)) {
-		return;
-	}
 
 	rect->has_gradient = true;
 	rect->gradient = stored;
