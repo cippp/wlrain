@@ -46,6 +46,12 @@ void render_fixture_fini(struct render_fixture *fx);
  * the commit or the readback failed. The caller frees the result. */
 uint32_t *render_fixture_frame(struct render_fixture *fx);
 
+/* The frame the output committed last, in the same words as
+ * render_fixture_frame(), without committing anything: for a caller that drives
+ * the commit itself (render_fixture_frame_damage()) and reads the result after.
+ * The caller frees the result. */
+uint32_t *render_fixture_read(struct render_fixture *fx);
+
 /* Renders one frame the way a compositor does — build the output state from the
  * scene, then commit it — and reports the damage the scene asked for, in output
  * coordinates. The commit consumes that damage, so the region is exactly what

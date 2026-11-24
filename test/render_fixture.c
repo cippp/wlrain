@@ -132,8 +132,11 @@ uint32_t *render_fixture_frame(struct render_fixture *fx) {
 	if (!wlr_scene_output_commit(fx->scene_output, NULL)) {
 		return NULL;
 	}
+	return render_fixture_read(fx);
+}
 
-	// What the output just committed, not what the swapchain will show next: the
+uint32_t *render_fixture_read(struct render_fixture *fx) {
+	// What the output committed last, not what the swapchain will show next: the
 	// headless output hands the buffer back synchronously.
 	struct wlr_buffer *buffer = wlr_output_get_current_buffer(fx->output);
 	if (buffer == NULL) {
