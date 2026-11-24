@@ -380,6 +380,68 @@ static bool test_blur_under_plate_edge(void) {
 	return d.count == 0;
 }
 
+/* A block that is part of the node, not all of it and not a sliver: the damage
+ * leaves most of the blur node's box untouched, which is the overlap a window's
+ * damage makes with a bar's box in a real session. */
+static bool test_blur_under_plate_partial(void) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, W, H)) {
+		fprintf(stderr, "partial_frame: no renderer available\n");
+		return false;
+	}
+	fx.scene->direct_scanout = false;
+	wlr_scene_set_blur_data(fx.scene, 2, 4, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	struct wlr_buffer *pattern = create_pattern(&fx);
+	struct wlr_scene_buffer *wallpaper =
+		wlr_scene_buffer_create(&fx.scene->tree, pattern);
+	assert(wallpaper != NULL);
+	wlr_buffer_drop(pattern);
+
+	struct wlr_scene_blur *blur =
+		wlr_scene_blur_create(&fx.scene->tree, 240, 200);
+	assert(blur != NULL);
+	wlr_scene_node_set_position(&blur->node, 200, 140);
+
+	struct wlr_scene_rect *plate = wlr_scene_rect_create(&fx.scene->tree,
+		240, 200, (float[4]){0.11f, 0.13f, 0.13f, 0.6f});
+	assert(plate != NULL);
+	wlr_scene_node_set_position(&plate->node, 200, 140);
+
+	// Half the node's area, well inside it
+	struct wlr_scene_rect *block = wlr_scene_rect_create(&fx.scene->tree,
+		120, 90, (float[4]){0.2f, 0.25f, 0.3f, 0.9f});
+	assert(block != NULL);
+	wlr_scene_node_set_position(&block->node, 240, 180);
+
+	for (int i = 0; i < 4; i++) {
+		uint32_t *frame = render_fixture_frame(&fx);
+		assert(frame != NULL);
+		free(frame);
+	}
+
+	uint32_t *last = NULL;
+	for (int i = 0; i < 4; i++) {
+		wlr_scene_rect_set_color(block, (float[4]){
+			0.2f + 0.1f * (i % 2), 0.25f, 0.3f, 0.9f});
+		free(last);
+		last = render_fixture_frame(&fx);
+		assert(last != NULL);
+	}
+
+	wlr_scene_output_damage_whole_for_test(fx.scene_output);
+	uint32_t *full = render_fixture_frame(&fx);
+	assert(full != NULL);
+
+	struct diff d = compare(last, full);
+	report("a plate over a blur, damage over half the node", d);
+	free(last);
+	free(full);
+
+	render_fixture_fini(&fx);
+	return d.count == 0;
+}
+
 static bool test_blur_under_plate(float plate_alpha) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, W, H)) {
@@ -443,6 +505,9 @@ int main(void) {
 		ok = false;
 	}
 	if (!test_blur_under_plate_edge()) {
+		ok = false;
+	}
+	if (!test_blur_under_plate_partial()) {
 		ok = false;
 	}
 	return ok ? EXIT_SUCCESS : EXIT_FAILURE;
