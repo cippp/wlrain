@@ -304,6 +304,82 @@ static struct diff walk_in_plate(struct render_fixture *fx,
 	return d;
 }
 
+/* The same plate, but the cell straddles the node's left edge, so every move
+ * puts damage on the sampling ring the blur reads outside the node. This is the
+ * case `scene_output_extend_blur_damage()` does handle — and the one a bar that
+ * is redrawn by damage it did not cause looks like from the blur's side. */
+static const struct wlr_box EDGE_CELLS[] = {
+	{186, 200, 24, 14},
+	{196, 200, 24, 14},
+	{206, 204, 24, 14},
+	{216, 204, 24, 14},
+	{226, 210, 24, 14},
+	{216, 210, 24, 14},
+};
+
+static struct diff walk_edge(struct render_fixture *fx,
+		struct wlr_scene_tree *cell) {
+	uint32_t *last = NULL;
+	for (size_t i = 0; i < sizeof(EDGE_CELLS) / sizeof(EDGE_CELLS[0]); i++) {
+		wlr_scene_node_set_position(&cell->node, EDGE_CELLS[i].x,
+			EDGE_CELLS[i].y);
+		free(last);
+		last = render_fixture_frame(fx);
+		assert(last != NULL);
+	}
+
+	wlr_scene_output_damage_whole_for_test(fx->scene_output);
+	uint32_t *full = render_fixture_frame(fx);
+	assert(full != NULL);
+
+	struct diff d = compare(last, full);
+	free(last);
+	free(full);
+	return d;
+}
+
+static bool test_blur_under_plate_edge(void) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, W, H)) {
+		fprintf(stderr, "partial_frame: no renderer available\n");
+		return false;
+	}
+	fx.scene->direct_scanout = false;
+	wlr_scene_set_blur_data(fx.scene, 2, 4, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	struct wlr_buffer *pattern = create_pattern(&fx);
+	struct wlr_scene_buffer *wallpaper =
+		wlr_scene_buffer_create(&fx.scene->tree, pattern);
+	assert(wallpaper != NULL);
+	wlr_buffer_drop(pattern);
+
+	struct wlr_scene_blur *blur =
+		wlr_scene_blur_create(&fx.scene->tree, 240, 200);
+	assert(blur != NULL);
+	wlr_scene_node_set_position(&blur->node, 200, 140);
+
+	struct wlr_scene_rect *plate = wlr_scene_rect_create(&fx.scene->tree,
+		240, 200, (float[4]){0.11f, 0.13f, 0.13f, 0.6f});
+	assert(plate != NULL);
+	wlr_scene_node_set_position(&plate->node, 200, 140);
+
+	struct wlr_scene_tree *cell = create_cell(&fx.scene->tree);
+	assert(cell != NULL);
+	wlr_scene_node_set_position(&cell->node, EDGE_CELLS[0].x, EDGE_CELLS[0].y);
+
+	for (int i = 0; i < 4; i++) {
+		uint32_t *frame = render_fixture_frame(&fx);
+		assert(frame != NULL);
+		free(frame);
+	}
+
+	struct diff d = walk_edge(&fx, cell);
+	report("a plate over a blur, a cell moving across the node's edge", d);
+
+	render_fixture_fini(&fx);
+	return d.count == 0;
+}
+
 static bool test_blur_under_plate(float plate_alpha) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, W, H)) {
@@ -364,6 +440,9 @@ int main(void) {
 		ok = false;
 	}
 	if (!test_blur_under_plate(0.6f)) {
+		ok = false;
+	}
+	if (!test_blur_under_plate_edge()) {
 		ok = false;
 	}
 	return ok ? EXIT_SUCCESS : EXIT_FAILURE;
