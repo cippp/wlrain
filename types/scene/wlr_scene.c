@@ -3525,52 +3525,41 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 				-render_data->logical.y);
 			logical_to_buffer_coords(&node_region, render_data, false);
 
-			// The sampling ring: the content below the node, outside of it, which
-			// the blur actually reads. Damage that falls exclusively in the INTERIOR
-			// of the node comes, in practice, from content drawn over it (blinking
-			// cursor, typing) and changes nothing that the blur reads:
-			// without this condition, every small event re-rendered the whole node and
-			// saved/restored the padding band — exactly the work that scenefx
-			// skips when the node is of the bottom-layer type (hence the higher idle
-			// consumption). The accepted cost: an animated background under a
-			// translucent window enters the blur only on the next damage on the ring or on
-			// total damage.
-			pixman_region32_t ring;
-			pixman_region32_init(&ring);
-			wlr_region_expand(&ring, &node_region, sample_size);
-			pixman_region32_subtract(&ring, &ring, &node_region);
-
-			pixman_region32_t ring_hit;
-			pixman_region32_init(&ring_hit);
-			pixman_region32_intersect(&ring_hit, &original_damage, &ring);
-			if (pixman_region32_empty(&ring_hit)) {
-				pixman_region32_fini(&ring_hit);
-				pixman_region32_fini(&ring);
-				pixman_region32_fini(&node_region);
-				continue;
-			}
-			pixman_region32_fini(&ring_hit);
-			pixman_region32_fini(&ring);
-
+			// The damage that reaches this node, grown by what the blur reads
+			// around it. Damage in the INTERIOR of the node is included: the blur
+			// runs the chain over the node's whole box, and the source it reads
+			// there is the pass' buffer, where the content drawn over the node
+			// (the window's own pixels, a plate, a bar) is already composited from
+			// a frame before the blur node is drawn again. Saving the padding and
+			// re-drawing it is what keeps that out of the backdrop. The condition
+			// used to be the sampling ring alone, on the grounds that interior
+			// damage comes from content drawn over the node and changes nothing
+			// the blur reads; a translucent plate over a blurred bar says
+			// otherwise, and the cost of the correction is the price of the
+			// backdrop being right (umbriel settles it the same way).
 			pixman_region32_t region;
 			pixman_region32_init(&region);
 			wlr_region_expand(&region, &original_damage, sample_size);
 			pixman_region32_intersect(&region, &region, &node_region);
 			pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
 
-			if (pixman_region32_not_empty(&region)) {
-				// Re-render where the blur output changed...
-				pixman_region32_union(&render_data->damage, &render_data->damage, &region);
-				// ...the backend has to know about it too...
-				state->committed |= WLR_OUTPUT_STATE_DAMAGE;
-				pixman_region32_union(&state->damage, &state->damage, &region);
-
-				// ...and the pixels sampled around it are held aside
-				wlr_region_expand(&region, &region, sample_size);
-				pixman_region32_subtract(&region, &region, blur_padding_region);
-				pixman_region32_union(blur_padding_region, blur_padding_region, &region);
-				extended = true;
+			if (pixman_region32_empty(&region)) {
+				pixman_region32_fini(&region);
+				pixman_region32_fini(&node_region);
+				continue;
 			}
+
+			// Re-render where the blur output changed...
+			pixman_region32_union(&render_data->damage, &render_data->damage, &region);
+			// ...the backend has to know about it too...
+			state->committed |= WLR_OUTPUT_STATE_DAMAGE;
+			pixman_region32_union(&state->damage, &state->damage, &region);
+
+			// ...and the pixels sampled around it are held aside
+			wlr_region_expand(&region, &region, sample_size);
+			pixman_region32_subtract(&region, &region, blur_padding_region);
+			pixman_region32_union(blur_padding_region, blur_padding_region, &region);
+			extended = true;
 
 			pixman_region32_fini(&region);
 			pixman_region32_fini(&node_region);
