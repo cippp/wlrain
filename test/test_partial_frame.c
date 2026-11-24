@@ -227,12 +227,143 @@ static bool test_blur_node(void) {
 	return d.count == 0;
 }
 
+/* A cell of text as a terminal damages one: a box that is the damage, holding a
+ * faint background and a few solid strokes, so the cell never covers its own
+ * damage completely. That is what makes it different from an opaque cursor: an
+ * opaque thing hides whatever the blur below left there, and the frame comes out
+ * equal to a full render by accident. */
+static struct wlr_scene_tree *create_cell(struct wlr_scene_tree *parent) {
+	struct wlr_scene_tree *cell = wlr_scene_tree_create(parent);
+	assert(cell != NULL);
+
+	// Stays behind the text: a terminal's whole cell, faintly filled
+	struct wlr_scene_rect *background = wlr_scene_rect_create(cell,
+		24, 14, (float[4]){0.2f, 0.25f, 0.25f, 0.35f});
+	assert(background != NULL);
+
+	// The glyph strokes: opaque, and only part of the cell
+	struct wlr_scene_rect *stroke = wlr_scene_rect_create(cell,
+		4, 10, (float[4]){0.95f, 0.95f, 0.95f, 1.0f});
+	assert(stroke != NULL);
+	wlr_scene_node_set_position(&stroke->node, 5, 2);
+
+	struct wlr_scene_rect *second = wlr_scene_rect_create(cell,
+		4, 10, (float[4]){0.95f, 0.95f, 0.95f, 1.0f});
+	assert(second != NULL);
+	wlr_scene_node_set_position(&second->node, 14, 2);
+
+	return cell;
+}
+
+/* Where the cell of text goes: inside the plate, far enough from its edge that
+ * the damage of a move never touches the sampling ring of the blur below. */
+static const struct wlr_box TEXT_CELLS[] = {
+	{250, 200, 24, 14},
+	{280, 200, 24, 14},
+	{310, 204, 24, 14},
+	{340, 204, 24, 14},
+	{370, 210, 24, 14},
+	{400, 210, 24, 14},
+};
+
+/* The shape of a terminal that sits on its own blur: a blur node, a translucent
+ * plate over the whole node, and a small thing drawn on the plate that changes
+ * without ever being near the node's edge.
+ *
+ * This is the case `scene_output_extend_blur_damage()` skips on purpose. The
+ * comment there says damage in the interior of a blur node "comes, in practice,
+ * from content drawn over it and changes nothing that the blur reads", because
+ * the blur reads the backdrop below the node. But `fx_blur_plan_init()` runs the
+ * chain over the node's *whole box* plus the blur size, and the box is read from
+ * the pass' buffer — in which the plate and what was drawn on it are already
+ * there, from the frame before: the node above is drawn after the blur. Under a
+ * translucent plate that stale source shows through, and the next damage lands
+ * exactly on the pixels it contaminated.
+ *
+ * The plate is opaque in the control case, which is the shape the existing
+ * `blur_node` test has: an opaque thing overwrites whatever the blur left, so
+ * only the translucent one can show the difference. */
+static struct diff walk_in_plate(struct render_fixture *fx,
+		struct wlr_scene_tree *cell) {
+	uint32_t *last = NULL;
+	for (size_t i = 0; i < sizeof(TEXT_CELLS) / sizeof(TEXT_CELLS[0]); i++) {
+		wlr_scene_node_set_position(&cell->node, TEXT_CELLS[i].x,
+			TEXT_CELLS[i].y);
+		free(last);
+		last = render_fixture_frame(fx);
+		assert(last != NULL);
+	}
+
+	wlr_scene_output_damage_whole_for_test(fx->scene_output);
+	uint32_t *full = render_fixture_frame(fx);
+	assert(full != NULL);
+
+	struct diff d = compare(last, full);
+	free(last);
+	free(full);
+	return d;
+}
+
+static bool test_blur_under_plate(float plate_alpha) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, W, H)) {
+		fprintf(stderr, "partial_frame: no renderer available\n");
+		return false;
+	}
+	fx.scene->direct_scanout = false;
+	wlr_scene_set_blur_data(fx.scene, 2, 4, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	struct wlr_buffer *pattern = create_pattern(&fx);
+	struct wlr_scene_buffer *wallpaper =
+		wlr_scene_buffer_create(&fx.scene->tree, pattern);
+	assert(wallpaper != NULL);
+	wlr_buffer_drop(pattern);
+
+	// The window: its blur, then the plate a client draws over it
+	struct wlr_scene_blur *blur =
+		wlr_scene_blur_create(&fx.scene->tree, 240, 200);
+	assert(blur != NULL);
+	wlr_scene_node_set_position(&blur->node, 200, 140);
+
+	struct wlr_scene_rect *plate = wlr_scene_rect_create(&fx.scene->tree,
+		240, 200, (float[4]){0.11f, 0.13f, 0.13f, plate_alpha});
+	assert(plate != NULL);
+	wlr_scene_node_set_position(&plate->node, 200, 140);
+
+	// The client's content: a cell that moves, never near the node's edge
+	struct wlr_scene_tree *cell = create_cell(&fx.scene->tree);
+	assert(cell != NULL);
+	wlr_scene_node_set_position(&cell->node, TEXT_CELLS[0].x, TEXT_CELLS[0].y);
+
+	for (int i = 0; i < 4; i++) {
+		uint32_t *frame = render_fixture_frame(&fx);
+		assert(frame != NULL);
+		free(frame);
+	}
+
+	struct diff d = walk_in_plate(&fx, cell);
+	if (plate_alpha >= 1.0f) {
+		report("an opaque plate over a blur, cells changing inside", d);
+	} else {
+		report("a translucent plate over a blur, cells changing inside", d);
+	}
+
+	render_fixture_fini(&fx);
+	return d.count == 0;
+}
+
 int main(void) {
 	bool ok = true;
 	if (!test_blur_cache()) {
 		ok = false;
 	}
 	if (!test_blur_node()) {
+		ok = false;
+	}
+	if (!test_blur_under_plate(1.0f)) {
+		ok = false;
+	}
+	if (!test_blur_under_plate(0.6f)) {
 		ok = false;
 	}
 	return ok ? EXIT_SUCCESS : EXIT_FAILURE;
