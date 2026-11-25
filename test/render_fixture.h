@@ -25,6 +25,7 @@ struct wlr_allocator;
 struct wlr_output;
 struct wlr_scene;
 struct wlr_scene_output;
+struct wlr_buffer;
 
 struct render_fixture {
 	struct wl_event_loop *event_loop;
@@ -51,6 +52,13 @@ uint32_t *render_fixture_frame(struct render_fixture *fx);
  * the commit itself (render_fixture_frame_damage()) and reads the result after.
  * The caller frees the result. */
 uint32_t *render_fixture_read(struct render_fixture *fx);
+
+/* Any buffer, not just the output's, in the same words: it is read back through
+ * a texture of the renderer's, which is the path a compositor's capture takes,
+ * and `width` x `height` say how much of it to read. The caller owns `buffer`
+ * and frees the result. */
+uint32_t *render_fixture_read_buffer(struct render_fixture *fx,
+	struct wlr_buffer *buffer, int width, int height);
 
 /* Renders one frame the way a compositor does — build the output state from the
  * scene, then commit it — and reports the damage the scene asked for, in output

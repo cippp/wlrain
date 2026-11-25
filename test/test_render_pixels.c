@@ -10,7 +10,9 @@
  *   - an opaque node above another hides it (occlusion), and moving it away
  *     brings the other one back (the damage-less case);
  *   - a rounded rectangle lets what is below it show through at the corner,
- *     while its centre stays its own colour (the fx rect path in the pass).
+ *     while its centre stays its own colour (the fx rect path in the pass);
+ *   - a buffer of the renderer's own, not the output's, comes back with what
+ *     was drawn into it (the readback path a capture takes).
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -18,6 +20,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <drm_fourcc.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/pass.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/box.h>
 
@@ -125,10 +133,63 @@ static bool test_rounded_corner(void) {
 	return ok;
 }
 
+/* A buffer of the allocator's, drawn into by a pass and read back through a
+ * texture of the renderer's: the second half of what a compositor does with a
+ * buffer (a capture, a preview, an effect's offscreen) and a different path
+ * from the output's swapchain. On Vulkan this used to come back with only the
+ * left quarter of the picture — the rest of the pattern black — so the four
+ * quadrants are the point: red | green over blue | white, each read in the
+ * middle, where an image that was copied with the wrong stride or only partly
+ * copied leaves a quadrant at 0,0,0. */
+static bool test_buffer_readback(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, WIDTH, HEIGHT));
+
+	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+		fx.renderer, fx.renderer->render_buffer_caps);
+	assert(formats != NULL);
+	const struct wlr_drm_format *format =
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+	assert(format != NULL);
+	struct wlr_buffer *buffer = wlr_allocator_create_buffer(fx.allocator,
+		WIDTH, HEIGHT, format);
+	assert(buffer != NULL);
+
+	// Opaque everywhere: what the buffer holds is what was drawn into it, and
+	// not what an allocator handed out before
+	struct wlr_render_pass *pass =
+		wlr_renderer_begin_buffer_pass(fx.renderer, buffer, NULL);
+	assert(pass != NULL);
+	int half = WIDTH / 2;
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, 0, half, half}, .color = {1.0f, 0.0f, 0.0f, 1.0f}});
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {half, 0, half, half}, .color = {0.0f, 1.0f, 0.0f, 1.0f}});
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, half, half, half}, .color = {0.0f, 0.0f, 1.0f, 1.0f}});
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {half, half, half, half}, .color = {1.0f, 1.0f, 1.0f, 1.0f}});
+	assert(wlr_render_pass_submit(pass));
+
+	uint32_t *frame = render_fixture_read_buffer(&fx, buffer, WIDTH, HEIGHT);
+	assert(frame);
+	int q = WIDTH / 4;
+	bool ok = check_pixel("readback top left", frame, q, q, 255, 0, 0) &&
+		check_pixel("readback top right", frame, WIDTH - q, q, 0, 255, 0) &&
+		check_pixel("readback bottom left", frame, q, HEIGHT - q, 0, 0, 255) &&
+		check_pixel("readback bottom right", frame, WIDTH - q, HEIGHT - q,
+			255, 255, 255);
+	free(frame);
+	wlr_buffer_drop(buffer);
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_background_covers_the_output();
 	ok = test_occlusion() && ok;
 	ok = test_rounded_corner() && ok;
+	ok = test_buffer_readback() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the render fixture disagreed with the pass\n");

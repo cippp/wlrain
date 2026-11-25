@@ -142,7 +142,11 @@ uint32_t *render_fixture_read(struct render_fixture *fx) {
 	if (buffer == NULL) {
 		return NULL;
 	}
+	return render_fixture_read_buffer(fx, buffer, fx->width, fx->height);
+}
 
+uint32_t *render_fixture_read_buffer(struct render_fixture *fx,
+		struct wlr_buffer *buffer, int width, int height) {
 	// The buffer is a dmabuf, not a mapping: it is read back through a texture,
 	// which is the same path the compositor's capture uses.
 	struct wlr_texture *texture = wlr_texture_from_buffer(fx->renderer, buffer);
@@ -154,14 +158,14 @@ uint32_t *render_fixture_read(struct render_fixture *fx) {
 	uint32_t format = wlr_texture_preferred_read_format(texture);
 	size_t bpp = (format == DRM_FORMAT_BGR888 || format == DRM_FORMAT_RGB888)
 		? 3 : 4;
-	size_t stride = (size_t)fx->width * bpp;
-	unsigned char *data = calloc(1, stride * fx->height);
+	size_t stride = (size_t)width * bpp;
+	unsigned char *data = calloc(1, stride * height);
 	if (data == NULL) {
 		wlr_texture_destroy(texture);
 		return NULL;
 	}
 
-	struct wlr_box box = {0, 0, fx->width, fx->height};
+	struct wlr_box box = {0, 0, width, height};
 	bool ok = wlr_texture_read_pixels(texture,
 		&(struct wlr_texture_read_pixels_options) {
 			.data = data,
@@ -178,13 +182,13 @@ uint32_t *render_fixture_read(struct render_fixture *fx) {
 
 	// One representation for the caller, whatever the read format was: the words
 	// are 0x00RRGGBB.
-	uint32_t *frame = malloc((size_t)fx->width * fx->height * sizeof(uint32_t));
+	uint32_t *frame = malloc((size_t)width * height * sizeof(uint32_t));
 	if (frame == NULL) {
 		free(data);
 		return NULL;
 	}
-	for (int y = 0; y < fx->height; y++) {
-		for (int x = 0; x < fx->width; x++) {
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
 			const unsigned char *px = data + y * stride + (size_t)x * bpp;
 			uint32_t r, g, b;
 			uint32_t word = 0;
@@ -220,7 +224,7 @@ uint32_t *render_fixture_read(struct render_fixture *fx) {
 				wlr_log(WLR_ERROR, "unexpected read format 0x%"PRIx32, format);
 				return NULL;
 			}
-			frame[y * fx->width + x] = (r << 16) | (g << 8) | b;
+			frame[y * width + x] = (r << 16) | (g << 8) | b;
 		}
 	}
 
