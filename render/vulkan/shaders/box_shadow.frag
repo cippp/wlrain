@@ -41,19 +41,33 @@ vec2 erf(vec2 x) {
 	return s - s / (x * x);
 }
 
-// return the blurred mask along the x dimension
+// How far the box reaches along x at height y: the straight edge, grown by the
+// arc of that side's corner once y is inside the corner band.
+float rounded_box_shadow_curve(float y, float half_size_x, float half_size_y,
+		float corner) {
+	float delta = min(half_size_y - corner - abs(y), 0.0);
+	return half_size_x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+}
+
+// return the blurred mask along the x dimension. `corners` is (top left, top
+// right) for a row above the centre and (bottom left, bottom right) below it, as
+// in the GLES2 shader: a window can have a single rounded corner, and its shadow
+// has to round the same one — and only that one.
 float rounded_box_shadow_x(float x, float y, float sigma, float extent,
-		float corner, vec2 half_size) {
-	float delta = min(half_size.y - corner - abs(y), 0.0);
-	float curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
-	vec2 edges = clamp(x + vec2(-curved, curved), -extent, extent);
+		vec2 half_size, vec4 corners) {
+	// y < 0 is above the centre (scene coordinates grow downwards)
+	vec2 side = y < 0.0 ? vec2(corners.x, corners.y)
+		: vec2(corners.z, corners.w);
+	float left = rounded_box_shadow_curve(y, half_size.x, half_size.y, side.x);
+	float right = rounded_box_shadow_curve(y, half_size.x, half_size.y, side.y);
+	vec2 edges = clamp(vec2(x - left, x + right), -extent, extent);
 	vec2 integral = 0.5 + 0.5 * erf(edges * (sqrt(0.5) / sigma));
 	return integral.y - integral.x;
 }
 
 // return the mask for the shadow of a box from lower to upper
 float rounded_box_shadow(vec2 lower, vec2 upper, vec2 point, float sigma,
-		float corner_radius) {
+		vec4 corners) {
 	// Center everything to make the math easier
 	vec2 center = (lower + upper) * 0.5;
 	vec2 half_size = (upper - lower) * 0.5;
@@ -71,8 +85,10 @@ float rounded_box_shadow(vec2 lower, vec2 upper, vec2 point, float sigma,
 	float y = start + step * 0.5;
 	float value = 0.0;
 	for (int i = 0; i < 4; i++) {
+		// The row is at height point.y - y, and its own corner decides how far
+		// the box reaches on each side there
 		value += rounded_box_shadow_x(point.x, point.y - y, sigma, extent,
-			corner_radius, half_size) * gaussian(y, sigma) * step;
+			half_size, corners) * gaussian(y, sigma) * step;
 		y += step;
 	}
 
@@ -117,12 +133,16 @@ float shadow_cutout_alpha(vec2 pos) {
 void main() {
 	vec2 size = sh_box.zw;
 	vec2 position = sh_box.xy;
-	vec2 pos = position + v_pos * size;
+	// The pass' projection mirrors each box in x (it is what the texture shaders
+	// want), so x has to be flipped back here: with v_pos.x alone the box is
+	// mirrored, which no one noticed while all four corners took the same radius
+	// and the shadow was symmetric. Same flip as the GLES2 shader.
+	vec2 pos = position + vec2(size.x * (1.0 - v_pos.x), size.y * v_pos.y);
 	float sigma = sh_params.x;
 
 	float shadow_alpha = rounded_box_shadow(
 		position + sigma, position + size - sigma, pos, sigma * 0.5,
-		sh_radii.x);
+		sh_radii);
 
 	/* The coverage of the shadow is the mask itself, and the color only tints
 	 * it: `data.color` carries the tint (linearized as it is, see
