@@ -693,6 +693,12 @@ struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
  * Set the blur parameters used by every blur node of the scene. With 0 passes
  * or a 0 radius the blur is disabled completely: no blur node renders anything
  * and no offscreen buffer is touched.
+ *
+ * The values are clamped to what the chain can draw: num_passes to
+ * BLUR_MAX_NUM_PASSES (10) and radius to BLUR_MAX_RADIUS, and a negative one
+ * to 0, which disables the blur like any other 0. The size of the chain, and
+ * the number of draws it takes, both grow with these two, so a config with a
+ * large value is reduced rather than followed.
  */
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 	float noise, float brightness, float contrast, float saturation);

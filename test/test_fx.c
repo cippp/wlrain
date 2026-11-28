@@ -13,6 +13,7 @@
  */
 
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <wlr/types/fx/blur_data.h>
@@ -207,6 +208,46 @@ static void test_blur_data_strength(void) {
 	assert(reference.num_passes == original.num_passes);
 }
 
+static void test_blur_data_clamps_the_chain(void) {
+	/* The size is 2^(passes + 1) * radius: unbounded, both terms overflow the
+	 * int the damage extension is measured in, and the passes are draws. Past
+	 * the maximum a config is reduced to it instead of computed. */
+	struct blur_data data = blur_data_get_default();
+	data.num_passes = 100;
+	data.radius = 1e9f;
+	assert(blur_data_calc_size(&data) ==
+		(int)(pow(2, BLUR_MAX_NUM_PASSES + 1) * BLUR_MAX_RADIUS));
+
+	struct blur_data full = blur_data_apply_strength(&data, 1.0f);
+	assert(full.num_passes == BLUR_MAX_NUM_PASSES);
+	assert(full.radius == BLUR_MAX_RADIUS);
+
+	/* A negative pass count is not a chain at all */
+	data = blur_data_get_default();
+	data.num_passes = -3;
+	assert(blur_data_calc_size(&data) == 0);
+	assert(!is_scene_blur_enabled(&data));
+}
+
+static void test_blur_data_strength_without_radius(void) {
+	/* radius = 0 disables the blur, but the strength scaling in between would
+	 * divide by it: 0/0 is a NaN, and the cast of a NaN to int is undefined */
+	struct blur_data data = blur_data_get_default();
+	data.radius = 0.0f;
+
+	struct blur_data half = blur_data_apply_strength(&data, 0.5f);
+	assert(half.radius == 0.0f);
+	assert(half.num_passes == 0);
+	assert(!is_scene_blur_enabled(&half));
+
+	/* The same when the zero is in the other term */
+	data = blur_data_get_default();
+	data.num_passes = 0;
+	half = blur_data_apply_strength(&data, 0.5f);
+	assert(half.num_passes == 0);
+	assert(half.radius == 0.0f);
+}
+
 static void test_blur_data_neutral_parameters(void) {
 	struct blur_data data = blur_data_get_default();
 	data.brightness = 1.0f;
@@ -228,6 +269,8 @@ int main(void) {
 	test_blur_data_default();
 	test_blur_data_disabled();
 	test_blur_data_strength();
+	test_blur_data_clamps_the_chain();
+	test_blur_data_strength_without_radius();
 	test_blur_data_neutral_parameters();
 	return 0;
 }

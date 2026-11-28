@@ -1427,6 +1427,10 @@ struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
 
 void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
 	struct blur_data *blur_data = &scene->blur_data;
+	struct blur_data requested = { .num_passes = num_passes };
+	blur_data_clamp(&requested);
+	num_passes = requested.num_passes;
+
 	if (blur_data->num_passes != num_passes) {
 		*blur_data = (struct blur_data) {
 			.num_passes = num_passes,
@@ -1443,6 +1447,10 @@ void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
 
 void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
 	struct blur_data *blur_data = &scene->blur_data;
+	struct blur_data requested = { .radius = radius };
+	blur_data_clamp(&requested);
+	radius = (int)requested.radius;
+
 	if (blur_data->radius != radius) {
 		*blur_data = (struct blur_data) {
 			.num_passes = blur_data->num_passes,
@@ -1683,6 +1691,16 @@ void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 		float noise, float brightness, float contrast, float saturation) {
 	struct blur_data *blur_data = &scene->blur_data;
+	/* What comes from a config is not trusted: the chain's size and its number
+	 * of draws both grow with these two, see blur_data.h */
+	struct blur_data requested = {
+		.num_passes = num_passes,
+		.radius = radius,
+	};
+	blur_data_clamp(&requested);
+	num_passes = requested.num_passes;
+	radius = (int)requested.radius;
+
 	if (blur_data->num_passes == num_passes && blur_data->radius == radius &&
 			blur_data->noise == noise && blur_data->brightness == brightness &&
 			blur_data->contrast == contrast && blur_data->saturation == saturation) {

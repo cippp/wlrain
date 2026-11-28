@@ -18,7 +18,22 @@ struct blur_data {
 	float saturation;
 };
 
+/* The chain doubles its footprint on every pass: its size is
+ * 2^(num_passes + 1) * radius, and every pass is a full draw. Past this many
+ * passes the size no longer fits what a region can hold and the chain costs
+ * more than a frame can pay, so a larger value is reduced to it. */
+#define BLUR_MAX_NUM_PASSES 10
+
+/* The widest radius the chain is allowed to reach, in pixels: beyond it the
+ * blur samples past the buffer it is drawn into, so it is reduced to it. */
+#define BLUR_MAX_RADIUS 4096.0f
+
 struct blur_data blur_data_get_default(void);
+
+/* Clamp the parameters to what the chain can draw: num_passes into
+ * [0, BLUR_MAX_NUM_PASSES] and radius into [0, BLUR_MAX_RADIUS]. A negative or
+ * NaN value becomes 0, which disables the blur like any other 0. */
+void blur_data_clamp(struct blur_data *blur_data);
 
 bool is_scene_blur_enabled(struct blur_data *blur_data);
 

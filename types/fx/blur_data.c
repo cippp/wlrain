@@ -29,8 +29,33 @@ bool blur_data_should_parameters_blur_effects(struct blur_data *blur_data) {
 		|| blur_data->noise > 0.0f;
 }
 
+void blur_data_clamp(struct blur_data *blur_data) {
+	if (blur_data->num_passes < 0) {
+		blur_data->num_passes = 0;
+	} else if (blur_data->num_passes > BLUR_MAX_NUM_PASSES) {
+		blur_data->num_passes = BLUR_MAX_NUM_PASSES;
+	}
+
+	/* Written as a positive test so a NaN radius lands on 0 too */
+	if (!(blur_data->radius > 0.0f)) {
+		blur_data->radius = 0.0f;
+	} else if (blur_data->radius > BLUR_MAX_RADIUS) {
+		blur_data->radius = BLUR_MAX_RADIUS;
+	}
+}
+
 int blur_data_calc_size(struct blur_data *blur_data) {
-	return pow(2, blur_data->num_passes + 1) * blur_data->radius;
+	struct blur_data data = *blur_data;
+	blur_data_clamp(&data);
+
+	/* A chain with no passes samples nothing: the blur is off, and so is the
+	 * region it would have extended the damage by */
+	if (data.num_passes == 0 || data.radius <= 0.0f) {
+		return 0;
+	}
+
+	/* The clamp above keeps this inside what a box can hold */
+	return (int)(pow(2, data.num_passes + 1) * data.radius);
 }
 
 static float lerp(float a, float b, float f) {
@@ -46,11 +71,13 @@ static void adjust_post_effects(struct blur_data *blur_data, float strength) {
 
 struct blur_data blur_data_apply_strength(struct blur_data *ref_blur_data, float strength) {
 	struct blur_data blur_data = *ref_blur_data;
+	blur_data_clamp(&blur_data);
 
 	if (strength >= 1.0f) {
 		adjust_post_effects(&blur_data, 1.0f);
 		return blur_data;
-	} else if (strength <= 0.0f) {
+	} else if (strength <= 0.0f || !is_scene_blur_enabled(&blur_data)) {
+		/* Nothing to scale towards, and no radius to divide by below */
 		adjust_post_effects(&blur_data, 0.0f);
 		blur_data.num_passes = 0;
 		blur_data.radius = 0.0f;
@@ -59,9 +86,11 @@ struct blur_data blur_data_apply_strength(struct blur_data *ref_blur_data, float
 
 	// Calculate the new blur strength from the new alpha multiplied blur size
 	// Also make sure that the values are never larger than the initial values
-	int new_size = blur_data_calc_size(ref_blur_data) * strength;
-	blur_data.num_passes = fmax(0, fmin(ref_blur_data->num_passes, ceilf(log2(new_size / ref_blur_data->radius))));
-	blur_data.radius = fmax(0, fmin(ref_blur_data->radius, new_size / pow(2, blur_data.num_passes + 1)));
+	int new_size = blur_data_calc_size(&blur_data) * strength;
+	blur_data.num_passes = fmax(0, fmin(blur_data.num_passes,
+		ceilf(log2(new_size / blur_data.radius))));
+	blur_data.radius = fmax(0, fmin(blur_data.radius,
+		new_size / pow(2, blur_data.num_passes + 1)));
 
 	adjust_post_effects(&blur_data, strength);
 

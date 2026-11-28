@@ -192,9 +192,39 @@ static bool test_detailed_field_keeps_its_mean(void) {
 	return true;
 }
 
+/* A config is not trusted: the passes are draws and the chain's size is
+ * 2^(passes + 1) * radius, so a value past the maximum is reduced to it
+ * instead of being looped over or multiplied past what a box holds. */
+static bool test_config_is_clamped(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+
+	wlr_scene_set_blur_data(fx.scene, 1000, 1000000, 0.0f, 1.0f, 1.0f, 1.0f);
+	bool ok = fx.scene->blur_data.num_passes == BLUR_MAX_NUM_PASSES &&
+		fx.scene->blur_data.radius == BLUR_MAX_RADIUS;
+	if (!ok) {
+		fprintf(stderr, "config not clamped: %d passes, radius %f\n",
+			fx.scene->blur_data.num_passes, fx.scene->blur_data.radius);
+	}
+
+	// A negative one disables the blur, like any other 0
+	wlr_scene_set_blur_num_passes(fx.scene, -1);
+	wlr_scene_set_blur_radius(fx.scene, -5);
+	ok = ok && fx.scene->blur_data.num_passes == 0 &&
+		fx.scene->blur_data.radius == 0.0f;
+	if (!ok) {
+		fprintf(stderr, "negative config is not 0: %d passes, radius %f\n",
+			fx.scene->blur_data.num_passes, fx.scene->blur_data.radius);
+	}
+
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
+	ok = test_config_is_clamped() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");
