@@ -130,6 +130,36 @@ static void bench_scene_node_for_each_buffer(struct wlr_scene *scene, struct tre
 		iters, elapsed, nodes / elapsed, hits, iters);
 }
 
+/* What a config reload costs the scene: every blur cache has to be filled
+ * again, and the way the setters find them is the thing measured here. The
+ * caches are a handful (one per output), the tree is not. */
+static void bench_scene_set_blur_data(struct wlr_scene *scene,
+		struct tree_spec *spec) {
+	int caches = 4;
+	for (int i = 0; i < caches; i++) {
+		if (wlr_scene_optimized_blur_create(&scene->tree, 64, 64) == NULL) {
+			fprintf(stderr, "wlr_scene_optimized_blur_create failed\n");
+			return;
+		}
+	}
+
+	int iters = 2000;
+	struct timespec start, end;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (int i = 0; i < iters; i++) {
+		// A different radius each time: the setter returns early on the same
+		// parameters, and the early return is not what this measures
+		wlr_scene_set_blur_data(scene, 3, 5 + i % 2, 0.0f, 1.0f, 1.0f, 1.0f);
+	}
+	clock_gettime(CLOCK_MONOTONIC, &end);
+
+	double elapsed = timespec_diff_msec(&start, &end);
+	int nodes = spec->tree_count + spec->rect_count;
+	printf("wlr_scene_set_blur_data:        %d iters, %.3f ms, %.1f us/set "
+		"(%d nodes, %d caches)\n", iters, elapsed,
+		elapsed * 1e3 / iters, nodes, caches);
+}
+
 int main(void) {
 	struct wlr_scene *scene = wlr_scene_create();
 	if (scene == NULL) {
@@ -148,6 +178,7 @@ int main(void) {
 	}
 	bench_scene_node_at(scene, &spec);
 	bench_scene_node_for_each_buffer(scene, &spec);
+	bench_scene_set_blur_data(scene, &spec);
 
 	wlr_scene_node_destroy(&scene->tree.node);
 	return 0;
