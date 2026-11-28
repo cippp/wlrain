@@ -135,6 +135,10 @@ struct wlr_scene {
 	// wlr_scene_set_blur_data() is called. Appended after the upstream fields,
 	// so their offsets stay what upstream's headers say (see test/abi.c).
 	struct blur_data blur_data;
+
+	// Every blur cache of the scene, so a parameter change invalidates the
+	// handful of nodes that cache without walking the tree
+	struct wl_list optimized_blur_nodes; // wlr_scene_optimized_blur.link
 };
 
 /** A scene-graph node displaying a single surface. */
@@ -218,6 +222,10 @@ struct wlr_scene_optimized_blur {
 	int width, height;
 
 	bool dirty;
+
+	// The scene's list of caches: a parameter change has to invalidate every
+	// one of them, and finding them by walking the tree costs the tree
+	struct wl_list link; // wlr_scene.optimized_blur_nodes
 };
 
 /**

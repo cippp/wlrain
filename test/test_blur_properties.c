@@ -221,10 +221,60 @@ static bool test_config_is_clamped(void) {
 	return ok;
 }
 
+/* The scene keeps its blur caches in a list, so a parameter change reaches
+ * every one of them without a walk over the tree. A render is what clears a
+ * cache; nothing here renders, so the flag is set by hand. */
+static bool test_cache_invalidation(void) {
+	struct wlr_scene *scene = wlr_scene_create();
+	assert(scene != NULL);
+
+	struct wlr_scene_optimized_blur *a =
+		wlr_scene_optimized_blur_create(&scene->tree, 64, 64);
+	struct wlr_scene_optimized_blur *b =
+		wlr_scene_optimized_blur_create(&scene->tree, 64, 64);
+	assert(a != NULL && b != NULL);
+
+	a->dirty = false;
+	b->dirty = false;
+	wlr_scene_set_blur_data(scene, PASSES, RADIUS + 1, 0.0f, 1.0f, 1.0f, 1.0f);
+	bool ok = a->dirty && b->dirty;
+	if (!ok) {
+		fprintf(stderr, "the new parameters did not reach every cache: %d %d\n",
+			a->dirty, b->dirty);
+	}
+
+	// A cache that is gone is not reached again
+	a->dirty = false;
+	b->dirty = false;
+	wlr_scene_node_destroy(&a->node);
+	wlr_scene_set_blur_data(scene, PASSES, RADIUS, 0.0f, 1.0f, 1.0f, 1.0f);
+	ok = ok && b->dirty;
+
+	// ...and it left the scene's list, so the next change does not walk into it
+	int caches = 0;
+	struct wlr_scene_optimized_blur *cache;
+	wl_list_for_each(cache, &scene->optimized_blur_nodes, link) {
+		caches++;
+	}
+	if (caches != 1) {
+		fprintf(stderr, "the scene keeps %d caches, not 1: the destroyed one "
+			"is still in the list\n", caches);
+		ok = false;
+	}
+	if (!ok) {
+		fprintf(stderr, "the remaining cache was not invalidated after a "
+			"destroy: %d\n", b->dirty);
+	}
+
+	wlr_scene_node_destroy(&scene->tree.node);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
 	ok = test_config_is_clamped() && ok;
+	ok = test_cache_invalidation() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");

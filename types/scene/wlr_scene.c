@@ -34,7 +34,7 @@
 #define DMABUF_FEEDBACK_DEBOUNCE_FRAMES  30
 #define HIGHLIGHT_DAMAGE_FADEOUT_TIME   250
 
-static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene_node *node);
+static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene *scene);
 
 static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
@@ -255,6 +255,10 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node) {
 		assert(wl_list_empty(&scene_buffer->events.outputs_update.listener_list));
 		assert(wl_list_empty(&scene_buffer->events.output_sample.listener_list));
 		assert(wl_list_empty(&scene_buffer->events.frame_done.listener_list));
+	} else if (node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR) {
+		struct wlr_scene_optimized_blur *scene_blur =
+			wlr_scene_optimized_blur_from_node(node);
+		wl_list_remove(&scene_blur->link);
 	} else if (node->type == WLR_SCENE_NODE_TREE) {
 		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
 
@@ -303,6 +307,7 @@ struct wlr_scene *wlr_scene_create(void) {
 	scene_tree_init(&scene->tree, NULL);
 
 	wl_list_init(&scene->outputs);
+	wl_list_init(&scene->optimized_blur_nodes);
 	wl_list_init(&scene->linux_dmabuf_v1_destroy.link);
 	wl_list_init(&scene->gamma_control_manager_v1_destroy.link);
 	wl_list_init(&scene->gamma_control_manager_v1_set_gamma.link);
@@ -1440,7 +1445,7 @@ void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1460,7 +1465,7 @@ void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1476,7 +1481,7 @@ void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1492,7 +1497,7 @@ void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness) {
 			.contrast = blur_data->contrast,
 			.saturation = blur_data->saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1508,7 +1513,7 @@ void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
 			.contrast = contrast,
 			.saturation = blur_data->saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1524,7 +1529,7 @@ void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation) {
 			.contrast = blur_data->contrast,
 			.saturation = saturation,
 		};
-		mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+		mark_all_optimized_blur_nodes_dirty(scene);
 		scene_node_update(&scene->tree.node, NULL);
 	}
 }
@@ -1548,6 +1553,9 @@ struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_create(
 	scene_blur->width = width;
 	scene_blur->height = height;
 	scene_blur->dirty = true;
+
+	struct wlr_scene *scene = scene_node_get_root(&scene_blur->node);
+	wl_list_insert(&scene->optimized_blur_nodes, &scene_blur->link);
 
 	scene_node_update(&scene_blur->node, NULL);
 
@@ -1586,23 +1594,15 @@ void wlr_scene_optimized_blur_mark_dirty(struct wlr_scene_optimized_blur *blur_n
 }
 
 // The blur parameters every optimized blur node caches changed, so they all
-// have to be refreshed
-static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene_node *node) {
-	if (node->type == WLR_SCENE_NODE_OPTIMIZED_BLUR) {
-		struct wlr_scene_optimized_blur *scene_blur =
-			wlr_scene_optimized_blur_from_node(node);
+// have to be refreshed. The scene keeps them in a list for exactly this: they
+// are one per output, and the tree they are in is every node the compositor
+// made. What it does not do is `scene_node_update()` per cache — the caller
+// updates the tree once, and the damage of the frame the caches are filled in
+// is what makes them refresh.
+static void mark_all_optimized_blur_nodes_dirty(struct wlr_scene *scene) {
+	struct wlr_scene_optimized_blur *scene_blur;
+	wl_list_for_each(scene_blur, &scene->optimized_blur_nodes, link) {
 		scene_blur->dirty = true;
-		return;
-	}
-
-	if (node->type != WLR_SCENE_NODE_TREE) {
-		return;
-	}
-
-	struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-	struct wlr_scene_node *child;
-	wl_list_for_each(child, &tree->children, link) {
-		mark_all_optimized_blur_nodes_dirty(child);
 	}
 }
 
@@ -1718,7 +1718,7 @@ void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius
 		.saturation = saturation,
 	};
 
-	mark_all_optimized_blur_nodes_dirty(&scene->tree.node);
+	mark_all_optimized_blur_nodes_dirty(scene);
 	scene_node_update(&scene->tree.node, NULL);
 }
 
