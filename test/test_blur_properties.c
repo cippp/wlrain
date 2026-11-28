@@ -270,11 +270,47 @@ static bool test_cache_invalidation(void) {
 	return ok;
 }
 
+/* The pixels a blur node draws change with the scene's parameters, so a change
+ * has to damage that node's box - and only the blur nodes, not the tree they
+ * are in, which did not move. `visible` is what a node is damaged over, so it
+ * is cleared by hand here and an empty one afterwards means "not damaged". */
+static bool test_blur_nodes_are_invalidated(void) {
+	struct wlr_scene *scene = wlr_scene_create();
+	assert(scene != NULL);
+
+	struct wlr_scene_blur *blur =
+		wlr_scene_blur_create(&scene->tree, 64, 64);
+	struct wlr_scene_rect *rect =
+		wlr_scene_rect_create(&scene->tree, 64, 64, GRAY);
+	assert(blur != NULL && rect != NULL);
+	wlr_scene_node_set_position(&rect->node, 4096, 4096);
+
+	pixman_region32_clear(&blur->node.visible);
+	pixman_region32_clear(&rect->node.visible);
+	wlr_scene_set_blur_data(scene, PASSES, RADIUS + 1, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	bool ok = !pixman_region32_empty(&blur->node.visible);
+	if (!ok) {
+		fprintf(stderr, "a parameter change did not damage the blur node\n");
+	}
+
+	// A node outside the blur's box is not walked over, let alone damaged
+	ok = ok && pixman_region32_empty(&rect->node.visible);
+	if (!ok) {
+		fprintf(stderr, "the parameter change damaged the whole tree, "
+			"not just the blur nodes\n");
+	}
+
+	wlr_scene_node_destroy(&scene->tree.node);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
 	ok = test_config_is_clamped() && ok;
 	ok = test_cache_invalidation() && ok;
+	ok = test_blur_nodes_are_invalidated() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");
