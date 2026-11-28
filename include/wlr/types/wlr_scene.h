@@ -139,6 +139,11 @@ struct wlr_scene {
 	// Every blur cache of the scene, so a parameter change invalidates the
 	// handful of nodes that cache without walking the tree
 	struct wl_list optimized_blur_nodes; // wlr_scene_optimized_blur.link
+
+	// Every blur node of the scene. A parameter change is drawn again by each
+	// of them, and their boxes are what has to be damaged: the rest of the tree
+	// did not change.
+	struct wl_list blur_nodes; // wlr_scene_blur.link
 };
 
 /** A scene-graph node displaying a single surface. */
@@ -211,6 +216,10 @@ struct wlr_scene_blur {
 
 	bool should_only_blur_bottom_layer;
 	struct wlr_scene_buffer *transparency_mask_source;
+
+	// The scene's list of blur nodes: a parameter change has to damage every
+	// one of them, and finding them by walking the tree costs the tree
+	struct wl_list link; // wlr_scene.blur_nodes
 };
 
 /**
