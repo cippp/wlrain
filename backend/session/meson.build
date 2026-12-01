@@ -1,4 +1,4 @@
-msg = 'Required for session support.'
+msg = 'Required for session support: install "systemd-devel" and "libseat-devel", or pass "-Dsession=disabled" (the DRM and libinput backends still need it).'
 udev = dependency('libudev', required: session_required, not_found_message: msg)
 libseat = dependency(
 	'libseat',
