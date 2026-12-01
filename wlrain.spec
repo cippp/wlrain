@@ -1,5 +1,3 @@
-%global debug_package %{nil}
-
 Name:           wlrain-0.21
 Version:        0.3.0
 Release:        1%{?dist}
@@ -69,6 +67,7 @@ The headers keep the wlr/ names and are installed under wlrain-0.21/.
 %{_libdir}/libwlrain-0.21.so.0.3.0
 
 %files devel
+%doc README.md
 %{_libdir}/libwlrain-0.21.so
 %{_includedir}/wlrain-0.21
 %{_libdir}/pkgconfig/wlrain-0.21.pc
