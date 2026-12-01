@@ -312,6 +312,7 @@ struct wlr_scene *wlr_scene_create(void) {
 	wl_list_init(&scene->outputs);
 	wl_list_init(&scene->optimized_blur_nodes);
 	wl_list_init(&scene->blur_nodes);
+	wl_list_init(&scene->popup_xdg_surfaces);
 	wl_list_init(&scene->linux_dmabuf_v1_destroy.link);
 	wl_list_init(&scene->gamma_control_manager_v1_destroy.link);
 	wl_list_init(&scene->gamma_control_manager_v1_set_gamma.link);
