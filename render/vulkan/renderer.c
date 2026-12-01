@@ -1809,7 +1809,7 @@ static bool init_tex_layouts(struct wlr_vk_renderer *renderer,
 		return false;
 	}
 
-	static_assert(sizeof(struct wlr_vk_vert_pcr_data) +
+	_Static_assert(sizeof(struct wlr_vk_vert_pcr_data) +
 		sizeof(struct wlr_vk_frag_texture_pcr_data) < 128,
 		"Expected to need <= 128 bytes of push constants");
 
@@ -1906,7 +1906,7 @@ static bool init_blend_to_output_layouts(struct wlr_vk_renderer *renderer) {
 		return false;
 	}
 
-	static_assert(sizeof(struct wlr_vk_vert_pcr_data) +
+	_Static_assert(sizeof(struct wlr_vk_vert_pcr_data) +
 		sizeof(struct wlr_vk_frag_output_pcr_data) < 128,
 		"Expected to need <= 128 bytes of push constants");
 
