@@ -199,7 +199,7 @@ static const struct {
 	},
 };
 
-static_assert(FX_ANIMATION_BUILTIN_COUNT - 1 ==
+_Static_assert(FX_ANIMATION_BUILTIN_COUNT - 1 ==
 		sizeof(((struct wlr_gles2_renderer *)0)->anim_builtins) /
 		sizeof(((struct wlr_gles2_renderer *)0)->anim_builtins[0]),
 	"the renderer's built-in cache and enum fx_animation_builtin disagree");
