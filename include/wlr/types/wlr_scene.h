@@ -144,6 +144,14 @@ struct wlr_scene {
 	// of them, and their boxes are what has to be damaged: the rest of the tree
 	// did not change.
 	struct wl_list blur_nodes; // wlr_scene_blur.link
+
+	// The corners every xdg popup of this scene is drawn with. Zeroed (= square)
+	// until wlr_scene_set_popup_corner_radii() is called.
+	struct fx_corner_radii popup_corners;
+
+	// Every popup the scene lays out, so that a new set of radii reaches the
+	// menus already on screen without walking the tree
+	struct wl_list popup_xdg_surfaces; // wlr_scene_xdg_surface.popup_link
 };
 
 /** A scene-graph node displaying a single surface. */
@@ -1118,6 +1126,23 @@ void wlr_scene_subsurface_tree_set_clip(struct wlr_scene_node *node,
  */
 struct wlr_scene_tree *wlr_scene_xdg_surface_create(
 	struct wlr_scene_tree *parent, struct wlr_xdg_surface *xdg_surface);
+
+/**
+ * Round the corners of every xdg popup the scene draws: menus, tooltips and the
+ * menus a panel hands over with get_popup. A radius of 0 disables rounding for
+ * that corner, and all of them at 0 leave the popups square, which is what "no
+ * effect" means.
+ *
+ * The popups a compositor draws itself are its own to round; this is about the
+ * ones the scene builds. A popup draws its content in its own surface or in a
+ * subsurface (Firefox paints its menus in one), so the radii go to every buffer
+ * of the popup that reaches the edges of the popup's own box, and a buffer that
+ * ends inside it keeps square corners — the same rule a window's content gets.
+ * A corner at the edge of an output is rounded like any other: a popup never
+ * covers the screen.
+ */
+void wlr_scene_set_popup_corner_radii(struct wlr_scene *scene,
+	struct fx_corner_radii radii);
 
 /**
  * Add a node displaying a layer_surface_v1 and all of its sub-surfaces to the
