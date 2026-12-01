@@ -18,6 +18,7 @@ libliftoff = dependency(
 	version: '>=0.4.0',
 	fallback: 'libliftoff',
 	required: get_option('libliftoff'),
+	not_found_message: 'Required for direct scanout: install "libliftoff-devel", or pass "-Dlibliftoff=disabled".',
 )
 
 if not (hwdata.found() and libdisplay_info.found() and features['session'])

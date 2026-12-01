@@ -1,8 +1,9 @@
 project(
-	'wlroots',
+	'wlrain',
 	'c',
 	'cpp',
-	version: '0.21.0-dev',
+	# The fork's own version; the ABI it forks is in the `-0.21` suffix below
+	version: '0.3.0',
 	license: 'MIT',
 	meson_version: '>=1.3',
 	default_options: [
@@ -13,10 +14,11 @@ project(
 	],
 )
 
-version = meson.project_version().split('-')[0]
-version_major = version.split('.')[0]
-version_minor = version.split('.')[1]
-versioned_name = '@0@-@1@.@2@'.format(meson.project_name(), version_major, version_minor)
+# The wlroots ABI this fork follows, not the fork's version: it is what makes
+# a library and a `pkg-config` file that cannot be mistaken for upstream's
+# `wlroots-0.21`. The SONAME is `libwlrain-0.21.so.0`, and the file keeps the
+# project version, `libwlrain-0.21.so.0.3.0`.
+versioned_name = 'wlrain-0.21'
 
 little_endian = target_machine.endian() == 'little'
 big_endian = target_machine.endian() == 'big'
@@ -188,6 +190,8 @@ symbols_file = 'wlroots.syms'
 symbols_flag = '-Wl,--version-script,@0@/@1@'.format(meson.current_source_dir(), symbols_file)
 lib_wlr = library(
 	versioned_name, wlr_files,
+	version: meson.project_version(),
+	soversion: '0',
 	dependencies: wlr_deps,
 	include_directories: [wlr_inc],
 	install: true,
@@ -228,8 +232,8 @@ pkgconfig = import('pkgconfig')
 pkgconfig.generate(
 	lib_wlr,
 	name: versioned_name,
-	description: 'Wayland compositor library',
+	description: 'wlroots 0.21 with the fork visual effects',
 	subdirs: versioned_name,
-	url: 'https://gitlab.freedesktop.org/wlroots/wlroots',
+	url: 'https://github.com/cippp/dwl2-wlroots',
 	variables: wlr_vars,
 )

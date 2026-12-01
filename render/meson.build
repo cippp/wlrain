@@ -78,7 +78,8 @@ subdir('pixman')
 
 subdir('allocator')
 
-lcms2 = dependency('lcms2', required: get_option('icc-profile'))
+lcms2 = dependency('lcms2', required: get_option('icc-profile'),
+	not_found_message: 'Required for ICC profiles: install "lcms2-devel", or pass "-Dicc-profile=disabled".')
 if lcms2.found()
 	wlr_deps += lcms2
 	wlr_files += files('color_lcms2.c')
