@@ -171,9 +171,23 @@ bool wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(
 	struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_event *request,
 	struct wlr_ext_image_capture_source_v1 *source);
 
+/**
+ * Create a capture source that renders a scene node, at `scale` times the node's
+ * own size.
+ *
+ * The source is a virtual output whose mode is the node's extents, and `scale`
+ * multiplies both: 1.0 is the node's pixels as they are on screen, 0.5 is the
+ * same picture in half the width and height (a recorder that takes many windows
+ * at once pays half the pixels for each), and the frame the source emits is the
+ * whole node either way. A scale that is not positive, or not finite, is 1.0,
+ * and anything above 4.0 is capped at it. A client that never asks for a scale
+ * keeps getting the node's own size, so the default is the behaviour this
+ * source had before the argument existed.
+ */
 struct wlr_ext_image_capture_source_v1 *wlr_ext_image_capture_source_v1_create_with_scene_node(
 	struct wlr_scene_node *node, struct wl_event_loop *event_loop,
-	struct wlr_allocator *allocator, struct wlr_renderer *renderer);
+	struct wlr_allocator *allocator, struct wlr_renderer *renderer,
+	double scale);
 
 /**
  * Returns the corresponding wlr_output for a image capture source
