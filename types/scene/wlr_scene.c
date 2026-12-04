@@ -2571,7 +2571,10 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			wlr_render_pass_add_box_shadow(data->render_pass,
 				&(struct wlr_box_shadow_options) {
 					.base = shadow_rect,
-					.blur_sigma = scene_shadow->blur_sigma,
+					/* The pass takes the blur in output buffer pixels, like the
+					 * box and the radii it is given; the node's sigma is in
+					 * the scene's, so at 1.25 it is 1.25 times as wide. */
+					.blur_sigma = scene_shadow->blur_sigma * data->scale,
 				});
 		} else {
 			/* Zero sigma: a shadow without falloff is the box itself, drawn

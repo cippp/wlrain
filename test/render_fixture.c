@@ -16,9 +16,15 @@
 #include "render_fixture.h"
 
 bool render_fixture_init(struct render_fixture *fx, int width, int height) {
+	return render_fixture_init_scaled(fx, width, height, 1.0f);
+}
+
+bool render_fixture_init_scaled(struct render_fixture *fx, int width, int height,
+		float scale) {
 	memset(fx, 0, sizeof(*fx));
 	fx->width = width;
 	fx->height = height;
+	fx->scale = scale;
 
 	// The renderer is chosen here, not inherited: a WLR_RENDERER left in the
 	// developer's shell would otherwise decide what `meson test` checks, without
@@ -87,6 +93,9 @@ bool render_fixture_init(struct render_fixture *fx, int width, int height) {
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
 	wlr_output_state_set_custom_mode(&state, width, height, 0);
+	if (scale != 1.0f) {
+		wlr_output_state_set_scale(&state, scale);
+	}
 	bool ok = wlr_output_commit_state(fx->output, &state);
 	wlr_output_state_finish(&state);
 	return ok;
@@ -135,14 +144,24 @@ uint32_t *render_fixture_frame(struct render_fixture *fx) {
 	return render_fixture_read(fx);
 }
 
-uint32_t *render_fixture_read(struct render_fixture *fx) {
+uint32_t *render_fixture_read_sized(struct render_fixture *fx, int *width,
+		int *height) {
 	// What the output committed last, not what the swapchain will show next: the
 	// headless output hands the buffer back synchronously.
 	struct wlr_buffer *buffer = wlr_output_get_current_buffer(fx->output);
 	if (buffer == NULL) {
 		return NULL;
 	}
-	return render_fixture_read_buffer(fx, buffer, fx->width, fx->height);
+	// The buffer's own size, not the fixture's: at a fractional scale the
+	// output renders larger than the logical box it was asked for.
+	*width = buffer->width;
+	*height = buffer->height;
+	return render_fixture_read_buffer(fx, buffer, *width, *height);
+}
+
+uint32_t *render_fixture_read(struct render_fixture *fx) {
+	int width, height;
+	return render_fixture_read_sized(fx, &width, &height);
 }
 
 uint32_t *render_fixture_read_buffer(struct render_fixture *fx,

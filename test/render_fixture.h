@@ -35,11 +35,21 @@ struct render_fixture {
 	struct wlr_output *output;
 	struct wlr_scene *scene;
 	struct wlr_scene_output *scene_output;
+	/* The output's mode, which is the buffer's size: at a scale other than 1.0
+	 * the scene's logical box is this divided by `scale`. */
 	int width, height;
+	float scale;
 };
 
 /* Creates a headless output of width x height with an empty scene. */
 bool render_fixture_init(struct render_fixture *fx, int width, int height);
+
+/* The same buffer, at a fractional output scale: width x height stay the
+ * output's mode (and so the buffer's size), and the scene's logical box becomes
+ * width / scale x height / scale — ask for 125x125 at 1.25 to get a 100x100
+ * scene on a 125x125 frame, which is what the output's own commit does. */
+bool render_fixture_init_scaled(struct render_fixture *fx, int width, int height,
+	float scale);
 
 void render_fixture_fini(struct render_fixture *fx);
 
@@ -50,7 +60,13 @@ uint32_t *render_fixture_frame(struct render_fixture *fx);
 /* The frame the output committed last, in the same words as
  * render_fixture_frame(), without committing anything: for a caller that drives
  * the commit itself (render_fixture_frame_damage()) and reads the result after.
- * The caller frees the result. */
+ * The width and height come back through `width` and `height` (the buffer's,
+ * which at a scale other than 1.0 are not the fixture's logical size). The
+ * caller frees the result. */
+uint32_t *render_fixture_read_sized(struct render_fixture *fx, int *width,
+	int *height);
+
+/* render_fixture_read_sized() with the fixture's logical size. */
 uint32_t *render_fixture_read(struct render_fixture *fx);
 
 /* Any buffer, not just the output's, in the same words: it is read back through
