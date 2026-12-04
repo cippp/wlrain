@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wlr/backend/interface.h>
@@ -13,6 +14,11 @@ struct scene_node_source {
 	struct wlr_ext_image_capture_source_v1 base;
 
 	struct wlr_scene_node *node;
+
+	// The resolution the node is rendered at, as a multiple of its logical
+	// size: 1 is the node's own pixels, and 0.5 a picture half as wide, which
+	// is what a capture client that takes many windows at once asks for
+	double scale;
 
 	struct wlr_backend backend;
 	struct wlr_output output;
@@ -45,10 +51,24 @@ static void source_render(struct scene_node_source *source) {
 
 	wlr_scene_output_set_position(scene_output, extents.x, extents.y);
 
+	// The output's scale is the render scale: the scene is laid out in the
+	// node's logical coordinates and the buffer is `scale` times them, so a
+	// source at 0.5 renders the same window into half the pixels — and at 1 it
+	// is the node's own size, which is what this source has always been
+	int width = (int)(extents.width * source->scale + 0.5);
+	int height = (int)(extents.height * source->scale + 0.5);
+	if (width < 1) {
+		width = 1;
+	}
+	if (height < 1) {
+		height = 1;
+	}
+
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
-	wlr_output_state_set_custom_mode(&state, extents.width, extents.height, 0);
+	wlr_output_state_set_custom_mode(&state, width, height, 0);
+	wlr_output_state_set_scale(&state, (float)source->scale);
 	bool ok = wlr_scene_output_build_state(scene_output, &state, NULL) &&
 		wlr_output_commit_state(scene_output->output, &state);
 	wlr_output_state_finish(&state);
@@ -263,13 +283,22 @@ static void source_handle_output_frame(struct wl_listener *listener, void *data)
 
 struct wlr_ext_image_capture_source_v1 *wlr_ext_image_capture_source_v1_create_with_scene_node(
 		struct wlr_scene_node *node, struct wl_event_loop *event_loop,
-		struct wlr_allocator *allocator, struct wlr_renderer *renderer) {
+		struct wlr_allocator *allocator, struct wlr_renderer *renderer,
+		double scale) {
 	struct scene_node_source *source = calloc(1, sizeof(*source));
 	if (source == NULL) {
 		return NULL;
 	}
 
 	source->node = node;
+	// A scale that is not a positive number is the node's own size, and a huge
+	// one is capped: the mode is a uint32 in the protocol underneath
+	if (!(scale > 0.0) || !isfinite(scale)) {
+		scale = 1.0;
+	} else if (scale > 4.0) {
+		scale = 4.0;
+	}
+	source->scale = scale;
 
 	wlr_ext_image_capture_source_v1_init(&source->base, &source_impl);
 
