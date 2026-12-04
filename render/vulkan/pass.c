@@ -658,6 +658,14 @@ void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	inst[15] = clipped_region->corners.bottom_right;
 }
 
+/* The corner's shape, in .x of the vec4 that follows the fx block. The
+ * gradient pipeline has no room for it (sixteen attributes is the spec's
+ * ceiling), so its callers do not call this and round gradients stay circles. */
+void vulkan_fill_fx_squircle(float *inst, float squircle) {
+	inst[0] = squircle > 2.0f ? squircle : 2.0f;
+	inst[1] = inst[2] = inst[3] = 0.0f;
+}
+
 /* The gradient parameters that follow the instance rectangle (see
  * shaders/gradient.vert). The range is given relative to the box, as the API
  * says, and turned into output pixels here: gl_FragCoord is in them. */
@@ -823,13 +831,14 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			} else if (fx) {
 				vulkan_fill_fx_instance(inst + 4, &box, &options->corners,
 					&options->clipped_region);
+				vulkan_fill_fx_squircle(inst + 20, options->squircle);
 			}
 			if (shadow) {
 				/* .x is the sigma, the rest is reserved: the shadow shader
 				 * reads the box, the radii and the cutout from the fx
 				 * attributes, exactly like the rect path. */
-				inst[20] = blur_sigma;
-				inst[21] = inst[22] = inst[23] = 0.0f;
+				inst[24] = blur_sigma;
+				inst[25] = inst[26] = inst[27] = 0.0f;
 			}
 		}
 
@@ -1097,6 +1106,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		if (fx) {
 			vulkan_fill_fx_instance(inst + 4, &dst_box, &options->corners,
 				&options->clipped_region);
+			vulkan_fill_fx_squircle(inst + 20, options->squircle);
 		}
 	}
 	pixman_region32_fini(&clip);

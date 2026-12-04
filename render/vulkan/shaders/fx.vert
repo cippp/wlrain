@@ -27,12 +27,15 @@ layout(location = 1) in vec4 inst_fx_box;
 layout(location = 2) in vec4 inst_fx_radii;
 layout(location = 3) in vec4 inst_fx_clip_box;
 layout(location = 4) in vec4 inst_fx_clip_radii;
+// The corner's shape: .x is the exponent (2 = a circle, larger = a superellipse)
+layout(location = 5) in vec4 inst_fx_params;
 
 layout(location = 0) out vec2 uv;
 layout(location = 1) flat out vec4 fx_box;
 layout(location = 2) flat out vec4 fx_radii;
 layout(location = 3) flat out vec4 fx_clip_box;
 layout(location = 4) flat out vec4 fx_clip_radii;
+layout(location = 5) flat out vec4 fx_params;
 
 void main() {
 	mat3 proj = mat3(data.proj_packed[0], data.proj_packed[3], 0,
@@ -46,5 +49,6 @@ void main() {
 	fx_radii = inst_fx_radii;
 	fx_clip_box = inst_fx_clip_box;
 	fx_clip_radii = inst_fx_clip_radii;
+	fx_params = inst_fx_params;
 	gl_Position = vec4(proj * vec3(pos, 1.0), 1.0);
 }

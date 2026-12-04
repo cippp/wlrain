@@ -198,10 +198,14 @@ enum wlr_vk_output_transform {
 
 // Floats per instance in the vertex buffer of an fx pipeline: the rectangle the
 // instance covers, then the box whose corners are rounded, its radii, the
-// clipped-region box and its radii (four vec4s).
-#define WLR_VK_FX_INSTANCE_FLOATS 20
+// clipped-region box and its radii (four vec4s), then the corner's shape in .x
+// of a fifth (2 = a circle, larger = a superellipse). The gradient pipeline is
+// the one place that cannot take the fifth: it is already at the sixteen
+// attributes the spec guarantees, so a rounded gradient keeps circular corners.
+#define WLR_VK_FX_INSTANCE_FLOATS 24
 
-// The shadow pipeline adds a fifth vec4: .x is the Gaussian sigma. It goes in
+// The shadow pipeline adds a sixth vec4 after the shape: .x is the Gaussian
+// sigma. It goes in
 // the instance buffer rather than in the push constants for the reason the fx
 // data does - the fragment range is already at 120 of the 128 bytes the spec
 // guarantees - and the instance buffer is written per draw anyway.
@@ -543,6 +547,9 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
 // The fx parameters that follow the instance rectangle (see shaders/fx.vert):
 // the box whose corners are rounded, its radii, the clipped-region box and its
 // radii. All in output pixels.
+/* The corner's shape, in .x of the vec4 that follows the fx block (see
+ * vulkan_fill_fx_instance()). 0 or 2 is a circle. */
+void vulkan_fill_fx_squircle(float *inst, float squircle);
 void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	const struct fx_corner_fradii *corners,
 	const struct clipped_fregion *clipped_region);

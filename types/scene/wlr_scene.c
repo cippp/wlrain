@@ -2594,6 +2594,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			 * shadow is drawn over (scene_fx_options() translated it). */
 			shadow_rect.corners = shadow_fx.corners;
 			shadow_rect.clipped_region = shadow_fx.clipped_region;
+			shadow_rect.squircle = shadow_fx.squircle;
 			wlr_render_pass_add_box_shadow(data->render_pass,
 				&(struct wlr_box_shadow_options) {
 					.base = shadow_rect,

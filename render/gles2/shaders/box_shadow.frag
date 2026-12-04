@@ -94,8 +94,8 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma,
     return value / (x_whole * y_sum);
 }
 
-// The cutout's shape is a circle here for now: the shadow mask predates the
-// scene's exponent (see corner_alpha.frag), so it asks for the circle's.
+// The corner's shape, as in corner_alpha.frag: 2 (the default) is a circle.
+uniform float squircle;
 float get_dist(vec2 q, float radius, float exponent);
 
 // Carve the client's own rounded rect out of the shadow. Everything here is
@@ -119,10 +119,10 @@ float shadow_cutout_alpha(vec2 frag_pos) {
     vec2 bottom_right = abs(relative_pos) - clip_size + clip_radius_bottom_right;
 
     float dist = max(
-        max(get_dist(top_left, clip_radius_top_left, 2.0),
-            get_dist(top_right, clip_radius_top_right, 2.0)),
-        max(get_dist(bottom_left, clip_radius_bottom_left, 2.0),
-            get_dist(bottom_right, clip_radius_bottom_right, 2.0))
+        max(get_dist(top_left, clip_radius_top_left, squircle),
+            get_dist(top_right, clip_radius_top_right, squircle)),
+        max(get_dist(bottom_left, clip_radius_bottom_left, squircle),
+            get_dist(bottom_right, clip_radius_bottom_right, squircle))
     );	/* The cutout must cut the shadow just *inside* the window, not at
 	 * its edge: otherwise the edge pixel (where the shadow has maximum
 	 * intensity, ~50% of alpha) is attenuated by anti-aliasing and a 1 px

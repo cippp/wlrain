@@ -15,6 +15,8 @@ layout(location = 1) flat in vec4 fx_box;
 layout(location = 2) flat in vec4 fx_radii;
 layout(location = 3) flat in vec4 fx_clip_box;
 layout(location = 4) flat in vec4 fx_clip_radii;
+// The corner's shape (.x, 2 = a circle)
+layout(location = 5) flat in vec4 fx_params;
 #endif
 
 void main() {
@@ -29,7 +31,8 @@ void main() {
 			fx_radii.x,
 			fx_radii.y,
 			fx_radii.z,
-			fx_radii.w
+			fx_radii.w,
+			fx_params.x
 		);
 
 		float clip_alpha = 1.0;
@@ -41,7 +44,8 @@ void main() {
 				fx_clip_radii.x,
 				fx_clip_radii.y,
 				fx_clip_radii.z,
-				fx_clip_radii.w
+				fx_clip_radii.w,
+				fx_params.x
 			);
 		}
 
