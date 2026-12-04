@@ -131,6 +131,12 @@ struct wlr_scene {
 		bool highlight_transparent_region;
 	} WLR_PRIVATE;
 
+	// The shape of the rounded corners the scene draws: 2.0 (the default) is a
+	// circle, larger is a superellipse that bulges towards the diagonal and still
+	// fits the corner's square (4 to 8 look like a display's corners). Set with
+	// wlr_scene_set_corner_squircle().
+	float corner_squircle;
+
 	// Parameters of every blur node of this scene. Zeroed (= no blur) until
 	// wlr_scene_set_blur_data() is called. Appended after the upstream fields,
 	// so their offsets stay what upstream's headers say (see test/abi.c).
@@ -725,6 +731,14 @@ struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
  * the number of draws it takes, both grow with these two, so a config with a
  * large value is reduced rather than followed.
  */
+/* The shape of every rounded corner this scene draws (rects, buffers, their
+ * cutouts and the blur behind them): 2.0 is a circle, which is the default and
+ * what the mask was before this setting; a larger exponent is a superellipse,
+ * |x|^n + |y|^n <= 1, whose diagonal reaches further than a circle's while the
+ * shape still fits inside the corner's radius box. Below 2 is taken as 2 and
+ * above 12 as 12. A change damages every output: nothing else knows about it. */
+void wlr_scene_set_corner_squircle(struct wlr_scene *scene, float squircle);
+
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 	float noise, float brightness, float contrast, float saturation);
 

@@ -387,3 +387,17 @@ test(
 	suite: 'gpu',
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
+
+# The corner's shape: a circle (the default) or a superellipse, set on the
+# scene. GLES2 only for now — the Vulkan pipelines do not take the exponent yet.
+test(
+	'squircle',
+	executable(
+		'test-squircle',
+		'test_squircle.c',
+		'render_fixture.c',
+		dependencies: wlroots,
+		include_directories: wlr_inc,
+	),
+	suite: 'gpu',
+)

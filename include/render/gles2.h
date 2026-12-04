@@ -61,6 +61,8 @@ struct wlr_gles2_fx_corners_locations {
 	GLint clip_radius_top_right;
 	GLint clip_radius_bottom_left;
 	GLint clip_radius_bottom_right;
+	// The corner shape's exponent: 2 (the default) is a circle
+	GLint squircle;
 };
 
 struct wlr_gles2_tex_round_shader {
@@ -368,6 +370,10 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 struct wlr_gles2_fx_options {
 	struct fx_corner_fradii corners; // per-corner radii, 0 = square corner
 	struct clipped_fregion clipped_region; // cutout hole, 0 radii/box = no hole
+	// The shape of every corner above: 0 or 2 is a circle (the default), a
+	// larger exponent a superellipse that bulges towards the diagonal and still
+	// fits the corner's square. Shared by the box and the cutout.
+	float squircle;
 	// Box the corner radii (and the implicit scissor) are relative to. Left
 	// empty it is the drawn box. Needed when the drawn box is bigger than the
 	// effect's area, e.g. the blur, which maps a whole-output texture 1:1 and
