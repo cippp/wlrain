@@ -14,14 +14,26 @@ precision highp float;
 precision mediump float;
 #endif
 
-float get_dist(vec2 q, float radius) {
-	return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+// The distance to the corner's shape: a circle for the default exponent, a
+// superellipse (a "squircle") for anything above it. The shape is
+// |x|^n + |y|^n <= 1 instead of x^2 + y^2 <= 1, with the exponent between 4 and
+// 8 being the ones that look like a display's rounded corner rather than a
+// circle: the diagonal bulges out while the shape still fits the radius box.
+float get_dist(vec2 q, float radius, float exponent) {
+	float outside = min(max(q.x, q.y), 0.0);
+	vec2 v = max(q, 0.0);
+	if (exponent <= 2.0) {
+		return outside + length(v) - radius;
+	}
+	return outside + pow(pow(v.x, exponent) + pow(v.y, exponent),
+		1.0 / exponent) - radius;
 }
 
 // Note: Returns 0.0 if outside, 1.0 if inside the bounds. The is_cutout parameter
 // reverses this, 0.0 inside cutout and 1.0 for outside cutout.
 float corner_alpha(vec2 size, vec2 position, bool is_cutout,
-		float radius_tl, float radius_tr, float radius_bl, float radius_br) {
+		float radius_tl, float radius_tr, float radius_bl, float radius_br,
+		float exponent) {
 	if (radius_tl <= 0.0
 			&& radius_tr <= 0.0
 			&& radius_bl <= 0.0
@@ -64,8 +76,10 @@ float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 	vec2 bottom_right = abs(relative_pos) - size + radius_br;
 
 	float dist = max(
-		max(get_dist(top_left, radius_tl), get_dist(top_right, radius_tr)),
-		max(get_dist(bottom_left, radius_bl), get_dist(bottom_right, radius_br))
+		max(get_dist(top_left, radius_tl, exponent),
+			get_dist(top_right, radius_tr, exponent)),
+		max(get_dist(bottom_left, radius_bl, exponent),
+			get_dist(bottom_right, radius_br, exponent))
 	);
 
 	float result = smoothstep(0.0, 1.0, dist);

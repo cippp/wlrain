@@ -1695,6 +1695,27 @@ void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 	scene_node_update(&shadow->node, NULL);
 }
 
+void wlr_scene_set_corner_squircle(struct wlr_scene *scene, float squircle) {
+	// Below 2 is a circle; above ~12 the shape is a square with the corners
+	// cut, which is what a radius already looks like
+	if (!(squircle >= 2.0f)) {
+		squircle = 2.0f;
+	} else if (squircle > 12.0f) {
+		squircle = 12.0f;
+	}
+	if (scene->corner_squircle == squircle) {
+		return;
+	}
+	scene->corner_squircle = squircle;
+
+	// The shape of every corner changed: every output has to draw its whole
+	// box again, and the nodes know nothing about this setting to invalidate
+	struct wlr_scene_output *scene_output;
+	wl_list_for_each(scene_output, &scene->outputs, link) {
+		scene_output_damage_whole(scene_output);
+	}
+}
+
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 		float noise, float brightness, float contrast, float saturation) {
 	struct blur_data *blur_data = &scene->blur_data;
@@ -2408,6 +2429,10 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 			.corners = {0},
 			.area = {0},
 		},
+		/* The scene's one exponent for every rounded corner it draws:
+		 * 0 (the default) is a circle, which is what the mask was before
+		 * the exponent existed. */
+		.squircle = data->output->scene->corner_squircle,
 	};
 
 	if (!wlr_box_empty(&clipped_region.area)) {
@@ -2487,6 +2512,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				scene_rect->clipped_region, data, entry->x, entry->y);
 			rect_options.corners = fx.corners;
 			rect_options.clipped_region = fx.clipped_region;
+			rect_options.squircle = fx.squircle;
 		}
 		wlr_render_pass_add_rect(data->render_pass, &rect_options);
 		break;
@@ -2650,6 +2676,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				scene_buffer->corners, clipped_region_get_default(),
 				data, entry->x, entry->y);
 			tex_options.corners = fx.corners;
+			tex_options.squircle = fx.squircle;
 		}
 		wlr_render_pass_add_texture(data->render_pass, &tex_options);
 

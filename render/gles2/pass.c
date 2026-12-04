@@ -224,6 +224,8 @@ static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations 
 	glUniform1f(locs->clip_radius_top_right, clip->corners.top_right);
 	glUniform1f(locs->clip_radius_bottom_left, clip->corners.bottom_left);
 	glUniform1f(locs->clip_radius_bottom_right, clip->corners.bottom_right);
+	// Below 2 the mask is a circle anyway: the shader takes 2 as its floor
+	glUniform1f(locs->squircle, fx->squircle > 2.0f ? fx->squircle : 2.0f);
 }
 
 static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
@@ -455,7 +457,7 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
  * the shadow do not come through here: they build their own, because they need
  * the extra clip_box (the drawn box is bigger than the effect's area). */
 static bool fx_from_options(const struct fx_corner_fradii *corners,
-		const struct clipped_fregion *clipped_region,
+		const struct clipped_fregion *clipped_region, float squircle,
 		struct wlr_gles2_fx_options *fx) {
 	if (fx_corner_fradii_is_empty(corners) &&
 			!clipped_fregion_is_valid(clipped_region)) {
@@ -465,6 +467,7 @@ static bool fx_from_options(const struct fx_corner_fradii *corners,
 	*fx = (struct wlr_gles2_fx_options) {
 		.corners = *corners,
 		.clipped_region = *clipped_region,
+		.squircle = squircle,
 	};
 	return true;
 }
@@ -474,7 +477,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	struct wlr_gles2_fx_options fx;
 
 	render_pass_add_texture_(wlr_pass, options,
-		fx_from_options(&options->corners, &options->clipped_region, &fx) ? &fx : NULL);
+		fx_from_options(&options->corners, &options->clipped_region,
+			options->squircle, &fx) ? &fx : NULL);
 }
 
 static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
@@ -482,7 +486,8 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 	struct wlr_gles2_fx_options fx;
 
 	render_pass_add_rect_(wlr_pass, options,
-		fx_from_options(&options->corners, &options->clipped_region, &fx) ? &fx : NULL);
+		fx_from_options(&options->corners, &options->clipped_region,
+			options->squircle, &fx) ? &fx : NULL);
 }
 
 static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,

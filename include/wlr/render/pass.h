@@ -130,6 +130,11 @@ struct wlr_render_texture_options {
 	 * buffer pixels, already mapped for the output transform. All zero (the
 	 * default) for square corners. */
 	struct fx_corner_fradii corners;
+	/* The shape of those corners: 0 or 2 (the default) is a circle, a larger
+	 * exponent a superellipse — |x|^n + |y|^n <= 1 — that reaches further
+	 * along the diagonal and still fits the corner's radius box. It shapes the
+	 * cutout below as well. */
+	float squircle;
 	/* Area cut out of the destination box, in output buffer pixels. An empty
 	 * area (the default) means no cutout. */
 	struct clipped_fregion clipped_region;
@@ -168,6 +173,9 @@ struct wlr_render_rect_options {
 	 * already mapped for the output transform. All zero (the default) for a
 	 * plain rectangle. */
 	struct fx_corner_fradii corners;
+	/* The shape of those corners, as in wlr_render_texture_options: 0 or 2 (the
+	 * default) is a circle, larger is a superellipse. */
+	float squircle;
 	/* Area cut out of the box (e.g. the hole of a rounded border), in output
 	 * buffer pixels. An empty area (the default) means no cutout. */
 	struct clipped_fregion clipped_region;
