@@ -389,15 +389,21 @@ test(
 )
 
 # The corner's shape: a circle (the default) or a superellipse, set on the
-# scene. GLES2 only for now — the Vulkan pipelines do not take the exponent yet.
+# scene. Both renderers draw it, so the case runs twice; the Vulkan entry skips
+# itself (77) where that renderer is not there.
+squircle_exe = executable(
+	'test-squircle',
+	'test_squircle.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('squircle', squircle_exe, suite: 'gpu')
+
 test(
-	'squircle',
-	executable(
-		'test-squircle',
-		'test_squircle.c',
-		'render_fixture.c',
-		dependencies: wlroots,
-		include_directories: wlr_inc,
-	),
+	'squircle_vulkan',
+	squircle_exe,
 	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
 )

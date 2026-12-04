@@ -11,14 +11,24 @@
  * Copyright (c) 2014 Jari Vetoniemi
  */
 
-float fx_corner_dist(vec2 q, float radius) {
-	return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+// The distance to the corner's shape: a circle for the default exponent, a
+// superellipse (|x|^n + |y|^n <= 1) for anything above it, which reaches
+// further along the diagonal and still fits the radius box.
+float fx_corner_dist(vec2 q, float radius, float exponent) {
+	float outside = min(max(q.x, q.y), 0.0);
+	vec2 v = max(q, 0.0);
+	if (exponent <= 2.0) {
+		return outside + length(v) - radius;
+	}
+	return outside + pow(pow(v.x, exponent) + pow(v.y, exponent),
+		1.0 / exponent) - radius;
 }
 
 // 0.0 outside the shape, 1.0 inside. `is_cutout` reverses it: 0.0 inside the
 // hole, 1.0 outside it.
 float fx_corner_alpha(vec2 size, vec2 position, bool is_cutout,
-		float radius_tl, float radius_tr, float radius_bl, float radius_br) {
+		float radius_tl, float radius_tr, float radius_bl, float radius_br,
+		float exponent) {
 	if (radius_tl <= 0.0
 			&& radius_tr <= 0.0
 			&& radius_bl <= 0.0
@@ -61,8 +71,10 @@ float fx_corner_alpha(vec2 size, vec2 position, bool is_cutout,
 	vec2 bottom_right = abs(relative_pos) - size + radius_br;
 
 	float dist = max(
-		max(fx_corner_dist(top_left, radius_tl), fx_corner_dist(top_right, radius_tr)),
-		max(fx_corner_dist(bottom_left, radius_bl), fx_corner_dist(bottom_right, radius_br))
+		max(fx_corner_dist(top_left, radius_tl, exponent),
+			fx_corner_dist(top_right, radius_tr, exponent)),
+		max(fx_corner_dist(bottom_left, radius_bl, exponent),
+			fx_corner_dist(bottom_right, radius_br, exponent))
 	);
 
 	float result = smoothstep(0.0, 1.0, dist);

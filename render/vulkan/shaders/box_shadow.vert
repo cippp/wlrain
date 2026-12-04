@@ -27,7 +27,9 @@ layout(location = 1) in vec4 inst_box;
 layout(location = 2) in vec4 inst_radii;
 layout(location = 3) in vec4 inst_clip_box;
 layout(location = 4) in vec4 inst_clip_radii;
-layout(location = 5) in vec4 inst_params;
+// The corner's shape (.x, 2 = a circle)
+layout(location = 5) in vec4 inst_squircle;
+layout(location = 6) in vec4 inst_params;
 
 // Box-relative fragment position (0..1 on the box), which is the space the
 // shadow math wants: unlike gl_FragCoord it is in the box's own coordinates,
@@ -38,7 +40,8 @@ layout(location = 1) flat out vec4 sh_box;
 layout(location = 2) flat out vec4 sh_radii;
 layout(location = 3) flat out vec4 sh_clip_box;
 layout(location = 4) flat out vec4 sh_clip_radii;
-layout(location = 5) flat out vec4 sh_params;
+layout(location = 5) flat out vec4 sh_squircle;
+layout(location = 6) flat out vec4 sh_params;
 
 void main() {
 	mat3 proj = mat3(data.proj_packed[0], data.proj_packed[3], 0,
@@ -51,6 +54,7 @@ void main() {
 	sh_radii = inst_radii;
 	sh_clip_box = inst_clip_box;
 	sh_clip_radii = inst_clip_radii;
+	sh_squircle = inst_squircle;
 	sh_params = inst_params;
 	gl_Position = vec4(proj * vec3(v_pos, 1.0), 1.0);
 }

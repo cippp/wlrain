@@ -405,6 +405,11 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 			glUseProgram(shader->program);
 			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
 			set_fx_corners_uniforms(&shader->corners, &box, fx);
+			/* The gradient program is the GLES2 counterpart of the Vulkan
+			 * pipeline that has no slot for the exponent (sixteen vertex
+			 * attributes): a rounded gradient keeps circular corners on both,
+			 * so that the two renderers draw the same picture. */
+			glUniform1f(shader->corners.squircle, 2.0f);
 			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
 			render(&box, options->clip, shader->pos_attrib);
 		} else {
@@ -1040,6 +1045,7 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 	struct wlr_gles2_fx_options fx = {
 		.corners = options->base.corners,
 		.clipped_region = options->base.clipped_region,
+		.squircle = options->base.squircle,
 	};
 	set_fx_corners_uniforms(&renderer->shaders.box_shadow.corners, &box, &fx);
 

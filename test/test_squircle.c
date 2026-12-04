@@ -13,7 +13,11 @@
  * centre on both axes: outside a radius of 32 with the circle's distance
  * (27^2 + 27^2 > 32^2), inside the sixth power (2 * (27/32)^6 < 1).
  *
- * GLES2 only for now: the Vulkan pipelines have not been given the exponent.
+ * Both renderers draw it. The rounded gradient is the one shape left circular
+ * everywhere: the Vulkan gradient pipeline is already at the sixteen vertex
+ * attributes the spec guarantees, so it has no slot for the exponent, and the
+ * GLES2 gradient program is told the circle's on purpose, to keep the two
+ * renderers drawing the same picture.
  */
 #include <stdint.h>
 #include <stdio.h>

@@ -26,7 +26,8 @@ layout(location = 1) flat in vec4 sh_box;
 layout(location = 2) flat in vec4 sh_radii;
 layout(location = 3) flat in vec4 sh_clip_box;
 layout(location = 4) flat in vec4 sh_clip_radii;
-layout(location = 5) flat in vec4 sh_params;
+layout(location = 5) flat in vec4 sh_squircle;
+layout(location = 6) flat in vec4 sh_params;
 
 float gaussian(float x, float sigma) {
 	const float pi = 3.141592653589793;
@@ -115,10 +116,10 @@ float shadow_cutout_alpha(vec2 pos) {
 	vec2 bottom_right = abs(relative_pos) - size + sh_clip_radii.w;
 
 	float dist = max(
-		max(fx_corner_dist(top_left, sh_clip_radii.x),
-			fx_corner_dist(top_right, sh_clip_radii.y)),
-		max(fx_corner_dist(bottom_left, sh_clip_radii.z),
-			fx_corner_dist(bottom_right, sh_clip_radii.w))
+		max(fx_corner_dist(top_left, sh_clip_radii.x, sh_squircle.x),
+			fx_corner_dist(top_right, sh_clip_radii.y, sh_squircle.x)),
+		max(fx_corner_dist(bottom_left, sh_clip_radii.z, sh_squircle.x),
+			fx_corner_dist(bottom_right, sh_clip_radii.w, sh_squircle.x))
 	);
 
 	/* The cutout must cut the shadow just *inside* the window, not at its

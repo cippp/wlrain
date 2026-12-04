@@ -991,7 +991,7 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		VkDescriptorSet source_ds, const pixman_region32_t *clip,
 		enum wlr_render_blend_mode blend_mode,
 		const struct fx_corner_fradii *corners,
-		const struct clipped_fregion *clipped_region,
+		const struct clipped_fregion *clipped_region, float squircle,
 		const struct wlr_box *fx_box, float alpha,
 		const struct image_uv *uv) {
 	struct wlr_vk_renderer *renderer = pass->renderer;
@@ -1046,6 +1046,7 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		inst[3] = (float)(rect->y2 - rect->y1) / height;
 		if (use_fx) {
 			vulkan_fill_fx_instance(inst + 4, fx_box, corners, clipped_region);
+			vulkan_fill_fx_squircle(inst + 20, squircle);
 		}
 		if (pass->two_pass) {
 			rect_union_add(&pass->updated_region, rect);
@@ -1255,8 +1256,8 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
-				&options->base.clipped_region, &options->base.dst_box, 1.0f,
-				NULL);
+				&options->base.clipped_region, options->base.squircle,
+				&options->base.dst_box, 1.0f, NULL);
 
 			if (options->base.clip == NULL) {
 				pixman_region32_fini(&full);
@@ -1366,7 +1367,7 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	// the region had before the redraw
 	fx->used_this_frame = true;
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
-		NULL, NULL, NULL, 1.0f, NULL);
+		NULL, NULL, 2.0f, NULL, 1.0f, NULL);
 }
 
 /* ---- per-output state ---- */
@@ -1633,7 +1634,7 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		}
 
 		draw_image_in_pass(pass, fx->anim.ds, &region,
-			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, NULL, factor,
+			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, 2.0f, NULL, factor,
 			scaled ? &uv : NULL);
 	}
 

@@ -2011,12 +2011,13 @@ static const VkPipelineVertexInputStateCreateInfo instance_vert_input = {
 	.pVertexAttributeDescriptions = &instance_vert_attr,
 };
 
-// The fx pipelines take four more attributes per instance: the box whose
-// corners are rounded (in output pixels), its radii, the clipped-region box and
-// its radii. They are per instance because the instance data is the only thing
+// The fx pipelines take five more attributes per instance: the box whose
+// corners are rounded (in output pixels), its radii, the clipped-region box,
+// its radii, and the corner's shape (.x of the last one). They are per instance
+// because the instance data is the only thing
 // the render pass writes per draw - the push constants are already at 120 of the
 // 128 bytes guaranteed by the spec, so they have nowhere to go.
-#define FX_INSTANCE_ATTRS 4
+#define FX_INSTANCE_ATTRS 5
 static const VkVertexInputBindingDescription fx_instance_vert_binding = {
 	.binding = 0,
 	.stride = sizeof(float) * WLR_VK_FX_INSTANCE_FLOATS,
@@ -2032,6 +2033,8 @@ static const VkVertexInputAttributeDescription fx_instance_vert_attrs[1 + FX_INS
 		.offset = sizeof(float) * 12 },
 	{ .location = 4, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
 		.offset = sizeof(float) * 16 },
+	{ .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 20 },
 };
 static const VkPipelineVertexInputStateCreateInfo fx_instance_vert_input = {
 	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -2043,8 +2046,8 @@ static const VkPipelineVertexInputStateCreateInfo fx_instance_vert_input = {
 
 // The shadow takes the fx attributes plus one more vec4 (the sigma), so it has
 // a binding of its own: the stride is part of the input state, not of the
-// shader, and an instance buffer holding 20 floats cannot be read as 24.
-#define SHADOW_INSTANCE_ATTRS 5
+// shader, and an instance buffer holding 24 floats cannot be read as 28.
+#define SHADOW_INSTANCE_ATTRS 6
 static const VkVertexInputBindingDescription shadow_instance_vert_binding = {
 	.binding = 0,
 	.stride = sizeof(float) * WLR_VK_SHADOW_INSTANCE_FLOATS,
@@ -2062,6 +2065,8 @@ static const VkVertexInputAttributeDescription shadow_instance_vert_attrs[1 + SH
 		.offset = sizeof(float) * 16 },
 	{ .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
 		.offset = sizeof(float) * 20 },
+	{ .location = 6, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 24 },
 };
 static const VkPipelineVertexInputStateCreateInfo shadow_instance_vert_input = {
 	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
