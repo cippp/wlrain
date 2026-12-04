@@ -363,3 +363,27 @@ benchmark(
 	executable('bench-render-pass', 'bench_render_pass.c', dependencies: wlroots),
 	timeout: 30,
 )
+
+# The effects at a fractional output scale. The corner radii and the shadow's
+# sigma reach the render pass in output buffer pixels, but the nodes are in the
+# scene's coordinates; the test renders the same scene at 1.0 and at 1.25 and
+# samples the two frames at the same place, so what it asserts is that the
+# effect does not change shape with the scale. It runs on both renderers, which
+# is the parity case: the second entry asks for Vulkan and skips itself (77) on
+# a build or a machine without it.
+fx_scale_exe = executable(
+	'test-fx-scale',
+	'test_fx_scale.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('fx_scale', fx_scale_exe, suite: 'gpu')
+
+test(
+	'fx_scale_vulkan',
+	fx_scale_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
