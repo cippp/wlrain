@@ -634,6 +634,12 @@ static bool fx_is_active(const struct fx_corner_fradii *corners,
 		clipped_fregion_is_valid(clipped_region);
 }
 
+/* A rect's fx pipeline also carries the vignette, which no corner needs. */
+static bool rect_fx_is_active(const struct wlr_render_rect_options *options) {
+	return fx_is_active(&options->corners, &options->clipped_region) ||
+		!fx_vignette_is_empty(options->vignette);
+}
+
 /* The fx parameters that follow the instance rectangle (see common.vert): the
  * box whose corners are rounded, its radii, the clipped-region box and its
  * radii. All in output pixels, which is the space gl_FragCoord is in. */
@@ -664,6 +670,13 @@ void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 void vulkan_fill_fx_squircle(float *inst, float squircle) {
 	inst[0] = squircle > 2.0f ? squircle : 2.0f;
 	inst[1] = inst[2] = inst[3] = 0.0f;
+}
+
+/* The vignette rides in the rest of the same vec4 (see shaders/quad.frag). */
+void vulkan_fill_fx_vignette(float *inst, struct fx_vignette vignette) {
+	inst[1] = vignette.strength;
+	inst[2] = vignette.inner;
+	inst[3] = vignette.outer;
 }
 
 /* The gradient parameters that follow the instance rectangle (see
@@ -714,7 +727,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	// same).
 	bool gradient = options->gradient != NULL &&
 		options->gradient->colors != NULL && options->gradient->colors_size > 0;
-	bool fx = shadow || fx_is_active(&options->corners, &options->clipped_region);
+	bool fx = shadow || rect_fx_is_active(options);
 	// Rounded corners need blending to punch holes in the destination (the
 	// same rule the GLES2 renderer follows), and the clear path cannot round
 	// anything, so an fx rectangle always goes through the pipeline
@@ -832,6 +845,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				vulkan_fill_fx_instance(inst + 4, &box, &options->corners,
 					&options->clipped_region);
 				vulkan_fill_fx_squircle(inst + 20, options->squircle);
+				vulkan_fill_fx_vignette(inst + 20, options->vignette);
 			}
 			if (shadow) {
 				/* .x is the sigma, the rest is reserved: the shadow shader
@@ -1107,6 +1121,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 			vulkan_fill_fx_instance(inst + 4, &dst_box, &options->corners,
 				&options->clipped_region);
 			vulkan_fill_fx_squircle(inst + 20, options->squircle);
+			// A texture is not a rect: a vignette is the rect's option
+			vulkan_fill_fx_vignette(inst + 20, FX_VIGNETTE_NONE);
 		}
 	}
 	pixman_region32_fini(&clip);

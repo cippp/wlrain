@@ -29,6 +29,7 @@
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/types/fx/gradient.h>
+#include <wlr/types/fx/vignette.h>
 #include <wlr/util/box.h>
 #include <wlr/util/edges.h>
 
@@ -194,6 +195,9 @@ struct wlr_scene_rect {
 	struct fx_corner_radii corners;
 	// Node-relative hole cut out of the rect when rendering
 	struct clipped_region clipped_region;
+	// Darkened towards the edges of the rect's box, 0 strength = off (see
+	// wlr_scene_rect_set_vignette())
+	struct fx_vignette vignette;
 
 	// The gradient, drawn instead of `color` when `has_gradient` is set: the
 	// last call wins between wlr_scene_rect_set_color() and
@@ -660,6 +664,14 @@ void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
  */
 void wlr_scene_rect_set_corner_radius(struct wlr_scene_rect *rect, int corner_radius);
 void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corner_radii);
+
+/**
+ * Darken the rectangle towards the edges of its box, e.g. a fullscreen rect
+ * used as a vignette over everything below it. FX_VIGNETTE_NONE turns it off,
+ * which is the default and leaves the color alone.
+ */
+void wlr_scene_rect_set_vignette(struct wlr_scene_rect *rect,
+	struct fx_vignette vignette);
 
 /**
  * Set a node-relative hole to cut out of the rectangle when rendering, e.g.

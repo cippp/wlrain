@@ -17,6 +17,7 @@
 #include "render/egl.h"
 #include "types/fx.h"
 #include "wlr/types/fx/blur_data.h"
+#include "wlr/types/fx/vignette.h"
 
 // mesa ships old GL headers that don't include this type, so for distros that use headers from
 // mesa we need to def it ourselves until they update.
@@ -63,6 +64,8 @@ struct wlr_gles2_fx_corners_locations {
 	GLint clip_radius_bottom_right;
 	// The corner shape's exponent: 2 (the default) is a circle
 	GLint squircle;
+	// Vignette: (strength, inner, outer), see struct fx_vignette
+	GLint vignette;
 };
 
 struct wlr_gles2_tex_round_shader {
@@ -374,7 +377,8 @@ struct wlr_gles2_fx_options {
 	// larger exponent a superellipse that bulges towards the diagonal and still
 	// fits the corner's square. Shared by the box and the cutout.
 	float squircle;
-	// Box the corner radii (and the implicit scissor) are relative to. Left
+	// Darken the draw towards the edges of its box, see struct fx_vignette
+	struct fx_vignette vignette;
 	// empty it is the drawn box. Needed when the drawn box is bigger than the
 	// effect's area, e.g. the blur, which maps a whole-output texture 1:1 and
 	// still has to round the corners of the node it was drawn for.

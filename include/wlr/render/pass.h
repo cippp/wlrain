@@ -16,6 +16,7 @@
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/types/fx/gradient.h>
+#include <wlr/types/fx/vignette.h>
 #include <wlr/util/box.h>
 
 struct wlr_renderer;
@@ -179,6 +180,10 @@ struct wlr_render_rect_options {
 	/* Area cut out of the box (e.g. the hole of a rounded border), in output
 	 * buffer pixels. An empty area (the default) means no cutout. */
 	struct clipped_fregion clipped_region;
+	/* Darken the rect towards the edges of its box: strength 0 (the default)
+	 * is off and leaves the color alone. The box is the rect's, so a vignette
+	 * over the whole screen is a fullscreen rect. */
+	struct fx_vignette vignette;
 };
 
 /**

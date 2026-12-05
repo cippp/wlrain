@@ -1047,6 +1047,9 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		if (use_fx) {
 			vulkan_fill_fx_instance(inst + 4, fx_box, corners, clipped_region);
 			vulkan_fill_fx_squircle(inst + 20, squircle);
+			// The blur's base options have no vignette: it carries the
+			// shape and the radii of the node, nothing else
+			vulkan_fill_fx_vignette(inst + 20, FX_VIGNETTE_NONE);
 		}
 		if (pass->two_pass) {
 			rect_union_add(&pass->updated_region, rect);

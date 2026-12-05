@@ -198,7 +198,8 @@ static void setup_blending(enum wlr_render_blend_mode mode) {
 
 static bool wlr_gles2_fx_active(const struct wlr_gles2_fx_options *fx) {
 	return fx != NULL && (!fx_corner_fradii_is_empty(&fx->corners) ||
-		clipped_fregion_is_valid(&fx->clipped_region));
+		clipped_fregion_is_valid(&fx->clipped_region) ||
+		!fx_vignette_is_empty(fx->vignette));
 }
 
 // Sets the fx shader uniforms. size/position are in framebuffer coordinates,
@@ -226,6 +227,8 @@ static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations 
 	glUniform1f(locs->clip_radius_bottom_right, clip->corners.bottom_right);
 	// Below 2 the mask is a circle anyway: the shader takes 2 as its floor
 	glUniform1f(locs->squircle, fx->squircle > 2.0f ? fx->squircle : 2.0f);
+	glUniform3f(locs->vignette, fx->vignette.strength, fx->vignette.inner,
+		fx->vignette.outer);
 }
 
 static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
@@ -463,9 +466,10 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
  * the extra clip_box (the drawn box is bigger than the effect's area). */
 static bool fx_from_options(const struct fx_corner_fradii *corners,
 		const struct clipped_fregion *clipped_region, float squircle,
-		struct wlr_gles2_fx_options *fx) {
+		struct fx_vignette vignette, struct wlr_gles2_fx_options *fx) {
 	if (fx_corner_fradii_is_empty(corners) &&
-			!clipped_fregion_is_valid(clipped_region)) {
+			!clipped_fregion_is_valid(clipped_region) &&
+			fx_vignette_is_empty(vignette)) {
 		return false;
 	}
 
@@ -473,6 +477,7 @@ static bool fx_from_options(const struct fx_corner_fradii *corners,
 		.corners = *corners,
 		.clipped_region = *clipped_region,
 		.squircle = squircle,
+		.vignette = vignette,
 	};
 	return true;
 }
@@ -483,7 +488,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 
 	render_pass_add_texture_(wlr_pass, options,
 		fx_from_options(&options->corners, &options->clipped_region,
-			options->squircle, &fx) ? &fx : NULL);
+			options->squircle, FX_VIGNETTE_NONE, &fx) ? &fx : NULL);
 }
 
 static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
@@ -492,7 +497,7 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 
 	render_pass_add_rect_(wlr_pass, options,
 		fx_from_options(&options->corners, &options->clipped_region,
-			options->squircle, &fx) ? &fx : NULL);
+			options->squircle, options->vignette, &fx) ? &fx : NULL);
 }
 
 static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,

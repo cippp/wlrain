@@ -550,6 +550,9 @@ struct wlr_vk_render_pass *vulkan_begin_render_pass(struct wlr_vk_renderer *rend
 /* The corner's shape, in .x of the vec4 that follows the fx block (see
  * vulkan_fill_fx_instance()). 0 or 2 is a circle. */
 void vulkan_fill_fx_squircle(float *inst, float squircle);
+/* The vignette, in .yzw of the same vec4: strength, inner and outer (see
+ * struct fx_vignette). Called after vulkan_fill_fx_squircle(). */
+void vulkan_fill_fx_vignette(float *inst, struct fx_vignette vignette);
 void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	const struct fx_corner_fradii *corners,
 	const struct clipped_fregion *clipped_region);
