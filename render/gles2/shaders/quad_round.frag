@@ -31,6 +31,11 @@ uniform float radius_top_right;
 uniform float radius_bottom_left;
 uniform float radius_bottom_right;
 
+// The vignette: strength, the distance the darkening starts at and the one it
+// is at full strength on, both as fractions of the box's half-size from its
+// centre (see fx_vignette). Strength 0 is off.
+uniform vec3 vignette;
+
 uniform vec2 clip_size;
 uniform vec2 clip_position;
 uniform float clip_radius_top_left;
@@ -74,5 +79,18 @@ void main() {
 #else
 	vec4 fill = color;
 #endif
+
+	// Darken towards the edges of the box: 0 at the centre, 1 in the middle of
+	// an edge. A falloff that does not rise (outer <= inner) is a hard edge at
+	// inner, so strength 1 with both at 0 dims the whole box evenly.
+	if (vignette.x > 0.0) {
+		vec2 half_size = max(size * 0.5, vec2(1.0));
+		vec2 q = (gl_FragCoord.xy - (position + half_size)) / half_size;
+		float t = vignette.y < vignette.z
+			? smoothstep(vignette.y, vignette.z, length(q))
+			: step(vignette.y, length(q));
+		fill *= vignette.x * t;
+	}
+
 	gl_FragColor = fill * quad_corner_alpha * clip_corner_alpha;
 }

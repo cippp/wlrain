@@ -529,6 +529,12 @@ static void scene_node_opaque_region_unclipped(struct wlr_scene_node *node,
 		if (!rect_fill_is_opaque(scene_rect)) {
 			return;
 		}
+		// A vignette's alpha is the falloff, not the colour's: the centre is
+		// transparent even when the colour is opaque, so the rect occludes
+		// nothing and the nodes under it have to be drawn
+		if (!fx_vignette_is_empty(scene_rect->vignette)) {
+			return;
+		}
 
 		pixman_region32_fini(opaque);
 		pixman_region32_init_rect(opaque, x, y, width, height);
@@ -1317,6 +1323,16 @@ void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corn
 	}
 
 	rect->corners = corners;
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_vignette(struct wlr_scene_rect *rect,
+		struct fx_vignette vignette) {
+	if (memcmp(&rect->vignette, &vignette, sizeof(vignette)) == 0) {
+		return;
+	}
+
+	rect->vignette = vignette;
 	scene_node_update(&rect->node, NULL);
 }
 
@@ -2507,12 +2523,14 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		 * other renderers drawing the plain box - a rounded border became a
 		 * filled rectangle). */
 		if (!fx_corner_radii_is_empty(&scene_rect->corners) ||
-				!wlr_box_empty(&scene_rect->clipped_region.area)) {
+				!wlr_box_empty(&scene_rect->clipped_region.area) ||
+				!fx_vignette_is_empty(scene_rect->vignette)) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(scene_rect->corners,
 				scene_rect->clipped_region, data, entry->x, entry->y);
 			rect_options.corners = fx.corners;
 			rect_options.clipped_region = fx.clipped_region;
 			rect_options.squircle = fx.squircle;
+			rect_options.vignette = scene_rect->vignette;
 		}
 		wlr_render_pass_add_rect(data->render_pass, &rect_options);
 		break;
@@ -3078,8 +3096,12 @@ static bool construct_render_list_iterator(struct wlr_scene_node *node,
 			(!data->fractional_scale || data->render_list->size == 0)) {
 		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
 
+		// A vignette draws with a falloff instead of the colour's alpha, so
+		// the pixels are not black and the nodes under it are not hidden by
+		// it: the optimisation would cull the backdrop and drop the rect
 		if (rect_fill_is_black(rect) &&
-				fx_corner_radii_is_empty(&rect->corners)) {
+				fx_corner_radii_is_empty(&rect->corners) &&
+				fx_vignette_is_empty(rect->vignette)) {
 			return false;
 		}
 	}

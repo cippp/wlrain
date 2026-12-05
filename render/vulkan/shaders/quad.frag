@@ -15,7 +15,9 @@ layout(location = 1) flat in vec4 fx_box;
 layout(location = 2) flat in vec4 fx_radii;
 layout(location = 3) flat in vec4 fx_clip_box;
 layout(location = 4) flat in vec4 fx_clip_radii;
-// The corner's shape (.x, 2 = a circle)
+// The corner's shape (.x, 2 = a circle), then the vignette's strength, the
+// distance it starts at and the one it is at full strength on (.yzw), both in
+// fractions of the box's half-size from its centre
 layout(location = 5) flat in vec4 fx_params;
 #endif
 
@@ -50,6 +52,17 @@ void main() {
 		}
 
 		color *= quad_alpha * clip_alpha;
+
+		// The vignette: 0 at the centre, 1 in the middle of an edge, and a
+		// falloff that does not rise (outer <= inner) is a hard edge
+		if (fx_params.y > 0.0) {
+			vec2 half_size = max(fx_box.zw * 0.5, vec2(1.0));
+			vec2 q = (gl_FragCoord.xy - (fx_box.xy + half_size)) / half_size;
+			float t = fx_params.z < fx_params.w
+				? smoothstep(fx_params.z, fx_params.w, length(q))
+				: step(fx_params.z, length(q));
+			color *= fx_params.y * t;
+		}
 	}
 #endif
 

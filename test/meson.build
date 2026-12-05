@@ -407,3 +407,23 @@ test(
 	suite: 'gpu',
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
+
+# A rect darkened towards the edges of its box: the "over the whole screen"
+# effect a compositor draws as one fullscreen node. Both renderers, and the
+# Vulkan entry skips itself (77) where that renderer is not there.
+vignette_exe = executable(
+	'test-vignette',
+	'test_vignette.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('vignette', vignette_exe, suite: 'gpu')
+
+test(
+	'vignette_vulkan',
+	vignette_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
