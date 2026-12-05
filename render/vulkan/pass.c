@@ -679,6 +679,15 @@ void vulkan_fill_fx_vignette(float *inst, struct fx_vignette vignette) {
 	inst[3] = vignette.outer;
 }
 
+/* A texture's colour filter takes the vignette's three floats: a texture is not
+ * a rect, so the two never want the same vec4 (see shaders/texture.frag). */
+void vulkan_fill_fx_color_filter(float *inst, const struct fx_color_filter *filter) {
+	struct fx_color_filter value = filter != NULL ? *filter : FX_COLOR_FILTER_NONE;
+	inst[1] = value.saturation;
+	inst[2] = value.brightness;
+	inst[3] = value.contrast;
+}
+
 /* The gradient parameters that follow the instance rectangle (see
  * shaders/gradient.vert). The range is given relative to the box, as the API
  * says, and turned into output pixels here: gl_FragCoord is in them. */
@@ -915,7 +924,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	VkCommandBuffer cb = pass->command_buffer->vk;
-	bool fx = fx_is_active(&options->corners, &options->clipped_region);
+	bool fx = fx_is_active(&options->corners, &options->clipped_region) ||
+		!fx_color_filter_is_identity(options->color_filter);
 
 	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
 	assert(texture->renderer == renderer);
@@ -1121,8 +1131,9 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 			vulkan_fill_fx_instance(inst + 4, &dst_box, &options->corners,
 				&options->clipped_region);
 			vulkan_fill_fx_squircle(inst + 20, options->squircle);
-			// A texture is not a rect: a vignette is the rect's option
-			vulkan_fill_fx_vignette(inst + 20, FX_VIGNETTE_NONE);
+			// A texture is not a rect: a vignette is the rect's option, and
+			// the three floats it would use are the colour filter's
+			vulkan_fill_fx_color_filter(inst + 20, options->color_filter);
 		}
 	}
 	pixman_region32_fini(&clip);

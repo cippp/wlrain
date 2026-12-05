@@ -24,7 +24,9 @@ layout(location = 1) flat in vec4 fx_box;
 layout(location = 2) flat in vec4 fx_radii;
 layout(location = 3) flat in vec4 fx_clip_box;
 layout(location = 4) flat in vec4 fx_clip_radii;
-// The corner's shape (.x, 2 = a circle)
+// The corner's shape (.x, 2 = a circle) and the colour filter (.yzw:
+// saturation, brightness, contrast, all 1 for untouched — see
+// struct fx_color_filter). A texture has no vignette, so it does not use them.
 layout(location = 5) flat in vec4 fx_params;
 #endif
 
@@ -99,6 +101,18 @@ void main() {
 	rgb *= data.luminance_multiplier;
 
 	rgb = mat3(data.matrix) * rgb;
+
+#ifdef FX
+	// Contrast and brightness act on the colour the texture has, and the
+	// saturation on the one they produce; the alpha is not the filter's
+	if (fx_params.yzw != vec3(1.0)) {
+		rgb = (rgb - 0.5) * fx_params.w + 0.5;
+		rgb *= fx_params.z;
+		float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+		rgb = mix(vec3(luma), rgb, fx_params.y);
+		rgb = clamp(rgb, 0.0, 1.0);
+	}
+#endif
 
 	// Back to pre-multiplied alpha
 	out_color = vec4(rgb * alpha, alpha);

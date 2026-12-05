@@ -427,3 +427,23 @@ test(
 	suite: 'gpu',
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
+
+# A texture's colour bent before it is blended: saturation, brightness and
+# contrast, with all three at 1 as the identity. Both renderers, and the Vulkan
+# entry skips itself (77) where that renderer is not there.
+color_filter_exe = executable(
+	'test-color-filter',
+	'test_color_filter.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('color_filter', color_filter_exe, suite: 'gpu')
+
+test(
+	'color_filter_vulkan',
+	color_filter_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
