@@ -1852,6 +1852,7 @@ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
 	wl_list_init(&scene_buffer->buffer_release.link);
 	wl_list_init(&scene_buffer->renderer_destroy.link);
 	scene_buffer->opacity = 1;
+	scene_buffer->color_filter = FX_COLOR_FILTER_NONE;
 
 	scene_buffer_set_buffer(scene_buffer, buffer);
 	scene_node_update(&scene_buffer->node, NULL);
@@ -2170,6 +2171,20 @@ void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 	scene_node_update(&scene_buffer->node, NULL);
 }
 
+void wlr_scene_buffer_set_color_filter(struct wlr_scene_buffer *scene_buffer,
+		const struct fx_color_filter *filter) {
+	struct fx_color_filter value = filter != NULL ? *filter : FX_COLOR_FILTER_NONE;
+	struct fx_color_filter *current = &scene_buffer->color_filter;
+	if (current->saturation == value.saturation &&
+			current->brightness == value.brightness &&
+			current->contrast == value.contrast) {
+		return;
+	}
+
+	*current = value;
+	scene_node_update(&scene_buffer->node, NULL);
+}
+
 static struct wlr_texture *scene_buffer_get_texture(
 		struct wlr_scene_buffer *scene_buffer, struct wlr_renderer *renderer) {
 	if (scene_buffer->buffer == NULL || scene_buffer->texture != NULL) {
@@ -2449,6 +2464,8 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 		 * 0 (the default) is a circle, which is what the mask was before
 		 * the exponent existed. */
 		.squircle = data->output->scene->corner_squircle,
+		/* A colour filter is the texture's own option, not the path's */
+		.color_filter = FX_COLOR_FILTER_NONE,
 	};
 
 	if (!wlr_box_empty(&clipped_region.area)) {
@@ -2696,6 +2713,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				data, entry->x, entry->y);
 			tex_options.corners = fx.corners;
 			tex_options.squircle = fx.squircle;
+		}
+		if (!fx_color_filter_is_identity(&scene_buffer->color_filter)) {
+			tex_options.color_filter = &scene_buffer->color_filter;
 		}
 		wlr_render_pass_add_texture(data->render_pass, &tex_options);
 

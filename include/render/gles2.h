@@ -66,6 +66,9 @@ struct wlr_gles2_fx_corners_locations {
 	GLint squircle;
 	// Vignette: (strength, inner, outer), see struct fx_vignette
 	GLint vignette;
+	// The texture's colour filter: (saturation, brightness, contrast), see
+	// struct fx_color_filter. -1 in the rect programs, which do not filter.
+	GLint color_filter;
 };
 
 struct wlr_gles2_tex_round_shader {
@@ -379,6 +382,8 @@ struct wlr_gles2_fx_options {
 	float squircle;
 	// Darken the draw towards the edges of its box, see struct fx_vignette
 	struct fx_vignette vignette;
+	// The texture's colour bent before it is blended, see struct fx_color_filter
+	struct fx_color_filter color_filter;
 	// empty it is the drawn box. Needed when the drawn box is bigger than the
 	// effect's area, e.g. the blur, which maps a whole-output texture 1:1 and
 	// still has to round the corners of the node it was drawn for.

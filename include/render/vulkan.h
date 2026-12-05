@@ -553,6 +553,9 @@ void vulkan_fill_fx_squircle(float *inst, float squircle);
 /* The vignette, in .yzw of the same vec4: strength, inner and outer (see
  * struct fx_vignette). Called after vulkan_fill_fx_squircle(). */
 void vulkan_fill_fx_vignette(float *inst, struct fx_vignette vignette);
+/* A texture's colour filter, in .yzw of the same vec4 instead of the vignette
+ * (see struct fx_color_filter). Called after vulkan_fill_fx_squircle(). */
+void vulkan_fill_fx_color_filter(float *inst, const struct fx_color_filter *filter);
 void vulkan_fill_fx_instance(float *inst, const struct wlr_box *box,
 	const struct fx_corner_fradii *corners,
 	const struct clipped_fregion *clipped_region);

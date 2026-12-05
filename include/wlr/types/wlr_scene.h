@@ -349,6 +349,10 @@ struct wlr_scene_buffer {
 	// upstream fields, so their offsets stay what upstream's headers say (see
 	// test/abi.c).
 	struct fx_corner_radii corners;
+	// The buffer's colour filter, all knobs 1 (untouched) until
+	// wlr_scene_buffer_set_color_filter() is called (see struct
+	// fx_color_filter).
+	struct fx_color_filter color_filter;
 };
 
 /** A viewport for an output in the scene-graph */
@@ -999,6 +1003,14 @@ void wlr_scene_buffer_set_corner_radius(struct wlr_scene_buffer *scene_buffer,
 	int radii);
 void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 	struct fx_corner_radii corner_radii);
+
+/**
+ * Bend the buffer's colour before it is blended: the saturation, brightness and
+ * contrast of struct fx_color_filter. All three at 1 (FX_COLOR_FILTER_NONE)
+ * draw the buffer untouched, which is the default.
+ */
+void wlr_scene_buffer_set_color_filter(struct wlr_scene_buffer *scene_buffer,
+	const struct fx_color_filter *filter);
 
 /**
  * Calls the buffer's frame_done signal.

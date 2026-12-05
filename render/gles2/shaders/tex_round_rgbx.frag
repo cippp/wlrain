@@ -26,6 +26,10 @@ uniform float radius_top_right;
 uniform float radius_bottom_left;
 uniform float radius_bottom_right;
 
+// The colour filter: (saturation, brightness, contrast), 1 is untouched, see
+// struct fx_color_filter. Sent to the rounded program, where the effects are.
+uniform vec3 color_filter;
+
 uniform vec2 clip_size;
 uniform vec2 clip_position;
 uniform float clip_radius_top_left;
@@ -60,5 +64,17 @@ void main() {
 		squircle
 	);
 
-	gl_FragColor = vec4(texture2D(tex, v_texcoord).rgb, 1.0) * alpha * quad_corner_alpha * clip_corner_alpha;
+	vec4 color = vec4(texture2D(tex, v_texcoord).rgb, 1.0) * alpha;
+	if (color_filter != vec3(1.0)) {
+		// Contrast and brightness act on the colour the texture has, and the
+		// saturation on the one they produce; the alpha is not the filter's
+		vec3 rgb = color.rgb;
+		rgb = (rgb - 0.5) * color_filter.z + 0.5;
+		rgb *= color_filter.y;
+		float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+		rgb = mix(vec3(luma), rgb, color_filter.x);
+		color = vec4(clamp(rgb, 0.0, 1.0) * color.a, color.a);
+	}
+
+	gl_FragColor = color * quad_corner_alpha * clip_corner_alpha;
 }

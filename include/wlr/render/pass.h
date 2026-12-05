@@ -15,6 +15,7 @@
 #include <wlr/render/color.h>
 #include <wlr/types/fx/blur_data.h>
 #include <wlr/types/fx/clipped_region.h>
+#include <wlr/types/fx/color_filter.h>
 #include <wlr/types/fx/gradient.h>
 #include <wlr/types/fx/vignette.h>
 #include <wlr/util/box.h>
@@ -139,6 +140,9 @@ struct wlr_render_texture_options {
 	/* Area cut out of the destination box, in output buffer pixels. An empty
 	 * area (the default) means no cutout. */
 	struct clipped_fregion clipped_region;
+	/* The texture's colour bent before it is blended. NULL (the default) or a
+	 * filter whose three knobs are 1 leaves it alone. */
+	const struct fx_color_filter *color_filter;
 };
 
 /**
