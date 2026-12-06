@@ -30,6 +30,7 @@
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/types/fx/gradient.h>
 #include <wlr/types/fx/vignette.h>
+#include <wlr/types/fx/warp.h>
 #include <wlr/util/box.h>
 #include <wlr/util/edges.h>
 
@@ -357,7 +358,36 @@ struct wlr_scene_buffer {
 	// wlr_scene_buffer_set_color_filter() is called (see struct
 	// fx_color_filter).
 	struct fx_color_filter color_filter;
+	// The model that deforms this buffer (see struct wlr_fx_warp), or NULL (the
+	// default) for the plain rectangle draw. The node does not own it, and the
+	// model's coordinates are the buffer's own pixels; it is drawn as a grid of
+	// triangles, so a deformed buffer is a shape, not a box.
+	struct wlr_fx_warp *warp;
+	// The warp's bounds when the last frame was drawn, in the buffer's pixels:
+	// what has to be damaged along with the new bounds when the model moves
+	struct wlr_box warp_damage;
 };
+
+/**
+ * Draw a buffer through a warp model instead of as its box's quad.
+ *
+ * The caller owns the model: it sets its geometry to the buffer's size, grabs and
+ * releases its points, and steps it once per frame (see struct wlr_fx_warp).
+ * After every step it calls wlr_scene_buffer_warp_refresh() so the pixels the
+ * patch left and the ones it moved to are damaged.
+ *
+ * A NULL model draws the buffer as before, which is the only path a compositor
+ * without the effects takes.
+ */
+void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
+	struct wlr_fx_warp *warp);
+
+/**
+ * Damage what the warp model has moved across since the last frame.
+ *
+ * Call it after stepping the model; doing nothing on a buffer with no model.
+ */
+void wlr_scene_buffer_warp_refresh(struct wlr_scene_buffer *scene_buffer);
 
 /** A viewport for an output in the scene-graph */
 struct wlr_scene_output {
