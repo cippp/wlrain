@@ -10,6 +10,7 @@ wlr_files += files(
 	'fx/blur_data.c',
 	'fx/clipped_region.c',
 	'fx/gradient.c',
+	'fx/warp.c',
 	'output/cursor.c',
 	'output/output.c',
 	'output/render.c',

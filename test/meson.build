@@ -25,6 +25,19 @@ if features.get('vulkan-renderer')
 	)
 endif
 
+# The warp's springs: a model with no renderer, stepped with the clock the test
+# passes it. Pure arithmetic, no scene.
+test(
+	'warp',
+	executable(
+		'test-warp',
+		'test_warp.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 # The rectangle a shadow may skip: the interior of the client's rounded rect,
 # which the shader cuts out. Pure arithmetic, no renderer.
 test(
