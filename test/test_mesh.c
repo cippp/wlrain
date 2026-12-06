@@ -153,6 +153,35 @@ int main(int argc, char **argv) {
 		is_white(notch, SIZE * 3 / 4, SIZE / 2) &&
 		is_white(notch, SIZE / 2, SIZE - 4));
 
+	// A grid as fine as a warp's on a big window: 24x24 cells are 3456 vertices,
+	// more than one draw's array. It maps the box onto itself, so the patch is
+	// the whole quad — and it used to be no quad at all, because a mesh past the
+	// array was dropped whole rather than drawn in pieces
+	#define GRID 24
+	enum { GRID_VERTICES = GRID * GRID * 6 };
+	struct wlr_fx_mesh_vertex *grid = malloc(sizeof(*grid) * GRID_VERTICES);
+	assert(grid != NULL);
+	size_t n = 0;
+	for (int j = 0; j < GRID; j++) {
+		for (int i = 0; i < GRID; i++) {
+			float u0 = (float)i / GRID, u1 = (float)(i + 1) / GRID;
+			float v0 = (float)j / GRID, v1 = (float)(j + 1) / GRID;
+			struct wlr_fx_mesh_vertex cell[6] = {
+				{u0, v0, u0, v0}, {u1, v0, u1, v0}, {u0, v1, u0, v1},
+				{u1, v0, u1, v0}, {u1, v1, u1, v1}, {u0, v1, u0, v1},
+			};
+			memcpy(&grid[n], cell, sizeof(cell));
+			n += 6;
+		}
+	}
+	struct wlr_fx_mesh grid_mesh = {grid, n};
+	uint32_t *gridded = render(&fixture, texture, &grid_mesh);
+	expect("a mesh bigger than one draw's vertices is not drawn",
+		is_white(gridded, SIZE / 2, SIZE / 2) &&
+		is_white(gridded, 3, 3) && is_white(gridded, SIZE - 4, SIZE - 4));
+
+	free(gridded);
+	free(grid);
 	free(quad);
 	free(half);
 	free(notch);

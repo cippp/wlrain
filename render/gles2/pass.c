@@ -252,7 +252,7 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	struct wlr_gles2_mesh_shader *shader = &renderer->shaders.tex_mesh;
 	const struct wlr_fx_mesh *mesh = options->mesh;
 
-	if (mesh->len > MESH_MAX_VERTICES) {
+	if (mesh->len == 0) {
 		return;
 	}
 
@@ -284,23 +284,39 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 
-	// Interlaced x, y, u, v: one array, two attributes
+	// Interlaced x, y, u, v: one array, two attributes. The array holds one
+	// draw's worth, so a mesh bigger than it is drawn in pieces: a drag's grid is
+	// as fine as the mesh says, and a mesh past the array used to be dropped
+	// whole — the window vanished mid-drag instead of being drawn in pieces
 	GLfloat verts[MESH_MAX_VERTICES * 4];
-	for (size_t i = 0; i < mesh->len; i++) {
-		const struct wlr_fx_mesh_vertex *v = &mesh->vertices[i];
-		verts[i * 4 + 0] = v->x;
-		verts[i * 4 + 1] = v->y;
-		verts[i * 4 + 2] = v->u;
-		verts[i * 4 + 3] = v->v;
-	}
-
 	glEnableVertexAttribArray(shader->pos_attrib);
 	glEnableVertexAttribArray(shader->uv_attrib);
-	glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE,
-		4 * sizeof(GLfloat), verts);
-	glVertexAttribPointer(shader->uv_attrib, 2, GL_FLOAT, GL_FALSE,
-		4 * sizeof(GLfloat), verts + 2);
-	glDrawArrays(GL_TRIANGLES, 0, (GLsizei)mesh->len);
+	for (size_t first = 0; first < mesh->len;) {
+		size_t count = mesh->len - first;
+		if (count > MESH_MAX_VERTICES) {
+			count = MESH_MAX_VERTICES;
+		}
+		// A piece ends on a triangle and the next one starts where this one
+		// ended: stepping by the whole array would skip the vertices the modulo
+		// took off, and the triangles between two pieces would not be drawn
+		count -= count % 3;
+		if (count == 0) {
+			break;
+		}
+		for (size_t i = 0; i < count; i++) {
+			const struct wlr_fx_mesh_vertex *v = &mesh->vertices[first + i];
+			verts[i * 4 + 0] = v->x;
+			verts[i * 4 + 1] = v->y;
+			verts[i * 4 + 2] = v->u;
+			verts[i * 4 + 3] = v->v;
+		}
+		glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE,
+			4 * sizeof(GLfloat), verts);
+		glVertexAttribPointer(shader->uv_attrib, 2, GL_FLOAT, GL_FALSE,
+			4 * sizeof(GLfloat), verts + 2);
+		glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
+		first += count;
+	}
 	glDisableVertexAttribArray(shader->pos_attrib);
 	glDisableVertexAttribArray(shader->uv_attrib);
 
