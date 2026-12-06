@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_color_management_v1.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_damage_ring.h>
+#include <wlr/types/fx/warp.h>
 #include <wlr/types/wlr_gamma_control_v1.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/types/wlr_presentation_time.h>
@@ -142,6 +143,14 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			buffer_box.height = scene_buffer->buffer_height;
 			wlr_output_transform_coords(scene_buffer->transform,
 					&buffer_box.width, &buffer_box.height);
+		}
+		// A deformed buffer can reach past its box: the springs pull it out on
+		// the way and it is drawn outside the box's quad, so the bulge has to be
+		// part of what the node covers (bounds are in the buffer's own pixels,
+		// like the model)
+		if (scene_buffer->warp != NULL && wlr_fx_warp_is_active(scene_buffer->warp)) {
+			struct wlr_box warp_box = wlr_fx_warp_bounds(scene_buffer->warp);
+			wlr_box_bounds(&buffer_box, &buffer_box, &warp_box);
 		}
 		wlr_box_bounds(box, box, &buffer_box);
 		break;
@@ -2172,6 +2181,51 @@ void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 	scene_node_update(&scene_buffer->node, NULL);
 }
 
+void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
+		struct wlr_fx_warp *warp) {
+	if (scene_buffer->warp == warp) {
+		return;
+	}
+
+	scene_buffer->warp = warp;
+	scene_buffer->warp_damage = warp != NULL ? wlr_fx_warp_bounds(warp) :
+		(struct wlr_box){0};
+	scene_node_invalidate_bounding_box(&scene_buffer->node);
+	scene_node_update(&scene_buffer->node, NULL);
+}
+
+void wlr_scene_buffer_warp_refresh(struct wlr_scene_buffer *scene_buffer) {
+	if (scene_buffer->warp == NULL) {
+		return;
+	}
+
+	// The model has moved since the last frame: the pixels that were under the
+	// patch and are not any more have to be redrawn, so the damage is both the
+	// old and the new bounds
+	struct wlr_box box = wlr_fx_warp_bounds(scene_buffer->warp);
+	int x, y;
+	if (!wlr_scene_node_coords(&scene_buffer->node, &x, &y)) {
+		scene_buffer->warp_damage = box;
+		return;
+	}
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	struct wlr_box old = scene_buffer->warp_damage;
+	old.x += x;
+	old.y += y;
+	pixman_region32_union_rect(&damage, &damage, old.x, old.y, old.width, old.height);
+	pixman_region32_union_rect(&damage, &damage, box.x + x, box.y + y,
+		box.width, box.height);
+
+	// The node's box can shrink as well as grow: the old and new bounds are not
+	// always both inside the current one
+	scene_node_invalidate_bounding_box(&scene_buffer->node);
+	scene_node_update(&scene_buffer->node, &damage);
+
+	scene_buffer->warp_damage = box;
+}
+
 void wlr_scene_buffer_set_color_filter(struct wlr_scene_buffer *scene_buffer,
 		const struct fx_color_filter *filter) {
 	struct fx_color_filter value = filter != NULL ? *filter : FX_COLOR_FILTER_NONE;
@@ -2496,6 +2550,80 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 	return fx;
 }
 
+// The warp's patch as a triangle list, for a buffer drawn through a warp model:
+// a grid of cells, each two triangles, with the patch's own positions and the
+// source rect's texture coordinates. Positions are 0..1 of the destination box,
+// which is the space the pass's quad uses, so the node's scale and position are
+// already in the projection.
+#define WARP_MESH_CELLS 8
+#define WARP_MESH_VERTICES (WARP_MESH_CELLS * WARP_MESH_CELLS * 6)
+
+static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
+		struct wlr_texture *texture, struct wlr_fx_mesh_vertex *verts,
+		struct wlr_fx_mesh *mesh) {
+	int width = scene_buffer->dst_width, height = scene_buffer->dst_height;
+	if (width <= 0 || height <= 0) {
+		// No explicit destination size: the buffer's own is the box, as in
+		// the node's bounding box
+		width = scene_buffer->buffer_width;
+		height = scene_buffer->buffer_height;
+		wlr_output_transform_coords(scene_buffer->transform, &width, &height);
+	}
+	if (width <= 0 || height <= 0 || texture->width <= 0 || texture->height <= 0) {
+		return false;
+	}
+
+	// The model works in the buffer's own pixels; the destination box is where
+	// those pixels land
+	struct wlr_fbox src = scene_buffer->src_box;
+	if (wlr_fbox_empty(&src)) {
+		src = (struct wlr_fbox){0, 0, texture->width, texture->height};
+	}
+
+	double points[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
+	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
+		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
+			double x = 0.0, y = 0.0;
+			wlr_fx_warp_evaluate(scene_buffer->warp, (double)i / WARP_MESH_CELLS,
+				(double)j / WARP_MESH_CELLS, &x, &y);
+			points[j * (WARP_MESH_CELLS + 1) + i][0] = x / width;
+			points[j * (WARP_MESH_CELLS + 1) + i][1] = y / height;
+		}
+	}
+
+	size_t n = 0;
+	for (int j = 0; j < WARP_MESH_CELLS; j++) {
+		for (int i = 0; i < WARP_MESH_CELLS; i++) {
+			int idx[4] = {
+				j * (WARP_MESH_CELLS + 1) + i,
+				j * (WARP_MESH_CELLS + 1) + i + 1,
+				(j + 1) * (WARP_MESH_CELLS + 1) + i,
+				(j + 1) * (WARP_MESH_CELLS + 1) + i + 1,
+			};
+			double cell_u[2] = {(double)i / WARP_MESH_CELLS, (double)(i + 1) / WARP_MESH_CELLS};
+			double cell_v[2] = {(double)j / WARP_MESH_CELLS, (double)(j + 1) / WARP_MESH_CELLS};
+			// Two triangles: a, b, c and b, d, c
+			int tris[2][3] = {{0, 1, 2}, {1, 3, 2}};
+			for (int t = 0; t < 2; t++) {
+				for (int k = 0; k < 3; k++) {
+					int v = idx[tris[t][k]];
+					int ci = (tris[t][k] == 0 || tris[t][k] == 2) ? 0 : 1;
+					int cj = (tris[t][k] < 2) ? 0 : 1;
+					verts[n++] = (struct wlr_fx_mesh_vertex){
+						.x = points[v][0],
+						.y = points[v][1],
+						.u = (src.x + cell_u[ci] * src.width) / texture->width,
+						.v = (src.y + cell_v[cj] * src.height) / texture->height,
+					};
+				}
+			}
+		}
+	}
+
+	*mesh = (struct wlr_fx_mesh){.vertices = verts, .len = n};
+	return true;
+}
+
 static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
 	struct wlr_scene_node *node = entry->node;
 
@@ -2729,6 +2857,16 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		}
 		if (!fx_color_filter_is_identity(&scene_buffer->color_filter)) {
 			tex_options.color_filter = &scene_buffer->color_filter;
+		}
+		struct wlr_fx_mesh_vertex warp_vertices[WARP_MESH_VERTICES];
+		struct wlr_fx_mesh warp_mesh = {0};
+		if (scene_buffer->warp != NULL &&
+				transform == WL_OUTPUT_TRANSFORM_NORMAL &&
+				scene_buffer_warp_mesh(scene_buffer, texture, warp_vertices,
+					&warp_mesh)) {
+			// A deformed buffer is not a box: its rounded corners and its
+			// cutout describe the box's quad, which the mesh replaces
+			tex_options.mesh = &warp_mesh;
 		}
 		wlr_render_pass_add_texture(data->render_pass, &tex_options);
 

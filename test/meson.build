@@ -437,6 +437,18 @@ mesh_exe = executable(
 
 test('mesh', mesh_exe, suite: 'gpu')
 
+# The scene's half of the warp: a buffer drawn through the model, deformed by a
+# drag and back on its box once the springs settle
+warp_scene_exe = executable(
+	'test-warp-scene',
+	'test_warp_scene.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('warp_scene', warp_scene_exe, suite: 'gpu')
+
 vignette_exe = executable(
 	'test-vignette',
 	'test_vignette.c',

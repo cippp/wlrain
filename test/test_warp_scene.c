@@ -1,0 +1,166 @@
+/*
+ * A buffer drawn through a warp model, in a scene.
+ *
+ * The model itself has its own test (test_warp); this is the scene's half: the
+ * node draws the buffer as the patch's triangles, its bounds grow to the bulge,
+ * and the pixels the patch leaves are the ones the refresh damages.
+ *
+ * The frame is a white 64x64 buffer on a dark blue scene. At rest the patch is
+ * the box, so the frame is the buffer's own rectangle, byte for byte. A drag
+ * pulls the patch's middle sideways until the white reaches into a column that
+ * was backdrop — proof that the triangles are drawn, not the quad. Once the
+ * springs settle, the frame is the rectangle again.
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <drm_fourcc.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/pass.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/types/fx/warp.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/util/box.h>
+
+#include "render_fixture.h"
+
+#define SIZE 128
+#define PATCH 64
+#define ORIGIN ((SIZE - PATCH) / 2)
+
+#define BASE_R 51
+#define BASE_G 102
+#define BASE_B 204
+
+static bool checks_ok = true;
+
+/* A white PATCH x PATCH buffer: a pass into a buffer of the fixture's. */
+static struct wlr_buffer *make_patch(struct render_fixture *fx) {
+	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+		fx->renderer, fx->renderer->render_buffer_caps);
+	const struct wlr_drm_format *format =
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+	assert(format != NULL);
+	struct wlr_buffer *buffer = wlr_allocator_create_buffer(fx->allocator,
+		PATCH, PATCH, format);
+	assert(buffer != NULL);
+
+	struct wlr_render_pass *pass =
+		wlr_renderer_begin_buffer_pass(fx->renderer, buffer, NULL);
+	assert(pass != NULL);
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, 0, PATCH, PATCH},
+		.color = {1.0f, 1.0f, 1.0f, 1.0f},
+	});
+	assert(wlr_render_pass_submit(pass));
+	return buffer;
+}
+
+static void step(struct wlr_scene_buffer *buffer, struct wlr_fx_warp *warp,
+		int ms) {
+	for (int t = 0; t < ms; t += 16) {
+		if (!wlr_fx_warp_step(warp, 16)) {
+			break;
+		}
+		wlr_scene_buffer_warp_refresh(buffer);
+	}
+}
+
+static bool is_white(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) > 250 && render_frame_green(px) > 250 &&
+		render_frame_blue(px) > 250;
+}
+
+static bool is_backdrop(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) == BASE_R && render_frame_green(px) == BASE_G &&
+		render_frame_blue(px) == BASE_B;
+}
+
+static void expect(const char *what, bool ok) {
+	if (!ok) {
+		fprintf(stderr, "warp scene: %s\n", what);
+		checks_ok = false;
+	}
+}
+
+int main(int argc, char **argv) {
+	(void) argc;
+	(void) argv;
+
+	struct render_fixture fixture;
+	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+		return 77;
+	}
+
+	wlr_scene_rect_create(&fixture.scene->tree, SIZE, SIZE,
+		(float[4]){BASE_R / 255.0f, BASE_G / 255.0f, BASE_B / 255.0f, 1.0f});
+
+	struct wlr_buffer *patch = make_patch(&fixture);
+	struct wlr_scene_buffer *node =
+		wlr_scene_buffer_create(&fixture.scene->tree, patch);
+	assert(node != NULL);
+	wlr_scene_node_set_position(&node->node, ORIGIN, ORIGIN);
+	wlr_scene_node_set_enabled(&node->node, true);
+
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, PATCH, PATCH);
+	assert(warp != NULL);
+
+	// Without the warp, the rectangle is the frame the warp has to match at rest
+	uint32_t *plain = render_fixture_frame(&fixture);
+	assert(plain != NULL);
+	expect("the plain buffer is not its rectangle",
+		is_white(plain, ORIGIN + 4, ORIGIN + 4) &&
+		is_white(plain, ORIGIN + PATCH - 5, ORIGIN + PATCH / 2));
+	expect("the backdrop is not the backdrop", is_backdrop(plain, 2, 2));
+
+	wlr_scene_buffer_set_warp(node, warp);
+	uint32_t *rest = render_fixture_frame(&fixture);
+	assert(rest != NULL);
+	expect("the warp at rest is not the plain rectangle",
+		memcmp(plain, rest, sizeof(uint32_t) * SIZE * SIZE) == 0);
+
+	// Drag the middle 24 pixels to the right: the patch follows, and the middle
+	// band is drawn outside the box's rectangle
+	wlr_fx_warp_grab(warp, PATCH / 2.0, PATCH / 2.0);
+	wlr_fx_warp_move(warp, PATCH / 2.0 + 24, PATCH / 2.0);
+	step(node, warp, 96);
+	uint32_t *deformed = render_fixture_frame(&fixture);
+	assert(deformed != NULL);
+	// The patch is white on blue, so what a deformation shows is its edge: the
+	// middle of the right edge went out past the box, and the middle of the left
+	// edge came in off it
+	expect("the drag did not pull the right edge out",
+		is_white(deformed, ORIGIN + PATCH + 3, ORIGIN + PATCH / 2));
+	expect("the drag did not pull the left edge in",
+		is_backdrop(deformed, ORIGIN + 1, ORIGIN + PATCH / 2));
+
+	// The springs settle it back onto its box
+	wlr_fx_warp_release(warp);
+	step(node, warp, 4000);
+	expect("the warp is still moving", !wlr_fx_warp_is_active(warp));
+	uint32_t *settled = render_fixture_frame(&fixture);
+	assert(settled != NULL);
+	expect("the patch did not settle on the rectangle",
+		memcmp(plain, settled, sizeof(uint32_t) * SIZE * SIZE) == 0);
+
+	free(plain);
+	free(rest);
+	free(deformed);
+	free(settled);
+	wlr_fx_warp_destroy(warp);
+	wlr_buffer_drop(patch);
+	render_fixture_fini(&fixture);
+
+	if (!checks_ok) {
+		return 1;
+	}
+	printf("warp scene: the patch deforms the buffer and settles on its box\n");
+	return 0;
+}
