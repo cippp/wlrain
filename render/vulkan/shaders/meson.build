@@ -1,6 +1,7 @@
 vulkan_shaders_src = [
 	'common.vert',
 	'fx.vert',
+	'mesh.vert',
 	'gradient.vert',
 	'gradient.frag',
 	'box_shadow.vert',
