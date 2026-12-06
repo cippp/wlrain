@@ -511,6 +511,34 @@ static void test_nodes_in_box_early_exit(void) {
 	wlr_scene_node_destroy(&scene->tree.node);
 }
 
+// A node that does not accept input is drawn and still hides what is below it
+// in the frame, but the point under the pointer goes to the node underneath it:
+// a fullscreen overlay (the vignette) is a picture, not something to click
+static void test_node_at_accepts_input(void) {
+	struct wlr_scene *scene = wlr_scene_create();
+	assert(scene);
+
+	struct wlr_scene_node *under = create_scene_rect(&scene->tree, 10, 10);
+	struct wlr_scene_node *overlay = create_scene_rect(&scene->tree, 10, 10);
+
+	// Default: the topmost node is the one under the pointer
+	assert(wlr_scene_node_at(&scene->tree.node, 5, 5, NULL, NULL) == overlay);
+
+	wlr_scene_node_set_accepts_input(overlay, false);
+	assert(wlr_scene_node_at(&scene->tree.node, 5, 5, NULL, NULL) == under);
+
+	// ...and back, so a reload that turns the effect off is the same node again
+	wlr_scene_node_set_accepts_input(overlay, true);
+	assert(wlr_scene_node_at(&scene->tree.node, 5, 5, NULL, NULL) == overlay);
+
+	// Outside the overlay the answer does not depend on it at all
+	wlr_scene_node_set_accepts_input(overlay, false);
+	wlr_scene_node_set_position(overlay, 100, 0);
+	assert(wlr_scene_node_at(&scene->tree.node, 5, 5, NULL, NULL) == under);
+
+	wlr_scene_node_destroy(&scene->tree.node);
+}
+
 int main(void) {
 #ifdef NDEBUG
 	fprintf(stderr, "NDEBUG must be disabled for tests\n");
@@ -533,6 +561,7 @@ int main(void) {
 	test_nodes_in_box_subtree();
 	test_nodes_in_box_disabled();
 	test_nodes_in_box_early_exit();
+	test_node_at_accepts_input();
 
 	return 0;
 }
