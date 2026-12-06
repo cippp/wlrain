@@ -46,6 +46,18 @@ struct wlr_gles2_tex_shader {
 	GLint pos_attrib;
 };
 
+// A texture drawn as a triangle list: the position is the same 0..1 of the
+// destination box the quad uses, and the texture coordinate is the mesh's own
+// (there is no tex_proj: a mesh is not a rectangle to map a rect onto)
+struct wlr_gles2_mesh_shader {
+	GLuint program;
+	GLint proj;
+	GLint tex;
+	GLint alpha;
+	GLint pos_attrib;
+	GLint uv_attrib;
+};
+
 // Effects (corner radii + clipped region cutout) need extra uniforms beyond
 // what the plain quad/tex shaders have. size and position are in framebuffer
 // coordinates. The clip_* uniforms describe the cutout hole.
@@ -240,6 +252,7 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_tex_shader tex_rgba;
 		struct wlr_gles2_tex_shader tex_rgbx;
 		struct wlr_gles2_tex_shader tex_ext;
+		struct wlr_gles2_mesh_shader tex_mesh;
 		struct wlr_gles2_quad_round_shader quad_round;
 		struct wlr_gles2_quad_round_shader quad_round_gradient;
 		struct wlr_gles2_tex_round_shader tex_round_rgba;
