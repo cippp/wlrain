@@ -1,0 +1,433 @@
+/*
+ * Copyright (c) 2005 Novell, Inc.
+ * Copyright (c) 2014 Scott Moreau
+ *
+ * Permission to use, copy, modify, distribute, and sell this software
+ * and its documentation for any purpose is hereby granted without
+ * fee, provided that the above copyright notice appear in all copies
+ * and that both that copyright notice and this permission notice
+ * appear in supporting documentation, and that the name of
+ * Novell, Inc. not be used in advertising or publicity pertaining to
+ * distribution of the software without specific, written prior permission.
+ * Novell, Inc. makes no representations about the suitability of this
+ * software for any purpose. It is provided "as is" without express or
+ * implied warranty.
+ *
+ * NOVELL, INC. DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+ * INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN
+ * NO EVENT SHALL NOVELL, INC. BE LIABLE FOR ANY SPECIAL, INDIRECT OR
+ * CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+ * OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+ * NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION
+ * WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * Author: David Reveman <davidr@novell.com>
+ *         Scott Moreau <oreaus@gmail.com>
+ */
+
+/*
+ * The spring model implemented by Kristian Høgsberg, as it lives in
+ * `wayfire/plugins/wobbly/wobbly.c` (MIT, the notice above is theirs). What is
+ * kept is the physics and the Bezier patch; what is not is the window plumbing
+ * (Wayfire's transformer, grab states and GL calls) — here it is a model with no
+ * idea of what it is deforming, and the caller says when a point is grabbed, when
+ * the box changed and when to step.
+ *
+ * Changes from the original, all of them to make it a library model:
+ *
+ * - doubles instead of GLfloat: 16 points, and a test that reads them wants the
+ *   arithmetic to be the same on every machine.
+ * - `wlr_fx_warp_set_geometry()` lays the whole grid back on the box and starts
+ *   from rest: a window that the layout moved is not a grabbed window, and the
+ *   only wobble it should get is the one `wlr_fx_warp_disturb()` asks for.
+ * - the clock is the caller's and the tick is fixed (`WARP_TICK_MS`), so an
+ *   animation is the same at 60 and at 144 Hz.
+ * - the bounding box is computed from the points every time it is asked for;
+ *   the original kept it in the model and updated it in the step.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wlr/types/fx/warp.h"
+
+#define WARP_GRID WLR_FX_WARP_GRID
+#define WARP_POINTS (WARP_GRID * WARP_GRID)
+#define WARP_MASS 15.0
+/* The model's own tick: the springs run at 66 Hz whatever the screen does */
+#define WARP_TICK_MS 15.0
+
+struct warp_point {
+	double force_x, force_y;
+	double x, y;
+	double velocity_x, velocity_y;
+	bool immobile;
+};
+
+struct warp_spring {
+	int a, b;
+	double offset_x, offset_y;
+};
+
+struct wlr_fx_warp {
+	struct warp_point points[WARP_POINTS];
+	struct warp_spring springs[WARP_POINTS * 2];
+	int springs_len;
+	/* The point the pointer has, and how far it was from the pointer when the
+	 * grab started: a click in the middle of a window drags it from there */
+	int anchor;
+	double grab_dx, grab_dy;
+	bool grabbed;
+	bool active;
+	/* The fraction of a tick that is waiting to be run (the clock's interval
+	 * is not the model's) */
+	double pending;
+	double friction, spring_k;
+	int x, y, width, height;
+};
+
+static void point_init(struct warp_point *point, double x, double y) {
+	point->force_x = point->force_y = 0;
+	point->x = x;
+	point->y = y;
+	point->velocity_x = point->velocity_y = 0;
+	point->immobile = false;
+}
+
+static void springs_init(struct wlr_fx_warp *warp, int width, int height) {
+	double hpad = (double)width / (WARP_GRID - 1);
+	double vpad = (double)height / (WARP_GRID - 1);
+
+	warp->springs_len = 0;
+	for (int y = 0; y < WARP_GRID; y++) {
+		for (int x = 0; x < WARP_GRID; x++) {
+			int i = y * WARP_GRID + x;
+			if (x > 0) {
+				warp->springs[warp->springs_len++] = (struct warp_spring){
+					.a = i - 1, .b = i, .offset_x = hpad, .offset_y = 0,
+				};
+			}
+			if (y > 0) {
+				warp->springs[warp->springs_len++] = (struct warp_spring){
+					.a = i - WARP_GRID, .b = i, .offset_x = 0,
+					.offset_y = vpad,
+				};
+			}
+		}
+	}
+}
+
+/* The grid as the box says it is: every point back where it started, nothing
+ * moving. What a window looks like when nothing is happening to it */
+static void points_layout(struct wlr_fx_warp *warp) {
+	double hpad = (double)warp->width / (WARP_GRID - 1);
+	double vpad = (double)warp->height / (WARP_GRID - 1);
+	for (int y = 0; y < WARP_GRID; y++) {
+		for (int x = 0; x < WARP_GRID; x++) {
+			struct warp_point *point = &warp->points[y * WARP_GRID + x];
+			point_init(point, warp->x + x * hpad, warp->y + y * vpad);
+		}
+	}
+}
+
+static void spring_forces(struct wlr_fx_warp *warp,
+		const struct warp_spring *spring, double k) {
+	struct warp_point *a = &warp->points[spring->a];
+	struct warp_point *b = &warp->points[spring->b];
+	double da_x = 0.5 * (b->x - a->x - spring->offset_x);
+	double da_y = 0.5 * (b->y - a->y - spring->offset_y);
+	double db_x = 0.5 * (a->x - b->x + spring->offset_x);
+	double db_y = 0.5 * (a->y - b->y + spring->offset_y);
+
+	a->force_x += k * da_x;
+	a->force_y += k * da_y;
+	b->force_x += k * db_x;
+	b->force_y += k * db_y;
+}
+
+/* One integration step of the whole grid: the springs push, the friction pulls
+ * back against the velocity, and the point moves. */
+static void step_points(struct wlr_fx_warp *warp) {
+	for (int i = 0; i < warp->springs_len; i++) {
+		spring_forces(warp, &warp->springs[i], warp->spring_k);
+	}
+	for (int i = 0; i < WARP_POINTS; i++) {
+		struct warp_point *point = &warp->points[i];
+		if (point->immobile) {
+			point->velocity_x = point->velocity_y = 0;
+			point->force_x = point->force_y = 0;
+			continue;
+		}
+		point->force_x -= warp->friction * point->velocity_x;
+		point->force_y -= warp->friction * point->velocity_y;
+		point->velocity_x += point->force_x / WARP_MASS;
+		point->velocity_y += point->force_y / WARP_MASS;
+		point->x += point->velocity_x;
+		point->y += point->velocity_y;
+		point->force_x = point->force_y = 0;
+	}
+}
+
+/* How much is still moving. The threshold is the original's velocity one: below
+ * it the window is a window with a box, not a window that is settling, and the
+ * caller can stop asking for frames. (The original also watched the sum of the
+ * forces, but it read them inside the step, before they were spent; a model that
+ * looks at them afterwards sees zeros, so the velocity is the signal.) */
+static bool points_moving(const struct wlr_fx_warp *warp) {
+	double velocity = 0;
+	for (int i = 0; i < WARP_POINTS; i++) {
+		const struct warp_point *point = &warp->points[i];
+		velocity += fabs(point->velocity_x) + fabs(point->velocity_y);
+	}
+	return velocity > 0.5;
+}
+
+/* The model has one point that does not move, and which point it is decides
+ * what the springs are pulling against. At rest it is the top-left corner: with
+ * no fixed point the whole grid could slide (a translation costs no spring any
+ * energy), and a window would settle a couple of pixels away from its box. On a
+ * grab it becomes the point under the pointer, so dragging pulls the rest of the
+ * grid towards the anchor. */
+static void reanchor(struct wlr_fx_warp *warp, int index) {
+	for (int i = 0; i < WARP_POINTS; i++) {
+		warp->points[i].immobile = false;
+	}
+	warp->points[index].immobile = true;
+	warp->points[index].velocity_x = 0;
+	warp->points[index].velocity_y = 0;
+	warp->points[index].force_x = 0;
+	warp->points[index].force_y = 0;
+}
+
+static struct warp_point *nearest_point(struct wlr_fx_warp *warp, double x,
+		double y) {
+	struct warp_point *best = &warp->points[0];
+	double best_distance = 0;
+	for (int i = 0; i < WARP_POINTS; i++) {
+		struct warp_point *point = &warp->points[i];
+		double dx = point->x - x, dy = point->y - y;
+		double distance = dx * dx + dy * dy;
+		if (i == 0 || distance < best_distance) {
+			best_distance = distance;
+			best = point;
+		}
+	}
+	return best;
+}
+
+struct wlr_fx_warp *wlr_fx_warp_create(int x, int y, int width, int height) {
+	struct wlr_fx_warp *warp = calloc(1, sizeof(*warp));
+	if (warp == NULL) {
+		return NULL;
+	}
+	warp->anchor = -1;
+	warp->friction = WLR_FX_WARP_FRICTION_DEFAULT;
+	warp->spring_k = WLR_FX_WARP_SPRING_DEFAULT;
+	warp->width = width > 0 ? width : 1;
+	warp->height = height > 0 ? height : 1;
+	warp->x = x;
+	warp->y = y;
+	springs_init(warp, warp->width, warp->height);
+	points_layout(warp);
+	reanchor(warp, 0);
+	return warp;
+}
+
+void wlr_fx_warp_destroy(struct wlr_fx_warp *warp) {
+	free(warp);
+}
+
+void wlr_fx_warp_set_springs(struct wlr_fx_warp *warp, float friction,
+		float spring_k) {
+	if (friction >= WLR_FX_WARP_FRICTION_MIN) {
+		warp->friction = friction < WLR_FX_WARP_FRICTION_MAX
+			? friction : WLR_FX_WARP_FRICTION_MAX;
+	}
+	if (spring_k >= WLR_FX_WARP_SPRING_MIN) {
+		warp->spring_k = spring_k < WLR_FX_WARP_SPRING_MAX
+			? spring_k : WLR_FX_WARP_SPRING_MAX;
+	}
+}
+
+void wlr_fx_warp_set_geometry(struct wlr_fx_warp *warp, int x, int y,
+		int width, int height) {
+	width = width > 0 ? width : 1;
+	height = height > 0 ? height : 1;
+	if (warp->grabbed || (warp->x == x && warp->y == y
+			&& warp->width == width && warp->height == height)) {
+		return;
+	}
+	warp->x = x;
+	warp->y = y;
+	warp->width = width;
+	warp->height = height;
+	springs_init(warp, width, height);
+	points_layout(warp);
+	reanchor(warp, 0);
+	warp->active = false;
+}
+
+void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y) {
+	struct warp_point *point = nearest_point(warp, x, y);
+	warp->anchor = (int)(point - warp->points);
+	reanchor(warp, warp->anchor);
+	warp->grab_dx = point->x - x;
+	warp->grab_dy = point->y - y;
+	warp->grabbed = true;
+
+	// A grab is a kick too: the points around the one the pointer took are
+	// given a velocity away from their rest length, which is what makes a
+	// window pulled by one corner swing
+	for (int i = 0; i < warp->springs_len; i++) {
+		const struct warp_spring *spring = &warp->springs[i];
+		if (spring->a == warp->anchor) {
+			struct warp_point *other = &warp->points[spring->b];
+			other->velocity_x -= spring->offset_x * 0.05;
+			other->velocity_y -= spring->offset_y * 0.05;
+		} else if (spring->b == warp->anchor) {
+			struct warp_point *other = &warp->points[spring->a];
+			other->velocity_x += spring->offset_x * 0.05;
+			other->velocity_y += spring->offset_y * 0.05;
+		}
+	}
+	warp->active = true;
+}
+
+void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y) {
+	if (!warp->grabbed) {
+		return;
+	}
+	struct warp_point *point = &warp->points[warp->anchor];
+	point->x = x + warp->grab_dx;
+	point->y = y + warp->grab_dy;
+	warp->active = true;
+}
+
+void wlr_fx_warp_release(struct wlr_fx_warp *warp) {
+	if (!warp->grabbed) {
+		return;
+	}
+	// The corner the model holds on to goes back to where the box says it is,
+	// with no velocity: the drag moved the grid, and a corner left where the
+	// drag put it is a window that settles at a slight angle
+	warp->points[0].x = warp->x;
+	warp->points[0].y = warp->y;
+	warp->anchor = -1;
+	warp->grabbed = false;
+	reanchor(warp, 0);
+	warp->active = true;
+}
+
+void wlr_fx_warp_disturb(struct wlr_fx_warp *warp) {
+	struct warp_point *centre = nearest_point(warp,
+		warp->x + warp->width / 2.0, warp->y + warp->height / 2.0);
+	int index = (int)(centre - warp->points);
+
+	for (int i = 0; i < warp->springs_len; i++) {
+		const struct warp_spring *spring = &warp->springs[i];
+		if (spring->a == index) {
+			struct warp_point *other = &warp->points[spring->b];
+			other->velocity_x -= spring->offset_x * 0.05;
+			other->velocity_y -= spring->offset_y * 0.05;
+		} else if (spring->b == index) {
+			struct warp_point *other = &warp->points[spring->a];
+			other->velocity_x += spring->offset_x * 0.05;
+			other->velocity_y += spring->offset_y * 0.05;
+		}
+	}
+	warp->active = true;
+}
+
+bool wlr_fx_warp_step(struct wlr_fx_warp *warp, int dt_ms) {
+	if (!warp->active) {
+		warp->pending = 0;
+		return false;
+	}
+	if (dt_ms < 0) {
+		dt_ms = 0;
+	}
+	warp->pending += dt_ms / WARP_TICK_MS;
+	int steps = (int)floor(warp->pending);
+	warp->pending -= steps;
+	if (steps <= 0) {
+		// Still moving, but this frame is too short for a tick: the caller asks
+		// again and the tick happens then
+		return warp->active;
+	}
+	// A frame that took very long (a stall, a suspend) is caught up on, but not
+	// without a ceiling: the spring is not stable at an unbounded number of
+	// steps, and a window is not worth a freeze
+	if (steps > 8) {
+		steps = 8;
+	}
+	for (int i = 0; i < steps; i++) {
+		step_points(warp);
+	}
+	warp->active = warp->grabbed || points_moving(warp);
+	return warp->active;
+}
+
+bool wlr_fx_warp_is_active(const struct wlr_fx_warp *warp) {
+	return warp->active || warp->grabbed;
+}
+
+struct wlr_box wlr_fx_warp_bounds(const struct wlr_fx_warp *warp) {
+	double left = warp->points[0].x, top = warp->points[0].y;
+	double right = left, bottom = top;
+	for (int i = 1; i < WARP_POINTS; i++) {
+		const struct warp_point *point = &warp->points[i];
+		if (point->x < left) {
+			left = point->x;
+		}
+		if (point->y < top) {
+			top = point->y;
+		}
+		if (point->x > right) {
+			right = point->x;
+		}
+		if (point->y > bottom) {
+			bottom = point->y;
+		}
+	}
+	// A Bezier patch stays inside its control points' hull, so the hull is the
+	// box the frame has to be redrawn in
+	return (struct wlr_box){
+		.x = (int)floor(left),
+		.y = (int)floor(top),
+		.width = (int)ceil(right - left) + 1,
+		.height = (int)ceil(bottom - top) + 1,
+	};
+}
+
+void wlr_fx_warp_evaluate(const struct wlr_fx_warp *warp, float u, float v,
+		double *x, double *y) {
+	double cu[WARP_GRID], cv[WARP_GRID];
+	double one_u = 1.0 - u, one_v = 1.0 - v;
+
+	// The cubic Bernstein basis, which is the 4x4 grid's patch
+	cu[0] = one_u * one_u * one_u;
+	cu[1] = 3 * u * one_u * one_u;
+	cu[2] = 3 * u * u * one_u;
+	cu[3] = u * u * u;
+	cv[0] = one_v * one_v * one_v;
+	cv[1] = 3 * v * one_v * one_v;
+	cv[2] = 3 * v * v * one_v;
+	cv[3] = v * v * v;
+
+	double px = 0, py = 0;
+	for (int j = 0; j < WARP_GRID; j++) {
+		for (int i = 0; i < WARP_GRID; i++) {
+			const struct warp_point *point =
+				&warp->points[j * WARP_GRID + i];
+			px += cu[i] * cv[j] * point->x;
+			py += cu[i] * cv[j] * point->y;
+		}
+	}
+	if (x != NULL) {
+		*x = px;
+	}
+	if (y != NULL) {
+		*y = py;
+	}
+}
