@@ -17,6 +17,7 @@
 #include <wlr/types/fx/clipped_region.h>
 #include <wlr/types/fx/color_filter.h>
 #include <wlr/types/fx/gradient.h>
+#include <wlr/types/fx/mesh.h>
 #include <wlr/types/fx/vignette.h>
 #include <wlr/util/box.h>
 
@@ -143,6 +144,11 @@ struct wlr_render_texture_options {
 	/* The texture's colour bent before it is blended. NULL (the default) or a
 	 * filter whose three knobs are 1 leaves it alone. */
 	const struct fx_color_filter *color_filter;
+	/* The triangles the texture is drawn with, instead of the destination box's
+	 * quad: a warp's mesh. NULL (the default) is the quad, and the corner radii
+	 * and the cutout above belong to the quad path — a mesh is a shape of its
+	 * own and is drawn as it is given. */
+	const struct wlr_fx_mesh *mesh;
 };
 
 /**

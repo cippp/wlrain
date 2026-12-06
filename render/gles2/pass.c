@@ -236,6 +236,78 @@ static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations 
 		fx->color_filter.brightness, fx->color_filter.contrast);
 }
 
+#define MESH_MAX_VERTICES 1024
+
+/* A texture drawn as the triangles of `options->mesh` instead of its box's quad.
+ * The projection is the one the quad path sets up for the box, so the mesh's
+ * positions (0..1 of the box) land where the buffer is; the texture coordinates
+ * come from the mesh and are already 0..1 of the texture, so there is no
+ * tex_proj. The clip region is not applied: the scene only builds a mesh for a
+ * buffer whose damage it has just enough of */
+static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_texture_options *options,
+		struct wlr_gles2_texture *texture, float alpha) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	struct wlr_gles2_mesh_shader *shader = &renderer->shaders.tex_mesh;
+	const struct wlr_fx_mesh *mesh = options->mesh;
+
+	if (mesh->len > MESH_MAX_VERTICES) {
+		return;
+	}
+
+	struct wlr_box dst_box;
+	wlr_render_texture_options_get_dst_box(options, &dst_box);
+
+	push_gles2_debug(renderer);
+
+	setup_blending(!texture->has_alpha && alpha == 1.0 ?
+		WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+
+	glUseProgram(shader->program);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, texture->tex);
+
+	switch (options->filter_mode) {
+	case WLR_SCALE_FILTER_BILINEAR:
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		break;
+	case WLR_SCALE_FILTER_NEAREST:
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		break;
+	}
+
+	glUniform1i(shader->tex, 0);
+	glUniform1f(shader->alpha, alpha);
+	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+
+	// Interlaced x, y, u, v: one array, two attributes
+	GLfloat verts[MESH_MAX_VERTICES * 4];
+	for (size_t i = 0; i < mesh->len; i++) {
+		const struct wlr_fx_mesh_vertex *v = &mesh->vertices[i];
+		verts[i * 4 + 0] = v->x;
+		verts[i * 4 + 1] = v->y;
+		verts[i * 4 + 2] = v->u;
+		verts[i * 4 + 3] = v->v;
+	}
+
+	glEnableVertexAttribArray(shader->pos_attrib);
+	glEnableVertexAttribArray(shader->uv_attrib);
+	glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE,
+		4 * sizeof(GLfloat), verts);
+	glVertexAttribPointer(shader->uv_attrib, 2, GL_FLOAT, GL_FALSE,
+		4 * sizeof(GLfloat), verts + 2);
+	glDrawArrays(GL_TRIANGLES, 0, (GLsizei)mesh->len);
+	glDisableVertexAttribArray(shader->pos_attrib);
+	glDisableVertexAttribArray(shader->uv_attrib);
+
+	glBindTexture(GL_TEXTURE_2D, 0);
+	pop_gles2_debug(renderer);
+}
+
 static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options,
 		const struct wlr_gles2_fx_options *fx) {
@@ -303,6 +375,11 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 		if (!ok) {
 			return;
 		}
+	}
+
+	if (!wlr_fx_mesh_is_empty(options->mesh) && texture->target == GL_TEXTURE_2D) {
+		render_pass_add_mesh_(wlr_pass, options, texture, alpha);
+		return;
 	}
 
 	push_gles2_debug(renderer);

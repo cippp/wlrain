@@ -424,6 +424,19 @@ test(
 # A rect darkened towards the edges of its box: the "over the whole screen"
 # effect a compositor draws as one fullscreen node. Both renderers, and the
 # Vulkan entry skips itself (77) where that renderer is not there.
+# A texture drawn as a triangle list instead of its box's quad: the mesh a
+# warp's patch is. Only the GLES2 pass draws it for now: the Vulkan case is
+# added with that renderer's mesh pipeline.
+mesh_exe = executable(
+	'test-mesh',
+	'test_mesh.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('mesh', mesh_exe, suite: 'gpu')
+
 vignette_exe = executable(
 	'test-vignette',
 	'test_vignette.c',

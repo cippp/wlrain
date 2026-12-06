@@ -4,6 +4,7 @@ embed = find_program('./embed.sh', native: true)
 
 shaders = [
 	'common.vert',
+	'tex_mesh.vert',
 	'quad.frag',
 	'quad_round.frag',
 	'tex_rgba.frag',

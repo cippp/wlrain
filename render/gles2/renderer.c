@@ -29,6 +29,7 @@
 #include "tex_rgba_frag_src.h"
 #include "tex_rgbx_frag_src.h"
 #include "tex_external_frag_src.h"
+#include "tex_mesh_vert_src.h"
 #include "corner_alpha_frag_src.h"
 #include "gradient_frag_src.h"
 #include "quad_round_frag_src.h"
@@ -252,6 +253,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.tex_rgba.program);
 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
 	glDeleteProgram(renderer->shaders.tex_ext.program);
+	glDeleteProgram(renderer->shaders.tex_mesh.program);
 	glDeleteProgram(renderer->shaders.quad_round.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
@@ -873,6 +875,19 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_rgbx.alpha = glGetUniformLocation(prog, "alpha");
 	renderer->shaders.tex_rgbx.pos_attrib = glGetAttribLocation(prog, "pos");
 
+	// The mesh program: the same fragment shader as the plain rgba texture and
+	// a vertex shader of its own, with the texture coordinate as an attribute
+	renderer->shaders.tex_mesh.program = prog =
+		link_program(renderer, tex_mesh_vert_src, tex_rgba_frag_src);
+	if (!renderer->shaders.tex_mesh.program) {
+		goto error;
+	}
+	renderer->shaders.tex_mesh.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.tex_mesh.tex = glGetUniformLocation(prog, "tex");
+	renderer->shaders.tex_mesh.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_mesh.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.tex_mesh.uv_attrib = glGetAttribLocation(prog, "uv");
+
 	if (renderer->exts.OES_egl_image_external) {
 		renderer->shaders.tex_ext.program = prog =
 			link_program(renderer, common_vert_src, tex_external_frag_src);
@@ -1000,6 +1015,7 @@ error:
 	glDeleteProgram(renderer->shaders.tex_rgba.program);
 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
 	glDeleteProgram(renderer->shaders.tex_ext.program);
+	glDeleteProgram(renderer->shaders.tex_mesh.program);
 	glDeleteProgram(renderer->shaders.quad_round.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
