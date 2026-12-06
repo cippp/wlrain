@@ -203,6 +203,7 @@ static void scene_node_init(struct wlr_scene_node *node,
 		.type = type,
 		.parent = parent,
 		.enabled = true,
+		.accepts_input = true,
 	};
 
 	scene_node_invalidate_bounding_box(node);
@@ -2214,6 +2215,13 @@ void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height) {
 	*height = box.height;
 }
 
+void wlr_scene_node_set_accepts_input(struct wlr_scene_node *node,
+		bool accepts_input) {
+	// Not a drawing change: the node's frame, its damage and its place in the
+	// stack are the same, and the only thing that reads this is a hit-test
+	node->accepts_input = accepts_input;
+}
+
 void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled) {
 	if (node->enabled == enabled) {
 		return;
@@ -2379,6 +2387,11 @@ struct node_at_data {
 static bool scene_node_at_iterator(struct wlr_scene_node *node,
 		int lx, int ly, void *data) {
 	struct node_at_data *at_data = data;
+
+	// Drawn, but not under the pointer: the walk goes on to what is below it
+	if (!node->accepts_input) {
+		return false;
+	}
 
 	if (!scene_node_contains_clip(node, (int)floor(at_data->lx),
 			(int)floor(at_data->ly))) {

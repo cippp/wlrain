@@ -74,6 +74,10 @@ struct wlr_scene_node {
 	struct wl_list link; // wlr_scene_tree.children
 
 	bool enabled;
+	/* A node that is drawn like any other but that no pointer event lands on:
+	 * an overlay over the whole screen is a picture, not something to click.
+	 * Hit-testing (`wlr_scene_node_at()`) walks past it to what is below. */
+	bool accepts_input;
 	int x, y; // relative to parent
 
 	struct {
@@ -434,6 +438,16 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node);
  * implicitly disabled as well.
  */
 void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled);
+/**
+ * Whether the point under the pointer can be this node. A node that does not
+ * accept input is still drawn and still occludes what is below it in the frame,
+ * but `wlr_scene_node_at()` walks past it: a fullscreen overlay (the vignette)
+ * is the screen's picture and not a thing to click on.
+ *
+ * Default: true, which is every node that existed before this.
+ */
+void wlr_scene_node_set_accepts_input(struct wlr_scene_node *node,
+		bool accepts_input);
 /**
  * The two fades every compositor has: a node appearing out of black and one
  * disappearing into it.
