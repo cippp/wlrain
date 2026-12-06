@@ -927,6 +927,13 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	bool fx = fx_is_active(&options->corners, &options->clipped_region) ||
 		!fx_color_filter_is_identity(options->color_filter);
 
+	// A mesh replaces the quad: the rounded corners, the cutout and the colour
+	// filter all describe the box, which the caller's triangles do not use
+	bool mesh = !wlr_fx_mesh_is_empty(options->mesh);
+	if (mesh) {
+		fx = false;
+	}
+
 	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
 	assert(texture->renderer == renderer);
 
@@ -972,8 +979,13 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 
 	const size_t instance_floats = fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
 	const VkDeviceSize instance_size = instance_floats * sizeof(float);
+	// A mesh is a vertex stream (x, y, u, v per vertex) instead of one instance
+	// per clipped rectangle
+	VkDeviceSize stage_size = mesh ?
+		options->mesh->len * 4 * sizeof(float) :
+		clip_rects_len * instance_size;
 	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
-		clip_rects_len * instance_size, 16);
+		stage_size, 16);
 	if (!span.buffer) {
 		pixman_region32_fini(&clip);
 		pass->failed = true;
@@ -1052,6 +1064,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 				.filter_mode = options->filter_mode,
 			},
 			.texture_transform = tex_transform,
+			.mesh = mesh,
 			// Rounded corners need blending to punch holes in the
 			// destination, exactly like the GLES2 renderer
 			.blend_mode = fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
@@ -1107,7 +1120,20 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		sizeof(frag_pcr_data), &frag_pcr_data);
 
 	float *instance_data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
-	for (int i = 0; i < clip_rects_len; i++) {
+	if (mesh) {
+		struct wlr_box box = dst_box;
+		render_pass_mark_box_updated(pass, &(pixman_box32_t){
+			.x1 = box.x, .y1 = box.y,
+			.x2 = box.x + box.width, .y2 = box.y + box.height,
+		});
+		for (size_t i = 0; i < options->mesh->len; i++) {
+			const struct wlr_fx_mesh_vertex *v = &options->mesh->vertices[i];
+			instance_data[i * 4 + 0] = v->x;
+			instance_data[i * 4 + 1] = v->y;
+			instance_data[i * 4 + 2] = v->u;
+			instance_data[i * 4 + 3] = v->v;
+		}
+	} else for (int i = 0; i < clip_rects_len; i++) {
 		const pixman_box32_t *rect = &clip_rects[i];
 		render_pass_mark_box_updated(pass, rect);
 
@@ -1140,7 +1166,11 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 
 	VkDeviceSize vb_offset = span.offset;
 	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &vb_offset);
-	vkCmdDraw(cb, 4, clip_rects_len, 0, 0);
+	if (mesh) {
+		vkCmdDraw(cb, (uint32_t)options->mesh->len, 1, 0, 0);
+	} else {
+		vkCmdDraw(cb, 4, clip_rects_len, 0, 0);
+	}
 
 	texture->last_used_cb = pass->command_buffer;
 

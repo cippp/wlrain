@@ -244,6 +244,11 @@ struct wlr_vk_pipeline_key {
 	// A gradient rect: its own vertex and fragment shaders and a bigger
 	// per-instance record (the stops). Only for the single-color source.
 	bool gradient;
+
+	// A texture drawn as a triangle list: its own vertex shader, vertex input
+	// (a position and a uv per vertex) and triangle-list topology, instead of
+	// the generated quad and its per-instance rectangle
+	bool mesh;
 };
 
 struct wlr_vk_pipeline {
@@ -373,6 +378,7 @@ struct wlr_vk_renderer {
 	VkShaderModule box_shadow_frag_module;
 	// A rect filled with a gradient (see shaders/gradient.*)
 	VkShaderModule gradient_vert_module;
+	VkShaderModule mesh_vert_module;
 	VkShaderModule gradient_frag_module;
 	// The dual-Kawase blur, one module per step (see shaders/blur*.frag)
 	VkShaderModule blur_down_module;

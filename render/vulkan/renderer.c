@@ -30,6 +30,7 @@
 #include "render/vulkan/shaders/quad.frag.h"
 #include "render/vulkan/shaders/quad.frag.fx.h"
 #include "render/vulkan/shaders/gradient.vert.h"
+#include "render/vulkan/shaders/mesh.vert.h"
 #include "render/vulkan/shaders/gradient.frag.h"
 #include "render/vulkan/shaders/box_shadow.vert.h"
 #include "render/vulkan/shaders/box_shadow.frag.h"
@@ -1315,6 +1316,7 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->mesh_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
@@ -1985,7 +1987,8 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 	}
 
 	if (a->fx != b->fx || a->box_shadow != b->box_shadow ||
-			a->blur != b->blur || a->gradient != b->gradient) {
+			a->blur != b->blur || a->gradient != b->gradient ||
+			a->mesh != b->mesh) {
 		return false;
 	}
 
@@ -2003,6 +2006,34 @@ static const VkVertexInputAttributeDescription instance_vert_attr = {
 	.format = VK_FORMAT_R32G32B32A32_SFLOAT,
 	.offset = 0,
 };
+// A mesh: a position and a texture coordinate per vertex, not per instance
+static const VkVertexInputBindingDescription mesh_vert_binding = {
+	.binding = 0,
+	.stride = sizeof(float) * 4,
+	.inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+};
+static const VkVertexInputAttributeDescription mesh_vert_attrs[2] = {
+	{
+		.location = 0,
+		.binding = 0,
+		.format = VK_FORMAT_R32G32_SFLOAT,
+		.offset = 0,
+	},
+	{
+		.location = 1,
+		.binding = 0,
+		.format = VK_FORMAT_R32G32_SFLOAT,
+		.offset = sizeof(float) * 2,
+	},
+};
+static const VkPipelineVertexInputStateCreateInfo mesh_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 1,
+	.pVertexBindingDescriptions = &mesh_vert_binding,
+	.vertexAttributeDescriptionCount = 2,
+	.pVertexAttributeDescriptions = mesh_vert_attrs,
+};
+
 static const VkPipelineVertexInputStateCreateInfo instance_vert_input = {
 	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
 	.vertexBindingDescriptionCount = 1,
@@ -2178,7 +2209,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->gradient ? renderer->gradient_vert_module :
+		.module = key->mesh ? renderer->mesh_vert_module :
+			key->gradient ? renderer->gradient_vert_module :
 			key->box_shadow ? renderer->box_shadow_vert_module :
 			key->fx ? renderer->fx_vert_module : renderer->vert_module,
 		.pName = "main",
@@ -2232,7 +2264,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 
 	VkPipelineInputAssemblyStateCreateInfo assembly = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
+		.topology = key->mesh ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
+			VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
 	};
 
 	VkPipelineRasterizationStateCreateInfo rasterization = {
@@ -2300,7 +2333,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->gradient ? &gradient_instance_vert_input :
+		.pVertexInputState = key->mesh ? &mesh_vert_input :
+			key->gradient ? &gradient_instance_vert_input :
 			key->box_shadow ? &shadow_instance_vert_input :
 			key->fx ? &fx_instance_vert_input : &instance_vert_input,
 	};
@@ -2731,6 +2765,17 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->gradient_vert_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create gradient vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(mesh_vert_data),
+		.pCode = mesh_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->mesh_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create mesh vertex shader module", res);
 		return false;
 	}
 

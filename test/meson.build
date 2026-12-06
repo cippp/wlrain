@@ -425,8 +425,7 @@ test(
 # effect a compositor draws as one fullscreen node. Both renderers, and the
 # Vulkan entry skips itself (77) where that renderer is not there.
 # A texture drawn as a triangle list instead of its box's quad: the mesh a
-# warp's patch is. Only the GLES2 pass draws it for now: the Vulkan case is
-# added with that renderer's mesh pipeline.
+# warp's patch is. Both renderers draw it, so the case runs twice.
 mesh_exe = executable(
 	'test-mesh',
 	'test_mesh.c',
@@ -436,6 +435,13 @@ mesh_exe = executable(
 )
 
 test('mesh', mesh_exe, suite: 'gpu')
+
+test(
+	'mesh_vulkan',
+	mesh_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
 
 # The scene's half of the warp: a buffer drawn through the model, deformed by a
 # drag and back on its box once the springs settle
@@ -448,6 +454,13 @@ warp_scene_exe = executable(
 )
 
 test('warp_scene', warp_scene_exe, suite: 'gpu')
+
+test(
+	'warp_scene_vulkan',
+	warp_scene_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
 
 vignette_exe = executable(
 	'test-vignette',
