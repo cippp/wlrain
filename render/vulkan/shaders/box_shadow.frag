@@ -42,12 +42,25 @@ vec2 erf(vec2 x) {
 	return s - s / (x * x);
 }
 
+// The arc of one corner, `delta` inside the corner band, for the superellipse
+// the window's mask is (`sh_squircle.x`, 2 is a circle): the shadow's silhouette
+// bends where the window bends, or the window cuts the shadow at its own corner
+// and the corner reads as a straight cut at 45 degrees. `n = 2` keeps the circle
+// exactly, as the same expression rather than the general one evaluated there.
+float corner_arc(float corner, float delta, float n) {
+	if (corner <= 0.0 || n <= 2.0) {
+		return sqrt(max(0.0, corner * corner - delta * delta));
+	}
+	float t = clamp(abs(delta) / corner, 0.0, 1.0);
+	return corner * pow(max(0.0, 1.0 - pow(t, n)), 1.0 / n);
+}
+
 // How far the box reaches along x at height y: the straight edge, grown by the
 // arc of that side's corner once y is inside the corner band.
 float rounded_box_shadow_curve(float y, float half_size_x, float half_size_y,
 		float corner) {
 	float delta = min(half_size_y - corner - abs(y), 0.0);
-	return half_size_x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+	return half_size_x - corner + corner_arc(corner, delta, sh_squircle.x);
 }
 
 // return the blurred mask along the x dimension. `corners` is (top left, top
