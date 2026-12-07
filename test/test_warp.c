@@ -2,6 +2,12 @@
  * The warp model without a renderer: the patch at rest is the window's box, a
  * grab deforms it, and letting go settles it back. No clock: the test passes the
  * interval, which is the whole reason the step takes one.
+ *
+ * The patch is allowed to leave the box while it is deformed, and it has to be:
+ * that overhang is the trail the window is seen wobbling with (`wet-wm/test/
+ * warp.py` fails without it). Clamping the positions into the box — the "keep the
+ * contour put" answer to the stretched edge cells — was tried and rejected for
+ * exactly this reason: it turns the wobble into a squash.
  */
 
 #include <math.h>
@@ -201,6 +207,85 @@ static void test_springs(void) {
 	wlr_fx_warp_destroy(warp);
 }
 
+/* How far the mesh's cells are from the patch they approximate: a cubic patch is
+ * sampled at the corners of a cell and drawn as two flat triangles, and the
+ * question WARP_MESH_CELLS answers is how many cells that takes before the
+ * straight line between them is indistinguishable from the curve. The deviation
+ * is the patch's own, measured in pixels, at the rest position of the cell's
+ * centre — the worst place in a cell */
+static double mesh_deviation(struct wlr_fx_warp *warp, int cells) {
+	double worst = 0;
+	for (int j = 0; j < cells; j++) {
+		for (int i = 0; i < cells; i++) {
+			double u0 = (double)i / cells, u1 = (double)(i + 1) / cells;
+			double v0 = (double)j / cells, v1 = (double)(j + 1) / cells;
+			double x00, y00, x10, y10, x01, y01, x11, y11, x, y;
+			wlr_fx_warp_evaluate(warp, u0, v0, &x00, &y00);
+			wlr_fx_warp_evaluate(warp, u1, v0, &x10, &y10);
+			wlr_fx_warp_evaluate(warp, u0, v1, &x01, &y01);
+			wlr_fx_warp_evaluate(warp, u1, v1, &x11, &y11);
+			// The two triangles meet on the diagonal from (u0,v1) to (u1,v0)
+			for (int s = 1; s < 4; s++) {
+				for (int t = 1; t < 4; t++) {
+					double su = (double)s / 4, sv = (double)t / 4;
+					wlr_fx_warp_evaluate(warp, u0 + su * (u1 - u0),
+						v0 + sv * (v1 - v0), &x, &y);
+					// Barycentric on the triangle that holds (su, sv): the
+					// one with su + sv <= 1 has (u0,v0), (u1,v0), (u0,v1)
+					double px, py;
+					if (su + sv <= 1) {
+						px = x00 + su * (x10 - x00) + sv * (x01 - x00);
+						py = y00 + su * (y10 - y00) + sv * (y01 - y00);
+					} else {
+						px = x11 + (1 - su) * (x01 - x11)
+							+ (1 - sv) * (x10 - x11);
+						py = y11 + (1 - su) * (y01 - y11)
+							+ (1 - sv) * (y10 - y11);
+					}
+					double d = hypot(x - px, y - py);
+					if (d > worst) {
+						worst = d;
+					}
+				}
+			}
+		}
+	}
+	return worst;
+}
+
+/* Eight cells per side are enough. Measured, on a window the size a window is
+ * and at the amplitude `wet` drags with (`warp = 24`), as the worst distance
+ * between the patch and the flat triangles between its samples:
+ *
+ *   drag 8:   0.31 px    drag 24:  0.92 px    drag 36:  1.38 px
+ *   at 16:    0.09 px              0.26 px              0.39 px
+ *   at 24:    0.04 px              0.12 px              0.18 px
+ *
+ * A pixel at 24 px of drag is the number the resolution was chosen on: the mesh
+ * is a sixth of the vertices 24 cells would take, and what it costs is a pixel
+ * of error in the frame the wobble is largest */
+#define MESH_W 600
+#define MESH_H 400
+#define MESH_DRAG 24.0
+static void test_mesh_resolution(void) {
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, MESH_W, MESH_H);
+	CHECK(warp != NULL, "the model is NULL");
+	if (warp == NULL) {
+		return;
+	}
+
+	wlr_fx_warp_grab(warp, MESH_W / 2.0, MESH_H / 2.0);
+	wlr_fx_warp_move(warp, MESH_W / 2.0 + MESH_DRAG, MESH_H / 2.0 + MESH_DRAG);
+
+	double eight = mesh_deviation(warp, 8);
+	double twelve = mesh_deviation(warp, 12);
+	CHECK(eight < 1.0, "8 cells are %.2f px off the patch", eight);
+	CHECK(twelve < eight, "12 cells are not closer than 8: %.2f vs %.2f",
+		twelve, eight);
+
+	wlr_fx_warp_destroy(warp);
+}
+
 int main(void) {
 	test_at_rest();
 	test_set_geometry();
@@ -208,6 +293,7 @@ int main(void) {
 	test_disturb();
 	test_clock();
 	test_springs();
+	test_mesh_resolution();
 
 	if (failures > 0) {
 		fprintf(stderr, "%d failure(s)\n", failures);
