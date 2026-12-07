@@ -13,11 +13,11 @@
  * centre on both axes: outside a radius of 32 with the circle's distance
  * (27^2 + 27^2 > 32^2), inside the sixth power (2 * (27/32)^6 < 1).
  *
- * Both renderers draw it. The rounded gradient is the one shape left circular
- * everywhere: the Vulkan gradient pipeline is already at the sixteen vertex
- * attributes the spec guarantees, so it has no slot for the exponent, and the
- * GLES2 gradient program is told the circle's on purpose, to keep the two
- * renderers drawing the same picture.
+ * Both renderers draw it, and the rounded *gradient* draws it too: a window's
+ * frame is a ring of gradient rects, and a ring that ends on a circle while the
+ * window's mask ends on a squircle comes away from the edge at the corner. The
+ * check is the cheapest one there is — the same two stops, so the same colour,
+ * and the two frames have to be the same picture.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +43,34 @@ static uint32_t *render_with(struct render_fixture *fx, float squircle) {
 	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fx->scene->tree, SIZE,
 		SIZE, (float[4]) { 1.0f, 0.0f, 1.0f, 1.0f });
 	wlr_scene_rect_set_corner_radius(rect, RADIUS);
+	wlr_scene_set_corner_squircle(fx->scene, squircle);
+	return render_fixture_frame(fx);
+}
+
+/* The same box and radius as render_with(), filled with a gradient that has the
+ * solid's colour at both ends: a gradient rect is drawn by another program (and
+ * another pipeline), and it has to round its corners the same way */
+static uint32_t *render_gradient_with(struct render_fixture *fx, float squircle) {
+	wlr_scene_rect_create(&fx->scene->tree, SIZE, SIZE,
+		(float[4]) { 0x10 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f, 1.0f });
+
+	const float colors[] = {
+		1.0f, 0.0f, 1.0f, 1.0f,
+		1.0f, 0.0f, 1.0f, 1.0f,
+	};
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.angle = 0.0f,
+		.range = { .x = 0, .y = 0, .width = SIZE, .height = SIZE },
+		.origin = { 0.5f, 0.5f },
+		.blend = true,
+		.colors_size = 2,
+		.colors = colors,
+	};
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fx->scene->tree, SIZE,
+		SIZE, (float[4]) { 1.0f, 0.0f, 1.0f, 1.0f });
+	wlr_scene_rect_set_corner_radius(rect, RADIUS);
+	wlr_scene_rect_set_gradient(rect, &gradient);
 	wlr_scene_set_corner_squircle(fx->scene, squircle);
 	return render_fixture_frame(fx);
 }
@@ -102,12 +130,50 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "squircle: (0,0) is filled at the sixth power too\n");
 		checks_ok = false;
 	}
+	// The gradient, at the same exponent and with the same colour at both
+	// stops: every pixel has to be the solid's, corner included
+	struct render_fixture gradient;
+	if (!render_fixture_init(&gradient, SIZE, SIZE)) {
+		return 77;
+	}
+	uint32_t *grad_frame = render_gradient_with(&gradient, 6.0f);
+	if (grad_frame == NULL) {
+		fprintf(stderr, "squircle: cannot render the gradient\n");
+		return 1;
+	}
+	int worst = 0, worst_x = 0, worst_y = 0;
+	for (int y = 0; y < SIZE; y++) {
+		for (int x = 0; x < SIZE; x++) {
+			uint32_t a = render_frame_pixel(sq_frame, SIZE, x, y);
+			uint32_t b = render_frame_pixel(grad_frame, SIZE, x, y);
+			int diff = abs((int)render_frame_red(a) - (int)render_frame_red(b));
+			diff = diff > abs((int)render_frame_green(a) - (int)render_frame_green(b))
+				? diff : abs((int)render_frame_green(a) - (int)render_frame_green(b));
+			diff = diff > abs((int)render_frame_blue(a) - (int)render_frame_blue(b))
+				? diff : abs((int)render_frame_blue(a) - (int)render_frame_blue(b));
+			if (diff > worst) {
+				worst = diff;
+				worst_x = x;
+				worst_y = y;
+			}
+		}
+	}
+	if (worst > 2) {
+		fprintf(stderr, "squircle: the gradient's corner is not the solid's:"
+			" %d at (%d,%d) (a gradient that stays circular disagrees at"
+			" the corner)\n", worst, worst_x, worst_y);
+		checks_ok = false;
+	}
+	free(grad_frame);
+	render_fixture_fini(&gradient);
+
 	free(sq_frame);
 	render_fixture_fini(&squircled);
 
 	if (!checks_ok) {
 		return 1;
 	}
-	printf("squircle: the corner follows the exponent, the box keeps its radius\n");
+	printf("squircle: the corner follows the exponent, the box keeps its radius,"
+		" and a gradient rounds it the same way\n");
 	return 0;
 }

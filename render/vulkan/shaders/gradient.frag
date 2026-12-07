@@ -133,11 +133,10 @@ void main() {
 	}
 
 	// The same rounding and cutout quad.frag applies, so a gradient border is
-	// rounded like a solid one
-	// The gradient pipeline has no slot for the corner's shape (it is at the
-	// sixteen vertex attributes the spec guarantees), so a rounded gradient is
-	// always a circle — and the GLES2 gradient program is told the same, so the
-	// two renderers keep drawing the same picture.
+	// rounded like a solid one — including the shape of the corner, which rides
+	// in the free half of the origin vec4 (the pipeline is at the sixteen vertex
+	// attributes the spec guarantees, so there is no attribute to give it)
+	float squircle = max(grad_origin.w, 2.0);
 	float quad_alpha = fx_corner_alpha(
 		fx_box.zw - 1.0,
 		fx_box.xy + 0.5,
@@ -146,7 +145,7 @@ void main() {
 		fx_radii.y,
 		fx_radii.z,
 		fx_radii.w,
-		2.0
+		squircle
 	);
 
 	float clip_alpha = 1.0;
@@ -159,7 +158,7 @@ void main() {
 			fx_clip_radii.y,
 			fx_clip_radii.z,
 			fx_clip_radii.w,
-			2.0
+			squircle
 		);
 	}
 
