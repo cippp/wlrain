@@ -1,0 +1,336 @@
+/*
+ * A window's frame drawn through a warp model, with the window's content next
+ * to it.
+ *
+ * The frame is a rounded rect with the window's box cut out of it — the ring a
+ * window wears — and the content is a plain rounded rect inside that hole. Both
+ * are drawn through one model: the frame's place in the model's space is a
+ * couple of pixels up and left of the window's, so the same patch bends the
+ * window, the frame around it and everything the frame is drawn from.
+ *
+ * What the test watches is the seam between the two: the frame's inner edge and
+ * the window's edge have to be the same edge, at rest and in the middle of a
+ * drag. Before the rects took a model, the frame stayed where it was while the
+ * window slid out of it, and the backdrop showed in the gap — the artifact a
+ * drag of a tiled window left behind.
+ *
+ * Every state is a scene of its own, built and drawn once: a fixture renders
+ * the scene's damage, and a test that reads one picture wants the whole of it,
+ * not what a frame after another frame happened to touch.
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <wlr/render/pass.h>
+#include <wlr/types/fx/warp.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/util/box.h>
+
+#include "render_fixture.h"
+
+#define SIZE 256
+#define WINDOW 192
+#define BORDER 2
+#define RADIUS 12
+
+// The window's box, and the frame's: the window's grown by the border
+#define WX 32
+#define WY 32
+#define FX (WX - BORDER)
+#define FY (WY - BORDER)
+
+#define BASE_R 25
+#define BASE_G 40
+#define BASE_B 90
+
+static bool checks_ok = true;
+
+static bool is_backdrop(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) == BASE_R && render_frame_green(px) == BASE_G &&
+		render_frame_blue(px) == BASE_B;
+}
+
+static bool is_frame(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) > 200 && render_frame_green(px) > 200 &&
+		render_frame_blue(px) > 200;
+}
+
+static bool is_window(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_green(px) > 150 && render_frame_red(px) < 120 &&
+		render_frame_blue(px) < 120;
+}
+
+static void expect(const char *what, bool ok) {
+	if (!ok) {
+		fprintf(stderr, "warp rect: %s\n", what);
+		checks_ok = false;
+	}
+}
+
+/* The gap of one row's seam: how much backdrop the frame's inner edge and the
+ * window's content left between them, for the left edge and the right one. The
+ * scan starts past the corners, which are round: there the frame and the window
+ * part by design. */
+static void row_seams(const uint32_t *frame, int y, int *worst) {
+	int left = WX + WINDOW / 2;
+	while (left > 0 && is_window(frame, left - 1, y)) {
+		left--;
+	}
+	int right = WX + WINDOW / 2;
+	while (right < SIZE - 1 && is_window(frame, right + 1, y)) {
+		right++;
+	}
+	if (!is_window(frame, left, y) || !is_window(frame, right, y)) {
+		return;
+	}
+
+	int inner = left - 1;
+	while (inner >= 0 && !is_frame(frame, inner, y)) {
+		inner--;
+	}
+	if (inner >= 0 && left - inner - 1 > *worst) {
+		*worst = left - inner - 1;
+	}
+	inner = right + 1;
+	while (inner < SIZE && !is_frame(frame, inner, y)) {
+		inner++;
+	}
+	if (inner < SIZE && inner - right - 1 > *worst) {
+		*worst = inner - right - 1;
+	}
+}
+
+static void column_seams(const uint32_t *frame, int x, int *worst) {
+	int top = WY + WINDOW / 2;
+	while (top > 0 && is_window(frame, x, top - 1)) {
+		top--;
+	}
+	int bottom = WY + WINDOW / 2;
+	while (bottom < SIZE - 1 && is_window(frame, x, bottom + 1)) {
+		bottom++;
+	}
+	if (!is_window(frame, x, top) || !is_window(frame, x, bottom)) {
+		return;
+	}
+
+	int inner = top - 1;
+	while (inner >= 0 && !is_frame(frame, x, inner)) {
+		inner--;
+	}
+	if (inner >= 0 && top - inner - 1 > *worst) {
+		*worst = top - inner - 1;
+	}
+	inner = bottom + 1;
+	while (inner < SIZE && !is_frame(frame, x, inner)) {
+		inner++;
+	}
+	if (inner < SIZE && inner - bottom - 1 > *worst) {
+		*worst = inner - bottom - 1;
+	}
+}
+
+/* The worst gap along the seam of all four sides, in the straight parts of
+ * them: the corners are round, so there the frame and the window part */
+static int worst_gap(const uint32_t *frame) {
+	int worst = 0;
+	for (int y = WY + RADIUS + 2; y < WY + WINDOW - RADIUS - 2; y++) {
+		row_seams(frame, y, &worst);
+	}
+	for (int x = WX + RADIUS + 2; x < WX + WINDOW - RADIUS - 2; x++) {
+		column_seams(frame, x, &worst);
+	}
+	return worst;
+}
+
+/* The box one thing covers in a picture */
+static void content_box(const uint32_t *frame, bool want_frame, int box[4]) {
+	box[0] = box[1] = SIZE;
+	box[2] = box[3] = -1;
+	for (int y = 0; y < SIZE; y++) {
+		for (int x = 0; x < SIZE; x++) {
+			bool here = want_frame ? is_frame(frame, x, y) : is_window(frame, x, y);
+			if (!here) {
+				continue;
+			}
+			box[0] = x < box[0] ? x : box[0];
+			box[1] = y < box[1] ? y : box[1];
+			box[2] = x > box[2] ? x : box[2];
+			box[3] = y > box[3] ? y : box[3];
+		}
+	}
+}
+
+static bool same_box(const int a[4], const int b[4], int slack) {
+	for (int i = 0; i < 4; i++) {
+		if (abs(a[i] - b[i]) > slack) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* How many pixels of one thing moved between two pictures: what says the model
+ * reached it at all */
+static int moved_pixels(const uint32_t *a, const uint32_t *b, bool want_frame) {
+	int moved = 0;
+	for (int y = 0; y < SIZE; y++) {
+		for (int x = 0; x < SIZE; x++) {
+			bool before = want_frame ? is_frame(a, x, y) : is_window(a, x, y);
+			bool after = want_frame ? is_frame(b, x, y) : is_window(b, x, y);
+			if (before != after) {
+				moved++;
+			}
+		}
+	}
+	return moved;
+}
+
+enum state {
+	// Both rects as their boxes: the picture the warp has to match at rest
+	STATE_PLAIN,
+	// Both through a model that has not moved
+	STATE_REST,
+	// Both through a model mid-drag
+	STATE_DRAGGED,
+	// Both through a model that has settled after the drag
+	STATE_SETTLED,
+};
+
+/* One scene, drawn once: the window and its frame through a model, or as their
+ * boxes. The fixture renders the damage, so a state that wants a whole picture
+ * gets a scene that has only ever been drawn once. */
+static uint32_t *build(enum state state) {
+	struct render_fixture fixture;
+	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+		return NULL;
+	}
+
+	uint32_t *picture = NULL;
+	struct wlr_fx_warp *warp = NULL;
+
+	wlr_scene_rect_create(&fixture.scene->tree, SIZE, SIZE,
+		(float[4]){BASE_R / 255.0f, BASE_G / 255.0f, BASE_B / 255.0f, 1.0f});
+
+	struct wlr_scene_rect *window = wlr_scene_rect_create(
+		&fixture.scene->tree, WINDOW, WINDOW, (float[4]){0.2f, 0.8f, 0.2f, 1.0f});
+	assert(window != NULL);
+	wlr_scene_node_set_position(&window->node, WX, WY);
+	wlr_scene_rect_set_corner_radius(window, RADIUS);
+
+	struct wlr_scene_rect *frame = wlr_scene_rect_create(
+		&fixture.scene->tree, WINDOW + 2 * BORDER, WINDOW + 2 * BORDER,
+		(float[4]){1.0f, 1.0f, 1.0f, 1.0f});
+	assert(frame != NULL);
+	wlr_scene_node_set_position(&frame->node, FX, FY);
+	wlr_scene_rect_set_corner_radius(frame, RADIUS + BORDER);
+	wlr_scene_rect_set_clipped_region(frame, (struct clipped_region){
+		.area = {BORDER, BORDER, WINDOW, WINDOW},
+		.corners = {RADIUS, RADIUS, RADIUS, RADIUS},
+	});
+
+	if (state != STATE_PLAIN) {
+		warp = wlr_fx_warp_create(0, 0, WINDOW, WINDOW);
+		assert(warp != NULL);
+		// The frame sits a border up and left of the window in the model's space
+		wlr_scene_rect_set_warp(window, warp, 0, 0);
+		wlr_scene_rect_set_warp(frame, warp, -BORDER, -BORDER);
+
+		if (state != STATE_REST) {
+			wlr_fx_warp_grab(warp, WINDOW / 2.0, WINDOW / 2.0);
+			wlr_fx_warp_move(warp, WINDOW / 2.0 + 16, WINDOW / 2.0);
+			// No refresh: a scene drawn for the first time is drawn whole, and
+			// the refresh is the damage between one frame and the next
+			for (int t = 0; t < 96; t += 16) {
+				if (!wlr_fx_warp_step(warp, 16)) {
+					break;
+				}
+			}
+		}
+		if (state == STATE_SETTLED) {
+			wlr_fx_warp_release(warp);
+			for (int t = 0; t < 4000; t += 16) {
+				if (!wlr_fx_warp_step(warp, 16)) {
+					break;
+				}
+			}
+			if (wlr_fx_warp_is_active(warp)) {
+				expect("the warp does not settle", false);
+			}
+		}
+	}
+
+	picture = render_fixture_frame(&fixture);
+	assert(picture != NULL);
+
+	wlr_scene_rect_set_warp(window, NULL, 0, 0);
+	wlr_scene_rect_set_warp(frame, NULL, 0, 0);
+	wlr_fx_warp_destroy(warp);
+	render_fixture_fini(&fixture);
+	return picture;
+}
+
+int main(int argc, char **argv) {
+	(void) argc;
+	(void) argv;
+
+	uint32_t *plain = build(STATE_PLAIN);
+	uint32_t *rest = build(STATE_REST);
+	uint32_t *dragged = build(STATE_DRAGGED);
+	uint32_t *settled = build(STATE_SETTLED);
+	assert(plain != NULL && rest != NULL && dragged != NULL && settled != NULL);
+
+	expect("the frame does not meet the window at rest", worst_gap(plain) <= 1);
+	expect("the frame is not drawn round the window",
+		is_frame(plain, FX + 1, FY + (WINDOW + 2 * BORDER) / 2) &&
+		// The corners are round, so the corner of the frame's box is the backdrop
+		is_backdrop(plain, FX, FY) && is_backdrop(plain, FX + 1, FY + 1));
+
+	// A model that has not moved draws the boxes: the same picture
+	expect("the warp at rest is not the plain picture", worst_gap(rest) <= 1);
+	expect("the frame moved while the warp was at rest",
+		moved_pixels(plain, rest, true) == 0);
+	expect("the window moved while the warp was at rest",
+		moved_pixels(plain, rest, false) == 0);
+
+	// A drag of the window's middle: the patch follows and the window bulges,
+	// and the frame has to bulge with it
+	expect("the drag did not move the frame at all",
+		moved_pixels(rest, dragged, true) > 8);
+	expect("the drag did not move the window at all",
+		moved_pixels(rest, dragged, false) > 8);
+	expect("the backdrop shows between the frame and the window",
+		worst_gap(dragged) <= 1);
+
+	// The springs settle both back onto their boxes. The last step of a settling
+	// model leaves it a fraction of a pixel short, so the boxes are what has to
+	// match — the compositor drops the model at that moment and draws the node
+	// as its box again (see wet's warp_drop())
+	int rest_frame_box[4], settled_frame_box[4];
+	int rest_window_box[4], settled_window_box[4];
+	content_box(rest, true, rest_frame_box);
+	content_box(settled, true, settled_frame_box);
+	content_box(rest, false, rest_window_box);
+	content_box(settled, false, settled_window_box);
+	expect("the frame did not settle on its box",
+		worst_gap(settled) <= 1 &&
+		same_box(rest_frame_box, settled_frame_box, 1));
+	expect("the window did not settle on its box",
+		same_box(rest_window_box, settled_window_box, 1));
+
+	free(plain);
+	free(rest);
+	free(dragged);
+	free(settled);
+
+	if (!checks_ok) {
+		return 1;
+	}
+	printf("warp rect: the frame bends with the window and settles on its box\n");
+	return 0;
+}

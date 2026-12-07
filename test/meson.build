@@ -462,6 +462,19 @@ test(
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
 
+# The rects' half: a window's frame is a rounded rect with the window cut out of
+# it, and it is drawn through the same model as the window, so the two keep the
+# same seam while the window moves
+warp_rect_exe = executable(
+	'test-warp-rect',
+	'test_warp_rect.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('warp_rect', warp_rect_exe, suite: 'gpu')
+
 vignette_exe = executable(
 	'test-vignette',
 	'test_vignette.c',

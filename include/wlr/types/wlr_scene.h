@@ -213,6 +213,13 @@ struct wlr_scene_rect {
 	bool has_gradient;
 	struct fx_gradient gradient;
 	float gradient_colors[FX_GRADIENT_MAX_COLORS * 4];
+
+	// The warp it is drawn through, if any (see wlr_scene_rect_set_warp()), where
+	// the rect sits in that warp's space, and the bounds it covered on the last
+	// frame, for the refresh's damage
+	struct wlr_fx_warp *warp;
+	int warp_x, warp_y;
+	struct wlr_box warp_damage;
 };
 
 /**
@@ -728,6 +735,32 @@ void wlr_scene_rect_set_vignette(struct wlr_scene_rect *rect,
  */
 void wlr_scene_rect_set_clipped_region(struct wlr_scene_rect *rect,
 	struct clipped_region clipped_region);
+
+/**
+ * Draw the rect through `warp`, a Bezier patch, instead of as its box: the
+ * corners, the cutout, the vignette and the gradient are measured on the box as
+ * it was, so they travel with the rect instead of staying where it used to be.
+ * This is what keeps a window's frame on its window while the window wobbles.
+ * Pass NULL to draw the plain box again (and `x`, `y` 0).
+ *
+ * (x, y) is where the rect's top-left sits in the warp's own space — the
+ * coordinates the model's geometry was given — so one model over a window draws
+ * the window's body, its frame a pixel around it and its bar above it, all
+ * bending together. The point is passed rather than the geometry shifted, so the
+ * same model serves every node of the window and nothing has to be kept in step
+ * beyond the model itself.
+ *
+ * The model may be re-evaluated in place: call wlr_scene_rect_warp_refresh()
+ * after changing it, or the pixels it left behind stay on screen.
+ */
+void wlr_scene_rect_set_warp(struct wlr_scene_rect *rect,
+	struct wlr_fx_warp *warp, int x, int y);
+
+/**
+ * Re-read the warp after its model has moved: damages where the rect was and
+ * where it is now. Does nothing for a rect without a warp.
+ */
+void wlr_scene_rect_warp_refresh(struct wlr_scene_rect *rect);
 
 /**
  * Add a node blurring what is already drawn below it. A scene with a 0 blur

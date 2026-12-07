@@ -8,6 +8,7 @@
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/render/wlr_texture.h>
 #include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_damage_ring.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/box.h>
@@ -78,6 +79,10 @@ bool render_fixture_init_scaled(struct render_fixture *fx, int width, int height
 	}
 
 	fx->scene_output = wlr_scene_output_create(fx->scene, fx->output);
+	// The first frame is the whole output: the nodes a test adds after this are
+	// damaged as they arrive, but what is already there (and the part of the
+	// output nothing covers) has to be drawn once
+	wlr_damage_ring_add_whole(&fx->scene_output->damage_ring);
 	if (fx->scene_output == NULL) {
 		return false;
 	}

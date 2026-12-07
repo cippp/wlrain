@@ -38,6 +38,9 @@
 static void invalidate_blur_nodes(struct wlr_scene *scene);
 
 static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
+
+// Defined below, with the warp's mesh: the node's bounding box needs it before
+static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
 static bool rect_fill_is_black(const struct wlr_scene_rect *rect);
 
@@ -160,6 +163,13 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			.width = scene_rect->width,
 			.height = scene_rect->height,
 		};
+		// A deformed rect can reach past its box, like a deformed buffer: the
+		// bulge is drawn outside the box's quad, so it is part of what the node
+		// covers (bounds are in the rect's own pixels, like the model)
+		if (scene_rect->warp != NULL && wlr_fx_warp_is_active(scene_rect->warp)) {
+			struct wlr_box warp_box = scene_rect_warp_bounds(scene_rect);
+			wlr_box_bounds(&rect_box, &rect_box, &warp_box);
+		}
 		wlr_box_bounds(box, box, &rect_box);
 		break;
 	case WLR_SCENE_NODE_BLUR:;
@@ -545,6 +555,14 @@ static void scene_node_opaque_region_unclipped(struct wlr_scene_node *node,
 		if (!fx_vignette_is_empty(scene_rect->vignette)) {
 			return;
 		}
+		// A deformed rect does not cover its box: the patch pulls it inside
+		// itself and lets its edges out, so the box as a whole occludes nothing
+		// (it used to, and the backdrop under a wobbling window was skipped
+		// while the window was drawn somewhere else — a black band where the
+		// node used to be)
+		if (scene_rect->warp != NULL) {
+			return;
+		}
 
 		pixman_region32_fini(opaque);
 		pixman_region32_init_rect(opaque, x, y, width, height);
@@ -570,6 +588,11 @@ static void scene_node_opaque_region_unclipped(struct wlr_scene_node *node,
 		}
 
 		if (scene_buffer->opacity != 1) {
+			return;
+		}
+
+		// A deformed buffer is not its box either (see the rect's warp above)
+		if (scene_buffer->warp != NULL) {
 			return;
 		}
 
@@ -2226,6 +2249,52 @@ void wlr_scene_buffer_warp_refresh(struct wlr_scene_buffer *scene_buffer) {
 	scene_buffer->warp_damage = box;
 }
 
+void wlr_scene_rect_set_warp(struct wlr_scene_rect *scene_rect,
+		struct wlr_fx_warp *warp, int x, int y) {
+	if (scene_rect->warp == warp && (warp == NULL ||
+			(scene_rect->warp_x == x && scene_rect->warp_y == y))) {
+		return;
+	}
+
+	scene_rect->warp = warp;
+	scene_rect->warp_x = warp != NULL ? x : 0;
+	scene_rect->warp_y = warp != NULL ? y : 0;
+	scene_rect->warp_damage = warp != NULL ? scene_rect_warp_bounds(scene_rect) :
+		(struct wlr_box){0};
+	scene_node_invalidate_bounding_box(&scene_rect->node);
+	scene_node_update(&scene_rect->node, NULL);
+}
+
+void wlr_scene_rect_warp_refresh(struct wlr_scene_rect *scene_rect) {
+	if (scene_rect->warp == NULL) {
+		return;
+	}
+
+	// The model has moved since the last frame: the pixels that were under the
+	// patch and are not any more have to be redrawn, so the damage is both the
+	// old and the new bounds
+	struct wlr_box box = scene_rect_warp_bounds(scene_rect);
+	int x, y;
+	if (!wlr_scene_node_coords(&scene_rect->node, &x, &y)) {
+		scene_rect->warp_damage = box;
+		return;
+	}
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	struct wlr_box old = scene_rect->warp_damage;
+	old.x += x;
+	old.y += y;
+	pixman_region32_union_rect(&damage, &damage, old.x, old.y, old.width, old.height);
+	pixman_region32_union_rect(&damage, &damage, box.x + x, box.y + y,
+		box.width, box.height);
+
+	scene_node_invalidate_bounding_box(&scene_rect->node);
+	scene_node_update(&scene_rect->node, &damage);
+
+	scene_rect->warp_damage = box;
+}
+
 void wlr_scene_buffer_set_color_filter(struct wlr_scene_buffer *scene_buffer,
 		const struct fx_color_filter *filter) {
 	struct fx_color_filter value = filter != NULL ? *filter : FX_COLOR_FILTER_NONE;
@@ -2558,33 +2627,27 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 #define WARP_MESH_CELLS 8
 #define WARP_MESH_VERTICES (WARP_MESH_CELLS * WARP_MESH_CELLS * 6)
 
-static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
-		struct wlr_texture *texture, struct wlr_fx_mesh_vertex *verts,
-		struct wlr_fx_mesh *mesh) {
-	int width = scene_buffer->dst_width, height = scene_buffer->dst_height;
+// The warp's patch as a triangle list: a grid of cells, each two triangles, with
+// the patch's own positions and the point of the undeformed box each vertex came
+// from as its uv. Positions are 0..1 of the box, which is the space the pass's
+// quad uses, so the node's scale and position are already in the projection; the
+// uv is 0..1 of the box as well, and what draws the mesh maps it: a buffer to its
+// texture coordinates, a rect to the shapes it measures (see quad_round.frag).
+// Returns the vertex count, which is WARP_MESH_VERTICES, or 0 for a box with no
+// area.
+static size_t scene_warp_mesh_faces(struct wlr_fx_warp *warp, int width,
+		int height, struct wlr_fx_mesh_vertex *verts) {
 	if (width <= 0 || height <= 0) {
-		// No explicit destination size: the buffer's own is the box, as in
-		// the node's bounding box
-		width = scene_buffer->buffer_width;
-		height = scene_buffer->buffer_height;
-		wlr_output_transform_coords(scene_buffer->transform, &width, &height);
-	}
-	if (width <= 0 || height <= 0 || texture->width <= 0 || texture->height <= 0) {
-		return false;
+		return 0;
 	}
 
-	// The model works in the buffer's own pixels; the destination box is where
-	// those pixels land
-	struct wlr_fbox src = scene_buffer->src_box;
-	if (wlr_fbox_empty(&src)) {
-		src = (struct wlr_fbox){0, 0, texture->width, texture->height};
-	}
-
+	// The model works in the box's own pixels; the box is where those pixels
+	// land
 	double points[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
 	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
 		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
 			double x = 0.0, y = 0.0;
-			wlr_fx_warp_evaluate(scene_buffer->warp, (double)i / WARP_MESH_CELLS,
+			wlr_fx_warp_evaluate(warp, (double)i / WARP_MESH_CELLS,
 				(double)j / WARP_MESH_CELLS, &x, &y);
 			points[j * (WARP_MESH_CELLS + 1) + i][0] = x / width;
 			points[j * (WARP_MESH_CELLS + 1) + i][1] = y / height;
@@ -2612,8 +2675,130 @@ static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
 					verts[n++] = (struct wlr_fx_mesh_vertex){
 						.x = points[v][0],
 						.y = points[v][1],
-						.u = (src.x + cell_u[ci] * src.width) / texture->width,
-						.v = (src.y + cell_v[cj] * src.height) / texture->height,
+						.u = cell_u[ci],
+						.v = cell_v[cj],
+					};
+				}
+			}
+		}
+	}
+
+	return n;
+}
+
+static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
+		struct wlr_texture *texture, struct wlr_fx_mesh_vertex *verts,
+		struct wlr_fx_mesh *mesh) {
+	int width = scene_buffer->dst_width, height = scene_buffer->dst_height;
+	if (width <= 0 || height <= 0) {
+		// No explicit destination size: the buffer's own is the box, as in
+		// the node's bounding box
+		width = scene_buffer->buffer_width;
+		height = scene_buffer->buffer_height;
+		wlr_output_transform_coords(scene_buffer->transform, &width, &height);
+	}
+	if (texture->width <= 0 || texture->height <= 0) {
+		return false;
+	}
+
+	size_t n = scene_warp_mesh_faces(scene_buffer->warp, width, height, verts);
+	if (n == 0) {
+		return false;
+	}
+
+	// The mesh's uv is 0..1 of the destination box; the texture's coordinates
+	// are 0..1 of the whole texture, and the source box may be a part of it
+	struct wlr_fbox src = scene_buffer->src_box;
+	if (wlr_fbox_empty(&src)) {
+		src = (struct wlr_fbox){0, 0, texture->width, texture->height};
+	}
+	for (size_t i = 0; i < n; i++) {
+		verts[i].u = (src.x + verts[i].u * src.width) / texture->width;
+		verts[i].v = (src.y + verts[i].v * src.height) / texture->height;
+	}
+
+	*mesh = (struct wlr_fx_mesh){.vertices = verts, .len = n};
+	return true;
+}
+
+// The rect's own grid pushed through the model, in the rect's pixels: the nodes
+// the mesh is made of, and what the bounds are measured on. The rect covers its
+// grid's hull, which is what the damage has to include — the model's own hull is
+// in the model's space and says nothing about where this rect ended up.
+static void scene_rect_warp_nodes(struct wlr_scene_rect *scene_rect,
+		double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2]) {
+	int width = scene_rect->width, height = scene_rect->height;
+	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
+		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
+			double u = (double)i / WARP_MESH_CELLS, v = (double)j / WARP_MESH_CELLS;
+			double px = scene_rect->warp_x + u * width;
+			double py = scene_rect->warp_y + v * height;
+			double x = 0.0, y = 0.0;
+			wlr_fx_warp_evaluate_at(scene_rect->warp, px, py, &x, &y);
+			nodes[j * (WARP_MESH_CELLS + 1) + i][0] = x - scene_rect->warp_x;
+			nodes[j * (WARP_MESH_CELLS + 1) + i][1] = y - scene_rect->warp_y;
+		}
+	}
+}
+
+// The box a warped rect covers: the hull of its deformed corner grid
+static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) {
+	if (scene_rect->warp == NULL) {
+		return (struct wlr_box){0, 0, scene_rect->width, scene_rect->height};
+	}
+
+	double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
+	scene_rect_warp_nodes(scene_rect, nodes);
+
+	double left = nodes[0][0], top = nodes[0][1];
+	double right = left, bottom = top;
+	for (int i = 1; i < (WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1); i++) {
+		left = fmin(left, nodes[i][0]);
+		top = fmin(top, nodes[i][1]);
+		right = fmax(right, nodes[i][0]);
+		bottom = fmax(bottom, nodes[i][1]);
+	}
+
+	// A Whole pixel more, for the antialiased edge of the deformation
+	int x0 = (int)floor(left) - 1, y0 = (int)floor(top) - 1;
+	int x1 = (int)ceil(right) + 1, y1 = (int)ceil(bottom) + 1;
+	return (struct wlr_box){.x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0};
+}
+
+static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
+		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
+	int width = scene_rect->width, height = scene_rect->height;
+	if (scene_rect->warp == NULL || width <= 0 || height <= 0) {
+		return false;
+	}
+
+	double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
+	scene_rect_warp_nodes(scene_rect, nodes);
+
+	size_t n = 0;
+	for (int j = 0; j < WARP_MESH_CELLS; j++) {
+		for (int i = 0; i < WARP_MESH_CELLS; i++) {
+			int idx[4] = {
+				j * (WARP_MESH_CELLS + 1) + i,
+				j * (WARP_MESH_CELLS + 1) + i + 1,
+				(j + 1) * (WARP_MESH_CELLS + 1) + i,
+				(j + 1) * (WARP_MESH_CELLS + 1) + i + 1,
+			};
+			// The uv is the rect's own box, 0..1 of it: that is the space its
+			// corners, its cutout, its vignette and its gradient are measured in
+			double cell_u[2] = {(double)i / WARP_MESH_CELLS, (double)(i + 1) / WARP_MESH_CELLS};
+			double cell_v[2] = {(double)j / WARP_MESH_CELLS, (double)(j + 1) / WARP_MESH_CELLS};
+			int tris[2][3] = {{0, 1, 2}, {1, 3, 2}};
+			for (int t = 0; t < 2; t++) {
+				for (int k = 0; k < 3; k++) {
+					int v = idx[tris[t][k]];
+					int ci = (tris[t][k] == 0 || tris[t][k] == 2) ? 0 : 1;
+					int cj = (tris[t][k] < 2) ? 0 : 1;
+					verts[n++] = (struct wlr_fx_mesh_vertex){
+						.x = nodes[v][0] / width,
+						.y = nodes[v][1] / height,
+						.u = cell_u[ci],
+						.v = cell_v[cj],
 					};
 				}
 			}
@@ -2689,6 +2874,19 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			rect_options.clipped_region = fx.clipped_region;
 			rect_options.squircle = fx.squircle;
 			rect_options.vignette = scene_rect->vignette;
+		}
+
+		/* A warped rect is drawn through the patch's triangles: the frame of a
+		 * window that wobbles has to move with it, or the content and the frame
+		 * come apart in the middle of a drag. As with a buffer, a rotated output
+		 * is left alone (the mesh is built in the rect's own pixels). */
+		struct wlr_fx_mesh_vertex rect_warp_vertices[WARP_MESH_VERTICES];
+		struct wlr_fx_mesh rect_warp_mesh = {0};
+		if (scene_rect->warp != NULL &&
+				data->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
+				scene_rect_warp_mesh(scene_rect, rect_warp_vertices,
+					&rect_warp_mesh)) {
+			rect_options.mesh = &rect_warp_mesh;
 		}
 		wlr_render_pass_add_rect(data->render_pass, &rect_options);
 		break;
