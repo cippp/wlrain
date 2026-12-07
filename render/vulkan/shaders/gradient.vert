@@ -27,7 +27,7 @@ layout(location = 0) in vec4 inst_rect;
 layout(location = 1) in vec4 inst_grad_params;
 // The range the gradient is drawn in, in output pixels
 layout(location = 2) in vec4 inst_grad_range;
-// origin.x, origin.y, box.x, box.y (the rect's origin, in output pixels)
+// origin.x, origin.y, the pass's space, the corner's exponent
 layout(location = 3) in vec4 inst_grad_origin;
 // The stops, premultiplied
 layout(location = 4) in vec4 inst_color0;
