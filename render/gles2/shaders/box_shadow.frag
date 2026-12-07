@@ -38,24 +38,38 @@ vec2 erf(vec2 x) {
     return s - s / (x * x);
 }
 
+// The arc of one corner, `delta` inside the corner band, for the superellipse
+// the window's mask is (`squircle`, 2 is a circle). The shadow's silhouette has
+// to bend where the window bends: a circle here leaves the diagonal's corner
+// outside the mask, the window cuts the shadow along its own edge there, and the
+// corner reads as a straight cut at 45 degrees. `n = 2` keeps the circle exactly
+// — the same expression as before, not the general one evaluated there
+float cornerArc(float corner, float delta, float n) {
+    if (corner <= 0.0 || n <= 2.0) {
+        return sqrt(max(0.0, corner * corner - delta * delta));
+    }
+    float t = clamp(abs(delta) / corner, 0.0, 1.0);
+    return corner * pow(max(0.0, 1.0 - pow(t, n)), 1.0 / n);
+}
+
 // How far the box reaches along x at height y: the straight edge, grown by the
 // arc of that side's corner once y is inside the corner band. y is the height
 // of the sample row, so its sign says which row of corners it belongs to.
 float roundedBoxShadowCurve(float y, float half_size_x, float half_size_y,
-        float corner) {
+        float corner, float n) {
     float delta = min(half_size_y - corner - abs(y), 0.0);
-    return half_size_x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    return half_size_x - corner + cornerArc(corner, delta, n);
 }
 
 // return the blurred mask along the x dimension
 float roundedBoxShadowX(float x, float y, float sigma, float extent,
-        vec2 halfSize, vec4 corners) {
+        vec2 halfSize, vec4 corners, float n) {
     // y < 0 is above the centre (scene coordinates grow downwards)
     vec2 side = y < 0.0
         ? vec2(corners.x, corners.y)   /* top left, top right */
         : vec2(corners.z, corners.w);  /* bottom left, bottom right */
-    float left = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.x);
-    float right = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.y);
+    float left = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.x, n);
+    float right = roundedBoxShadowCurve(y, halfSize.x, halfSize.y, side.y, n);
     vec2 edges = clamp(vec2(x - left, x + right), -extent, extent);
     vec2 integral = 0.5 + 0.5 * erf(edges * (sqrt(0.5) / sigma));
     return integral.y - integral.x;
@@ -63,7 +77,7 @@ float roundedBoxShadowX(float x, float y, float sigma, float extent,
 
 // return the mask for the shadow of a box from lower to upper
 float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma,
-        vec4 corners) {
+        vec4 corners, float n) {
     // Center everything to make the math easier
     vec2 center = (lower + upper) * 0.5;
     vec2 halfSize = (upper - lower) * 0.5;
@@ -84,7 +98,7 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma,
         // The row is at height point.y - y, and its own corner decides how far
         // the box reaches on each side there
         value += roundedBoxShadowX(point.x, point.y - y, sigma, extent,
-            halfSize, corners) * gaussian(y, sigma) * step;
+            halfSize, corners, n) * gaussian(y, sigma) * step;
         y += step;
     }
 
@@ -105,8 +119,9 @@ float get_dist(vec2 q, float radius, float exponent);
 // which misplaced the cutout). Unlike the shared corner_alpha(), a zero
 // radius still carves a square hole, and the corner that a radius belongs to
 // is not swapped top to bottom.
-// The cutout is a circle for now: the shadow's mask predates the exponent and
-// is the one place that does not take the scene's (see corner_alpha.frag).
+// The cutout takes the scene's exponent, like the silhouette above it: the hole
+// that is cut is the window's own mask, and a circle cut out of a squircle's
+// shadow would leave a rim of shadow inside the window's corner.
 float shadow_cutout_alpha(vec2 frag_pos) {
     vec2 relative_pos = frag_pos - clip_position;
 
@@ -146,7 +161,7 @@ void main() {
             position + size - blur_sigma,
             scene_pos, blur_sigma * 0.5,
             vec4(radius_top_left, radius_top_right,
-                radius_bottom_left, radius_bottom_right));
+                radius_bottom_left, radius_bottom_right), squircle);
 
     // The pass blends with (GL_ONE, GL_ONE_MINUS_SRC_ALPHA): the rgb has to
     // be premultiplied by the alpha, otherwise the shadow paints its full

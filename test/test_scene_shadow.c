@@ -87,6 +87,79 @@ static void check_one_rounded(struct wlr_scene_shadow *shadow,
 	free(frame);
 }
 
+/* Where the shadow's own corner ends, measured on the 45 degrees ray out of that
+ * corner's centre. The silhouette is the window's mask, a superellipse of the
+ * scene's exponent, so along that ray it reaches `radius * 2^(1/2 - 1/n)`: 16 for
+ * the circle, 19.7 for n = 5. The blurred shadow crosses half of its own density
+ * there — half the samples are inside the mask, half outside — which is what the
+ * scan looks for. A circle silhouette, what both shaders drew until the exponent
+ * reached them, puts the n = 5 crossing at 16 instead: that is the corner cut
+ * along a straight line at 45 degrees seen on screen. */
+static double diagonal_crossing(struct render_fixture *fx,
+		struct wlr_scene_shadow *shadow, float squircle) {
+	wlr_scene_set_corner_squircle(fx->scene, squircle);
+	wlr_scene_shadow_set_corner_radii(shadow,
+		corner_radii_new(RADIUS, RADIUS, RADIUS, RADIUS));
+	uint32_t *frame = render_fixture_frame(fx);
+	assert(frame != NULL);
+
+	// The shadow is the node's box inset by sigma, and its corners are the
+	// node's radii: that box's top-right corner centre is the ray's origin
+	double cx = BOX_X + BOX_SIZE - SIGMA - RADIUS, cy = BOX_Y + SIGMA + RADIUS;
+	const double k = 0.70710678;
+	#define AT(d) (int)(cx + (d) * k + 0.5), (int)(cy - (d) * k + 0.5)
+	double inside = render_frame_green(
+		render_frame_pixel(frame, SIZE, AT(8)));
+	double outside = render_frame_green(
+		render_frame_pixel(frame, SIZE, AT(30)));
+	double half = (inside + outside) / 2.0;
+
+	double crossing = -1.0;
+	for (double d = 9.0; d <= 28.0; d += 0.25) {
+		if (render_frame_green(render_frame_pixel(frame, SIZE, AT(d))) >=
+				half) {
+			crossing = d;
+			break;
+		}
+	}
+	#undef AT
+	free(frame);
+	return crossing;
+}
+
+static void check_squircle(void) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, SIZE, SIZE)) {
+		return;
+	}
+	wlr_scene_rect_create(&fx.scene->tree, SIZE, SIZE,
+		(const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(&fx.scene->tree,
+		BOX_SIZE, BOX_SIZE, 0, SIGMA, (const float[4]){0.0f, 0.0f, 0.0f, 1.0f});
+	assert(shadow != NULL);
+	wlr_scene_node_set_position(&shadow->node, BOX_X, BOX_Y);
+
+	// The circle first: it is what `n = 2` has to stay, to the pixel
+	double circle = diagonal_crossing(&fx, shadow, 2.0f);
+	if (circle < 14.0 || circle > 18.0) {
+		fprintf(stderr, "scene_shadow: the circle's corner ends at %.2f, not 16"
+			"\n", circle);
+		checks_ok = false;
+	}
+
+	// Then the superellipse: 16 * 2^(1/2 - 1/5) is 19.7
+	double squircle = diagonal_crossing(&fx, shadow, 5.0f);
+	if (squircle < 18.0 || squircle > 21.5) {
+		fprintf(stderr, "scene_shadow: the squircle's corner ends at %.2f,"
+			" not 19.7 (a circle silhouette answers %.2f)\n", squircle,
+			circle);
+		checks_ok = false;
+	}
+
+	wlr_scene_set_corner_squircle(fx.scene, 2.0f);
+	render_fixture_fini(&fx);
+}
+
 int main(void) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, SIZE, SIZE)) {
@@ -113,11 +186,14 @@ int main(void) {
 
 	render_fixture_fini(&fx);
 
+	check_squircle();
+
 	if (!checks_ok) {
 		fprintf(stderr, "scene_shadow: FAILED\n");
 		return 1;
 	}
 
-	printf("scene_shadow: a corner radius moves the shadow to that corner only\n");
+	printf("scene_shadow: a corner radius moves the shadow to that corner only,"
+		" and the corner follows the squircle exponent\n");
 	return 0;
 }
