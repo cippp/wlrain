@@ -31,7 +31,12 @@ float get_dist(vec2 q, float radius, float exponent) {
 
 // Note: Returns 0.0 if outside, 1.0 if inside the bounds. The is_cutout parameter
 // reverses this, 0.0 inside cutout and 1.0 for outside cutout.
-float corner_alpha(vec2 size, vec2 position, bool is_cutout,
+//
+// `frag_pos` is where this fragment sits in the space the shape is measured in:
+// the framebuffer for everything drawn as its box's quad, and the box before
+// the warp for a mesh, whose triangles carry the point they came from in
+// their uv (see quad_round.frag and the mesh path in pass.c).
+float corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 		float radius_tl, float radius_tr, float radius_bl, float radius_br,
 		float exponent) {
 	if (radius_tl <= 0.0
@@ -41,7 +46,7 @@ float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 		return 1.0;
 	}
 
-	vec2 relative_pos = (gl_FragCoord.xy - position);
+	vec2 relative_pos = (frag_pos - position);
 
 	if (relative_pos.x < 0.0 || relative_pos.y < 0.0
 			|| relative_pos.x > size.x || relative_pos.y > size.y) {

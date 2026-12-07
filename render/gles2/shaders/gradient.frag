@@ -109,8 +109,11 @@ vec4 gradient_conic(vec2 uv) {
 	return gradient_color_from_factor(factor);
 }
 
-vec4 gradient_fill(void) {
-	vec2 uv = (gl_FragCoord.xy - gradient_uv_offset) * gradient_uv_scale;
+/* `frag_pos` is the fragment's place in the space the gradient is measured
+ * in: the framebuffer for a quad, and the box before the warp for a mesh
+ * (quad_round.frag passes that). */
+vec4 gradient_fill(vec2 frag_pos) {
+	vec2 uv = (frag_pos - gradient_uv_offset) * gradient_uv_scale;
 	float angle = radians(gradient_angle);
 	if (gradient_kind == GRADIENT_LINEAR) {
 		return gradient_linear(uv, angle);

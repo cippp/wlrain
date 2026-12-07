@@ -910,6 +910,9 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.quad_round.proj = glGetUniformLocation(prog, "proj");
 	renderer->shaders.quad_round.color = glGetUniformLocation(prog, "color");
 	renderer->shaders.quad_round.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.quad_round.uv_attrib = glGetAttribLocation(prog, "uv");
+	renderer->shaders.quad_round.mesh_space =
+		glGetUniformLocation(prog, "mesh_space");
 	get_fx_corners_locations(&renderer->shaders.quad_round.corners, prog);
 
 	renderer->shaders.quad_round_gradient.program = prog =
@@ -920,6 +923,9 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	}
 	renderer->shaders.quad_round_gradient.proj = glGetUniformLocation(prog, "proj");
 	renderer->shaders.quad_round_gradient.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.quad_round_gradient.uv_attrib = glGetAttribLocation(prog, "uv");
+	renderer->shaders.quad_round_gradient.mesh_space =
+		glGetUniformLocation(prog, "mesh_space");
 	get_gradient_locations(&renderer->shaders.quad_round_gradient.gradient, prog);
 	get_fx_corners_locations(&renderer->shaders.quad_round_gradient.corners, prog);
 

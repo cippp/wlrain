@@ -78,6 +78,14 @@ struct wlr_box wlr_fx_warp_bounds(const struct wlr_fx_warp *warp);
 void wlr_fx_warp_evaluate(const struct wlr_fx_warp *warp, float u, float v,
 		double *x, double *y);
 
+/* The deformed position of the point at (x, y) of the geometry's space, which
+ * may be outside the geometry: a window's frame and its bar sit around the box
+ * the model was laid over, and they have to bend with the window they belong to.
+ * The patch extends past its own box smoothly, which is what lets one model draw
+ * a frame a pixel outside the window and a bar above it. */
+void wlr_fx_warp_evaluate_at(const struct wlr_fx_warp *warp, double x, double y,
+		double *out_x, double *out_y);
+
 /* The friction and the spring constant, in the range the constants above
  * describe. Both are the caller's: they are config, not the model's. */
 void wlr_fx_warp_set_springs(struct wlr_fx_warp *warp, float friction,

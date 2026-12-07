@@ -37,7 +37,7 @@ uniform float clip_radius_top_right;
 uniform float clip_radius_bottom_left;
 uniform float clip_radius_bottom_right;
 
-float corner_alpha(vec2 size, vec2 position, bool is_cutout,
+float corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 		float radius_tl, float radius_tr, float radius_bl, float radius_br,
 		float exponent);
 
@@ -45,6 +45,7 @@ void main() {
 	float quad_corner_alpha = corner_alpha(
 		size - 1.0,
 		position + 0.5,
+		gl_FragCoord.xy,
 		false,
 		radius_top_left,
 		radius_top_right,
@@ -56,6 +57,7 @@ void main() {
 	float clip_corner_alpha = corner_alpha(
 		clip_size - 1.0,
 		clip_position + 0.5,
+		gl_FragCoord.xy,
 		true,
 		clip_radius_top_left,
 		clip_radius_top_right,

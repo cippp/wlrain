@@ -20,6 +20,9 @@ precision mediump float;
 #endif
 
 varying vec2 v_texcoord;
+// The box-space point this fragment came from, when the rect is drawn as a mesh
+// (see the uniform below)
+varying vec2 v_uv;
 uniform vec4 color;
 
 uniform vec2 size;
@@ -36,6 +39,13 @@ uniform float radius_bottom_right;
 // centre (see fx_vignette). Strength 0 is off.
 uniform vec3 vignette;
 
+// True when the rect is drawn through a mesh (a warp): the triangles carry the
+// point they came from in their uv, and every shape here — the corners, the
+// cutout, the vignette, the gradient — is measured in the box as it was, not in
+// the framebuffer the deformed triangles land in. That is what keeps a deformed
+// inner radius round instead of letting the hole stay where the box was.
+uniform bool mesh_space;
+
 uniform vec2 clip_size;
 uniform vec2 clip_position;
 uniform float clip_radius_top_left;
@@ -48,9 +58,13 @@ float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 		float exponent);
 
 void main() {
+	// Where this fragment is in the space the shapes are measured in
+	vec2 frag_pos = mesh_space ? position + v_uv * size : gl_FragCoord.xy;
+
 	float quad_corner_alpha = corner_alpha(
 		size - 1.0,
 		position + 0.5,
+		frag_pos,
 		false,
 		radius_top_left,
 		radius_top_right,
@@ -63,6 +77,7 @@ void main() {
 	float clip_corner_alpha = corner_alpha(
 		clip_size - 1.0,
 		clip_position + 0.5,
+		frag_pos,
 		true,
 		clip_radius_top_left,
 		clip_radius_top_right,
@@ -75,7 +90,7 @@ void main() {
 	// alpha mask over whatever the fill produced. Only the gradient program
 	// links gradient.frag (see quad.frag).
 #ifdef GRADIENT_FILL
-	vec4 fill = gradient_fill();
+	vec4 fill = gradient_fill(frag_pos);
 #else
 	vec4 fill = color;
 #endif
@@ -85,7 +100,7 @@ void main() {
 	// inner, so strength 1 with both at 0 dims the whole box evenly.
 	if (vignette.x > 0.0) {
 		vec2 half_size = max(size * 0.5, vec2(1.0));
-		vec2 q = (gl_FragCoord.xy - (position + half_size)) / half_size;
+		vec2 q = (frag_pos - (position + half_size)) / half_size;
 		float t = vignette.y < vignette.z
 			? smoothstep(vignette.y, vignette.z, length(q))
 			: step(vignette.y, length(q));

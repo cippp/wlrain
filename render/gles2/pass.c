@@ -238,6 +238,51 @@ static void set_fx_corners_uniforms(const struct wlr_gles2_fx_corners_locations 
 
 #define MESH_MAX_VERTICES 1024
 
+/* The triangles of a mesh, drawn as they are: interlaced x, y, u, v, one
+ * attribute pair each. The array holds one draw's worth, so a mesh bigger than
+ * it is drawn in pieces — a drag's grid is as fine as the mesh says, and a mesh
+ * past the array used to be dropped whole (the window vanished mid-drag
+ * instead of being drawn in pieces). Stepping by the whole array would skip the
+ * vertices the modulo took off, and the triangles between two pieces would not
+ * be drawn; a piece therefore ends on a triangle. */
+static void draw_mesh(GLint pos_attrib, GLint uv_attrib,
+		const struct wlr_fx_mesh *mesh) {
+	GLfloat verts[MESH_MAX_VERTICES * 4];
+	glEnableVertexAttribArray(pos_attrib);
+	if (uv_attrib >= 0) {
+		glEnableVertexAttribArray(uv_attrib);
+	}
+	for (size_t first = 0; first < mesh->len;) {
+		size_t count = mesh->len - first;
+		if (count > MESH_MAX_VERTICES) {
+			count = MESH_MAX_VERTICES;
+		}
+		count -= count % 3;
+		if (count == 0) {
+			break;
+		}
+		for (size_t i = 0; i < count; i++) {
+			const struct wlr_fx_mesh_vertex *v = &mesh->vertices[first + i];
+			verts[i * 4 + 0] = v->x;
+			verts[i * 4 + 1] = v->y;
+			verts[i * 4 + 2] = v->u;
+			verts[i * 4 + 3] = v->v;
+		}
+		glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE,
+			4 * sizeof(GLfloat), verts);
+		if (uv_attrib >= 0) {
+			glVertexAttribPointer(uv_attrib, 2, GL_FLOAT, GL_FALSE,
+				4 * sizeof(GLfloat), verts + 2);
+		}
+		glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
+		first += count;
+	}
+	if (uv_attrib >= 0) {
+		glDisableVertexAttribArray(uv_attrib);
+	}
+	glDisableVertexAttribArray(pos_attrib);
+}
+
 /* A texture drawn as the triangles of `options->mesh` instead of its box's quad.
  * The projection is the one the quad path sets up for the box, so the mesh's
  * positions (0..1 of the box) land where the buffer is; the texture coordinates
@@ -284,41 +329,7 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 
-	// Interlaced x, y, u, v: one array, two attributes. The array holds one
-	// draw's worth, so a mesh bigger than it is drawn in pieces: a drag's grid is
-	// as fine as the mesh says, and a mesh past the array used to be dropped
-	// whole — the window vanished mid-drag instead of being drawn in pieces
-	GLfloat verts[MESH_MAX_VERTICES * 4];
-	glEnableVertexAttribArray(shader->pos_attrib);
-	glEnableVertexAttribArray(shader->uv_attrib);
-	for (size_t first = 0; first < mesh->len;) {
-		size_t count = mesh->len - first;
-		if (count > MESH_MAX_VERTICES) {
-			count = MESH_MAX_VERTICES;
-		}
-		// A piece ends on a triangle and the next one starts where this one
-		// ended: stepping by the whole array would skip the vertices the modulo
-		// took off, and the triangles between two pieces would not be drawn
-		count -= count % 3;
-		if (count == 0) {
-			break;
-		}
-		for (size_t i = 0; i < count; i++) {
-			const struct wlr_fx_mesh_vertex *v = &mesh->vertices[first + i];
-			verts[i * 4 + 0] = v->x;
-			verts[i * 4 + 1] = v->y;
-			verts[i * 4 + 2] = v->u;
-			verts[i * 4 + 3] = v->v;
-		}
-		glVertexAttribPointer(shader->pos_attrib, 2, GL_FLOAT, GL_FALSE,
-			4 * sizeof(GLfloat), verts);
-		glVertexAttribPointer(shader->uv_attrib, 2, GL_FLOAT, GL_FALSE,
-			4 * sizeof(GLfloat), verts + 2);
-		glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
-		first += count;
-	}
-	glDisableVertexAttribArray(shader->pos_attrib);
-	glDisableVertexAttribArray(shader->uv_attrib);
+	draw_mesh(shader->pos_attrib, shader->uv_attrib, mesh);
 
 	glBindTexture(GL_TEXTURE_2D, 0);
 	pop_gles2_debug(renderer);
@@ -477,6 +488,78 @@ static void set_gradient_uniforms(struct wlr_gles2_gradient_locations *locs,
 	glUniform1i(locs->blend, gradient->blend ? 1 : 0);
 }
 
+/* A rect drawn as the triangles of `options->mesh` instead of its box's quad:
+ * a warp. The mesh's uv is the box-space point each vertex came from, which is
+ * what quad_round.frag measures the corners, the cutout, the vignette and the
+ * gradient on — a deformed ring keeps its hole where the window is, not where
+ * the box used to be. The clip region is the scissor here, once per rectangle
+ * of it: a mesh is not a quad and cannot be cut into the region's rectangles. */
+static void render_pass_add_rect_mesh_(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_rect_options *options,
+		const struct wlr_gles2_fx_options *fx) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+	struct wlr_buffer *wlr_buffer = pass->buffer->buffer;
+	const struct wlr_fx_mesh *mesh = options->mesh;
+	struct wlr_box box;
+	wlr_render_rect_options_get_box(options, wlr_buffer, &box);
+
+	bool gradient = options->gradient != NULL &&
+		options->gradient->colors != NULL && options->gradient->colors_size > 0;
+	bool fx_active = wlr_gles2_fx_active(fx);
+
+	GLint pos_attrib, uv_attrib;
+	push_gles2_debug(renderer);
+	if (fx_active) {
+		struct wlr_gles2_quad_round_shader *shader = gradient
+			? &renderer->shaders.quad_round_gradient
+			: &renderer->shaders.quad_round;
+		glUseProgram(shader->program);
+		setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+		set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+		if (gradient) {
+			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
+		} else {
+			glUniform4f(shader->color, options->color.r, options->color.g,
+				options->color.b, options->color.a);
+		}
+		set_fx_corners_uniforms(&shader->corners, &box, fx);
+		glUniform1i(shader->mesh_space, 1);
+		pos_attrib = shader->pos_attrib;
+		uv_attrib = shader->uv_attrib;
+	} else {
+		// Nothing to round or cut out: the plain program draws the triangles,
+		// and its uv is unused
+		if (gradient) {
+			struct wlr_gles2_quad_shader *shader =
+				&renderer->shaders.quad_gradient;
+			glUseProgram(shader->program);
+			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
+			pos_attrib = shader->pos_attrib;
+		} else {
+			struct wlr_gles2_quad_shader *shader =
+				&renderer->shaders.quad;
+			glUseProgram(shader->program);
+			setup_blending(options->color.a == 1.0
+				? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+			glUniform4f(shader->color, options->color.r, options->color.g,
+				options->color.b, options->color.a);
+			pos_attrib = shader->pos_attrib;
+		}
+		uv_attrib = -1;
+	}
+
+	// The clip region is not applied, as in the texture's mesh path: a mesh is
+	// not a quad and cannot be cut into the region's rectangles, and the scene
+	// damages the whole hull of the deformed rect on every refresh anyway (see
+	// scene_rect_warp_bounds())
+	draw_mesh(pos_attrib, uv_attrib, mesh);
+
+	pop_gles2_debug(renderer);
+}
+
 static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_rect_options *options,
 		const struct wlr_gles2_fx_options *fx) {
@@ -493,6 +576,11 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 	// empty array.
 	bool gradient = options->gradient != NULL && options->gradient->colors != NULL &&
 		options->gradient->colors_size > 0;
+
+	if (!wlr_fx_mesh_is_empty(options->mesh)) {
+		render_pass_add_rect_mesh_(wlr_pass, options, fx);
+		return;
+	}
 
 	push_gles2_debug(renderer);
 	if (gradient) {
@@ -512,6 +600,9 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 			 * its origin vec4, see gradient.frag) */
 			glUniform1f(shader->corners.squircle,
 				fx->squircle > 2.0f ? fx->squircle : 2.0f);
+			// This program is the mesh path's too, and the quad measures on
+			// the framebuffer
+			glUniform1i(shader->mesh_space, 0);
 			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
 			render(&box, options->clip, shader->pos_attrib);
 		} else {
@@ -535,6 +626,9 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 		glUniform4f(renderer->shaders.quad_round.color,
 			color->r, color->g, color->b, color->a);
 		set_fx_corners_uniforms(&renderer->shaders.quad_round.corners, &box, fx);
+		// The quad path measures its shapes on the framebuffer (see
+		// quad_round.frag); the program is the same one the mesh path uses
+		glUniform1i(renderer->shaders.quad_round.mesh_space, 0);
 		render(&box, options->clip, renderer->shaders.quad_round.pos_attrib);
 	} else {
 		enum wlr_render_blend_mode blend_mode =

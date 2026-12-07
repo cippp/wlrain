@@ -194,6 +194,13 @@ struct wlr_render_rect_options {
 	 * is off and leaves the color alone. The box is the rect's, so a vignette
 	 * over the whole screen is a fullscreen rect. */
 	struct fx_vignette vignette;
+	/* The triangles the rect is drawn with, instead of its box's quad: a warp's
+	 * mesh. Unlike the texture's, the rect's uv is not a texture coordinate but
+	 * the point of the box the vertex came from — the corners, the cutout, the
+	 * vignette and the gradient are measured on the box the rect was, so they
+	 * travel with it instead of staying where the quad used to be. NULL (the
+	 * default) is the quad. */
+	const struct wlr_fx_mesh *mesh;
 };
 
 /**
