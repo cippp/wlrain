@@ -2711,6 +2711,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 				.corners = blur_fx.corners,
 				.clipped_region = blur_fx.clipped_region,
+				// The corner's shape travels with its radius, or a
+				// squircle window gets a circular blur under it
+				.squircle = blur_fx.squircle,
 			},
 			.blur_data = &data->output->scene->blur_data,
 			.blur_strength = scene_blur->strength,

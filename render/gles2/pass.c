@@ -979,6 +979,10 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 				struct wlr_gles2_fx_options fx = {
 					.corners = options->base.corners,
 					.clipped_region = options->base.clipped_region,
+					// The exponent comes with the corners: a blurred sheet
+					// with round corners and a squircle window leaves a
+					// crescent of sharp backdrop at each corner
+					.squircle = options->base.squircle,
 					.color_filter = FX_COLOR_FILTER_NONE,
 					.clip_box = options->base.dst_box,
 				};
