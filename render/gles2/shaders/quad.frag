@@ -11,7 +11,7 @@ void main() {
 #ifdef GRADIENT_FILL
 	// The gradient program links gradient.frag, which defines this and provides
 	// gradient_fill(); the plain program is compiled without either.
-	gl_FragColor = gradient_fill();
+	gl_FragColor = gradient_fill(gl_FragCoord.xy);
 #else
 	gl_FragColor = color;
 #endif

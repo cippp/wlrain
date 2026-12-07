@@ -400,6 +400,13 @@ struct wlr_box wlr_fx_warp_bounds(const struct wlr_fx_warp *warp) {
 	};
 }
 
+void wlr_fx_warp_evaluate_at(const struct wlr_fx_warp *warp, double x, double y,
+		double *out_x, double *out_y) {
+	double u = (x - warp->x) / (double)warp->width;
+	double v = (y - warp->y) / (double)warp->height;
+	wlr_fx_warp_evaluate(warp, (float)u, (float)v, out_x, out_y);
+}
+
 void wlr_fx_warp_evaluate(const struct wlr_fx_warp *warp, float u, float v,
 		double *x, double *y) {
 	double cu[WARP_GRID], cv[WARP_GRID];

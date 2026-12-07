@@ -117,6 +117,10 @@ struct wlr_gles2_quad_round_shader {
 	GLint proj;
 	GLint color;
 	GLint pos_attrib;
+	/* The mesh path (a warp): the triangles' uv, and the uniform that tells the
+	 * fragment shader to measure its shapes in the box they came from */
+	GLint uv_attrib;
+	GLint mesh_space;
 	struct wlr_gles2_gradient_locations gradient;
 	struct wlr_gles2_fx_corners_locations corners;
 };
