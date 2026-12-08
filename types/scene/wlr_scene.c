@@ -478,9 +478,33 @@ static struct scene_node_clip *scene_node_get_clip(struct wlr_scene_node *node) 
 
 // Cuts `region`, which is in scene coordinates, by the clip of the node and of
 // every ancestor of it.
+// Whether the node is drawn as a mesh, past its own box (see the warp setters)
+static bool scene_node_has_warp(struct wlr_scene_node *node) {
+	switch (node->type) {
+	case WLR_SCENE_NODE_RECT:;
+		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
+		return scene_rect->warp != NULL && wlr_fx_warp_is_active(scene_rect->warp);
+	case WLR_SCENE_NODE_BUFFER:;
+		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
+		return scene_buffer->warp != NULL &&
+			wlr_fx_warp_is_active(scene_buffer->warp);
+	default:
+		return false;
+	}
+}
+
 static void scene_node_apply_clip(struct wlr_scene_node *node,
 		pixman_region32_t *region) {
 	pixman_region32_t clip;
+
+	// A warped node is drawn as the shape its model makes, outside its own box:
+	// its own clip is a mask in the box's space, which the shader still applies,
+	// so intersecting what it covers with it would cut the deformation away — a
+	// ring mid-drag came out as a sliver of its box. The clips above it are what
+	// still bound it
+	if (node != NULL && scene_node_has_warp(node)) {
+		node = node->parent != NULL ? &node->parent->node : NULL;
+	}
 
 	for (; node != NULL; node = node->parent != NULL ? &node->parent->node : NULL) {
 		struct scene_node_clip *node_clip = scene_node_get_clip(node);
