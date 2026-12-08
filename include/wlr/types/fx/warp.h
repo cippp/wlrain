@@ -47,6 +47,12 @@ void wlr_fx_warp_destroy(struct wlr_fx_warp *warp);
 void wlr_fx_warp_set_geometry(struct wlr_fx_warp *warp, int x, int y,
 		int width, int height);
 
+/* The window was resized while the model is on it: the field is laid out over
+ * the new box and the grabbed point stays under the pointer. A model left at the
+ * old size describes a box the window no longer has, and the mesh of a node drawn
+ * through it is stretched over the part of that box the node covers. */
+void wlr_fx_warp_resize(struct wlr_fx_warp *warp, int width, int height);
+
 /* The mouse is down on the window at (x, y), in the same coordinates as the
  * geometry: the nearest point becomes the one the pointer drags. */
 void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y);

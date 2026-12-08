@@ -78,6 +78,9 @@ struct wlr_fx_warp {
 	 * grab started: a click in the middle of a window drags it from there */
 	int anchor;
 	double grab_dx, grab_dy;
+	/* Where the pointer was, in the model's coordinates: the anchor follows it,
+	 * and a model laid out again over a resized box has to put it back there */
+	double pointer_x, pointer_y;
 	bool grabbed;
 	bool active;
 	/* The fraction of a tick that is waiting to be run (the clock's interval
@@ -274,6 +277,8 @@ void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y) {
 	reanchor(warp, warp->anchor);
 	warp->grab_dx = point->x - x;
 	warp->grab_dy = point->y - y;
+	warp->pointer_x = x;
+	warp->pointer_y = y;
 	warp->grabbed = true;
 
 	// A grab is a kick too: the points around the one the pointer took are
@@ -294,6 +299,26 @@ void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y) {
 	warp->active = true;
 }
 
+void wlr_fx_warp_resize(struct wlr_fx_warp *warp, int width, int height) {
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+	bool grabbed = warp->grabbed;
+	if (!grabbed) {
+		wlr_fx_warp_set_geometry(warp, warp->x, warp->y, width, height);
+		return;
+	}
+
+	// The field is the window's own pixels, so a window that is resized while it
+	// is being dragged leaves the model describing a box it no longer has — and
+	// a mesh that is 0..1 of the buffer is then stretched over the part of the
+	// old one it covers. The grab is let go for the layout and taken again at
+	// the pointer, which is where it was
+	warp->grabbed = false;
+	wlr_fx_warp_set_geometry(warp, warp->x, warp->y, width, height);
+	wlr_fx_warp_grab(warp, warp->pointer_x, warp->pointer_y);
+}
+
 void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y) {
 	if (!warp->grabbed) {
 		return;
@@ -301,6 +326,8 @@ void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y) {
 	struct warp_point *point = &warp->points[warp->anchor];
 	point->x = x + warp->grab_dx;
 	point->y = y + warp->grab_dy;
+	warp->pointer_x = x;
+	warp->pointer_y = y;
 	warp->active = true;
 }
 
