@@ -46,6 +46,10 @@
 #define BASE_G 40
 #define BASE_B 90
 
+// The bar over the window: the one decoration that sits outside the model's box,
+// which is the window's own pixels
+#define TITLE 24
+
 static bool checks_ok = true;
 
 static bool is_backdrop(const uint32_t *frame, int x, int y) {
@@ -58,6 +62,12 @@ static bool is_frame(const uint32_t *frame, int x, int y) {
 	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
 	return render_frame_red(px) > 200 && render_frame_green(px) > 200 &&
 		render_frame_blue(px) > 200;
+}
+
+static bool is_bar(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) < 80 && render_frame_green(px) > 80 &&
+		render_frame_green(px) < 160 && render_frame_blue(px) > 200;
 }
 
 static bool is_window(const uint32_t *frame, int x, int y) {
@@ -148,6 +158,31 @@ static int worst_gap(const uint32_t *frame) {
 	return worst;
 }
 
+/* The bar's height in one column of the picture, and how much backdrop is left
+ * between the bar's bottom edge and the window's top one: a bar that does not go
+ * through the model keeps its box while the window moves, and one that goes
+ * through the wrong part of it is squeezed to a line */
+static void bar_column(const uint32_t *frame, int x, int *height, int *gap) {
+	int top = -1, bottom = -1;
+	for (int y = 0; y < SIZE; y++) {
+		if (!is_bar(frame, x, y)) {
+			continue;
+		}
+		top = top < 0 ? y : top;
+		bottom = y;
+	}
+	*height = top < 0 ? 0 : bottom - top + 1;
+	*gap = -1;
+	if (bottom < 0) {
+		return;
+	}
+	int y = bottom + 1;
+	while (y < SIZE && !is_window(frame, x, y) && !is_frame(frame, x, y)) {
+		y++;
+	}
+	*gap = y - bottom - 1;
+}
+
 /* The box one thing covers in a picture */
 static void content_box(const uint32_t *frame, bool want_frame, int box[4]) {
 	box[0] = box[1] = SIZE;
@@ -234,12 +269,20 @@ static uint32_t *build(enum state state) {
 		.corners = {RADIUS, RADIUS, RADIUS, RADIUS},
 	});
 
+	// The bar is above the window, outside the model's box: the same field, read
+	// past its own edge, is what keeps it glued to the window's top
+	struct wlr_scene_rect *bar = wlr_scene_rect_create(&fixture.scene->tree,
+		WINDOW + 2 * BORDER, TITLE, (float[4]){0.1f, 0.4f, 0.9f, 1.0f});
+	assert(bar != NULL);
+	wlr_scene_node_set_position(&bar->node, FX, FY - TITLE);
+
 	if (state != STATE_PLAIN) {
 		warp = wlr_fx_warp_create(0, 0, WINDOW, WINDOW);
 		assert(warp != NULL);
 		// The frame sits a border up and left of the window in the model's space
 		wlr_scene_rect_set_warp(window, warp, 0, 0);
 		wlr_scene_rect_set_warp(frame, warp, -BORDER, -BORDER);
+		wlr_scene_rect_set_warp(bar, warp, -BORDER, -BORDER - TITLE);
 
 		if (state != STATE_REST) {
 			wlr_fx_warp_grab(warp, WINDOW / 2.0, WINDOW / 2.0);
@@ -270,6 +313,7 @@ static uint32_t *build(enum state state) {
 
 	wlr_scene_rect_set_warp(window, NULL, 0, 0);
 	wlr_scene_rect_set_warp(frame, NULL, 0, 0);
+	wlr_scene_rect_set_warp(bar, NULL, 0, 0);
 	wlr_fx_warp_destroy(warp);
 	render_fixture_fini(&fixture);
 	return picture;
@@ -306,6 +350,21 @@ int main(int argc, char **argv) {
 		moved_pixels(rest, dragged, false) > 8);
 	expect("the backdrop shows between the frame and the window",
 		worst_gap(dragged) <= 1);
+
+	// The bar, which lives above the model's own box, read through the same field
+	int bar_height = 0, bar_gap = 0;
+	for (int y = 0; y < SIZE; y++) {
+		if (!is_bar(dragged, WX + WINDOW / 2, y)) {
+			continue;
+		}
+		bar_column(dragged, WX + WINDOW / 2, &bar_height, &bar_gap);
+		break;
+	}
+	expect("the bar is not drawn at all mid-drag", bar_height > 0);
+	// It stretches and squeezes with the window, but a bar read through the wrong
+	// part of the field comes out a line, not a bar
+	expect("the bar is squeezed by the warp", abs(bar_height - TITLE) <= TITLE / 2);
+	expect("the window came out from under its bar", bar_gap <= 1);
 
 	// The springs settle both back onto their boxes. The last step of a settling
 	// model leaves it a fraction of a pixel short, so the boxes are what has to

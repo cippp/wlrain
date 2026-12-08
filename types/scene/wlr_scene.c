@@ -41,6 +41,8 @@ static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
 
 // Defined below, with the warp's mesh: the node's bounding box needs it before
 static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
+static struct wlr_box scene_buffer_warp_bounds(
+	struct wlr_scene_buffer *scene_buffer);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
 static bool rect_fill_is_black(const struct wlr_scene_rect *rect);
 
@@ -152,7 +154,7 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 		// part of what the node covers (bounds are in the buffer's own pixels,
 		// like the model)
 		if (scene_buffer->warp != NULL && wlr_fx_warp_is_active(scene_buffer->warp)) {
-			struct wlr_box warp_box = wlr_fx_warp_bounds(scene_buffer->warp);
+			struct wlr_box warp_box = scene_buffer_warp_bounds(scene_buffer);
 			wlr_box_bounds(&buffer_box, &buffer_box, &warp_box);
 		}
 		wlr_box_bounds(box, box, &buffer_box);
@@ -916,10 +918,15 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 	pixman_region32_subtract(&node->visible, &node->visible, data->update_region);
 	pixman_region32_union(&node->visible, &node->visible, data->visible);
 
-	// A node an effect grows past is visible, and so damaged, over the grown
-	// box as well
+	// A node an effect grows past — an animation's blur, a warp's bulge — is
+	// visible, and so damaged, over the grown box as well. The warp is in the
+	// node's own pixels, hence the offset: everything downstream measures the
+	// node over its box, and the render clips to what it is visible over
 	struct wlr_box visible_box = box;
+	scene_node_get_bounding_box(node, &visible_box);
 	scene_node_grow_box_by_animation(node, &visible_box);
+	visible_box.x += lx;
+	visible_box.y += ly;
 	pixman_region32_intersect_rect(&node->visible, &node->visible,
 		visible_box.x, visible_box.y, visible_box.width, visible_box.height);
 
@@ -2210,11 +2217,28 @@ void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
 		return;
 	}
 
+	// The shape a deformed buffer was drawn as is past its box: the pixels it left
+	// there have to be damaged too, or they stay on the screen (see
+	// wlr_scene_rect_set_warp())
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	int dx = 0, dy = 0;
+	if (scene_buffer->warp != NULL && wlr_scene_node_coords(&scene_buffer->node, &dx, &dy)) {
+		struct wlr_box old = scene_buffer_warp_bounds(scene_buffer);
+		pixman_region32_union_rect(&damage, &damage, old.x + dx, old.y + dy,
+			old.width, old.height);
+	}
+
 	scene_buffer->warp = warp;
-	scene_buffer->warp_damage = warp != NULL ? wlr_fx_warp_bounds(warp) :
+	scene_buffer->warp_damage = warp != NULL ? scene_buffer_warp_bounds(scene_buffer) :
 		(struct wlr_box){0};
+	if (warp != NULL) {
+		struct wlr_box now = scene_buffer->warp_damage;
+		pixman_region32_union_rect(&damage, &damage, now.x + dx, now.y + dy,
+			now.width, now.height);
+	}
 	scene_node_invalidate_bounding_box(&scene_buffer->node);
-	scene_node_update(&scene_buffer->node, NULL);
+	scene_node_update(&scene_buffer->node, &damage);
 }
 
 void wlr_scene_buffer_warp_refresh(struct wlr_scene_buffer *scene_buffer) {
@@ -2224,8 +2248,9 @@ void wlr_scene_buffer_warp_refresh(struct wlr_scene_buffer *scene_buffer) {
 
 	// The model has moved since the last frame: the pixels that were under the
 	// patch and are not any more have to be redrawn, so the damage is both the
-	// old and the new bounds
-	struct wlr_box box = wlr_fx_warp_bounds(scene_buffer->warp);
+	// old and the new bounds, measured on the buffer's own grid — a buffer is a
+	// part of the model, so the model's own hull says nothing about where it went
+	struct wlr_box box = scene_buffer_warp_bounds(scene_buffer);
 	int x, y;
 	if (!wlr_scene_node_coords(&scene_buffer->node, &x, &y)) {
 		scene_buffer->warp_damage = box;
@@ -2256,13 +2281,31 @@ void wlr_scene_rect_set_warp(struct wlr_scene_rect *scene_rect,
 		return;
 	}
 
+	// The last frame drew the rect out where the model put it, which is past the
+	// rect's own box when the model bends it: the pixels of that shape are the
+	// ones left on the screen if only the box is damaged — the smear of a frame
+	// that was bent is what a window keeps after the drag
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	int dx = 0, dy = 0;
+	if (scene_rect->warp != NULL && wlr_scene_node_coords(&scene_rect->node, &dx, &dy)) {
+		struct wlr_box old = scene_rect_warp_bounds(scene_rect);
+		pixman_region32_union_rect(&damage, &damage, old.x + dx, old.y + dy,
+			old.width, old.height);
+	}
+
 	scene_rect->warp = warp;
 	scene_rect->warp_x = warp != NULL ? x : 0;
 	scene_rect->warp_y = warp != NULL ? y : 0;
 	scene_rect->warp_damage = warp != NULL ? scene_rect_warp_bounds(scene_rect) :
 		(struct wlr_box){0};
+	if (warp != NULL) {
+		struct wlr_box now = scene_rect->warp_damage;
+		pixman_region32_union_rect(&damage, &damage, now.x + dx, now.y + dy,
+			now.width, now.height);
+	}
 	scene_node_invalidate_bounding_box(&scene_rect->node);
-	scene_node_update(&scene_rect->node, NULL);
+	scene_node_update(&scene_rect->node, &damage);
 }
 
 void wlr_scene_rect_warp_refresh(struct wlr_scene_rect *scene_rect) {
@@ -2684,6 +2727,48 @@ static size_t scene_warp_mesh_faces(struct wlr_fx_warp *warp, int width,
 	}
 
 	return n;
+}
+
+// The box a deformed buffer covers, measured on the grid the mesh is built from
+// rather than on the model's control points: the field is a cubic read past its
+// own box for a node on the edge of it, and what it does there is not inside the
+// control points' hull. The damage has to be what is drawn, or a frame of the
+// stretch is left on the screen where nothing will repaint it.
+static struct wlr_box scene_buffer_warp_bounds(
+		struct wlr_scene_buffer *scene_buffer) {
+	int width = scene_buffer->dst_width, height = scene_buffer->dst_height;
+	if (width <= 0 || height <= 0) {
+		width = scene_buffer->buffer_width;
+		height = scene_buffer->buffer_height;
+		wlr_output_transform_coords(scene_buffer->transform, &width, &height);
+	}
+	if (scene_buffer->warp == NULL || width <= 0 || height <= 0) {
+		return (struct wlr_box){.width = width, .height = height};
+	}
+
+	double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
+	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
+		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
+			double x = 0.0, y = 0.0;
+			wlr_fx_warp_evaluate(scene_buffer->warp,
+				(double)i / WARP_MESH_CELLS, (double)j / WARP_MESH_CELLS, &x, &y);
+			if (i == 0 && j == 0) {
+				left = right = x;
+				top = bottom = y;
+				continue;
+			}
+			left = fmin(left, x);
+			top = fmin(top, y);
+			right = fmax(right, x);
+			bottom = fmax(bottom, y);
+		}
+	}
+
+	// A whole pixel more, for the antialiased edge of the deformation
+	int x0 = (int)floor(left) - 1, y0 = (int)floor(top) - 1;
+	int x1 = (int)ceil(right) + 1, y1 = (int)ceil(bottom) + 1;
+	return (struct wlr_box){.x = x0, .y = y0, .width = x1 - x0,
+		.height = y1 - y0};
 }
 
 static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,

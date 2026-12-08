@@ -283,6 +283,35 @@ static void draw_mesh(GLint pos_attrib, GLint uv_attrib,
 	glDisableVertexAttribArray(pos_attrib);
 }
 
+/* The mesh's triangles are the whole of what the node draws, so unlike a quad
+ * they cannot be split into the clip's rectangles: the scissor does the cutting
+ * and the triangles are drawn once per rectangle. That is what keeps the paint
+ * inside the damage, which matters for more than tidiness — a frame is drawn into
+ * one of the output's buffers, and a buffer that was written where nobody said it
+ * would be is a buffer with an old frame's pixels left in it when it is shown. */
+static void draw_mesh_clipped(GLint pos_attrib, GLint uv_attrib,
+		const struct wlr_fx_mesh *mesh, const pixman_region32_t *clip) {
+	if (clip == NULL) {
+		draw_mesh(pos_attrib, uv_attrib, mesh);
+		return;
+	}
+	int rects_len;
+	const pixman_box32_t *rects = pixman_region32_rectangles(clip, &rects_len);
+	if (rects_len == 0) {
+		return;
+	}
+	glEnable(GL_SCISSOR_TEST);
+	for (int i = 0; i < rects_len; i++) {
+		if (rects[i].x1 == rects[i].x2 || rects[i].y1 == rects[i].y2) {
+			continue;
+		}
+		glScissor(rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1,
+			rects[i].y2 - rects[i].y1);
+		draw_mesh(pos_attrib, uv_attrib, mesh);
+	}
+	glDisable(GL_SCISSOR_TEST);
+}
+
 /* A texture drawn as the triangles of `options->mesh` instead of its box's quad.
  * The projection is the one the quad path sets up for the box, so the mesh's
  * positions (0..1 of the box) land where the buffer is; the texture coordinates
@@ -329,7 +358,8 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 
-	draw_mesh(shader->pos_attrib, shader->uv_attrib, mesh);
+	draw_mesh_clipped(shader->pos_attrib, shader->uv_attrib, mesh,
+		options->clip);
 
 	glBindTexture(GL_TEXTURE_2D, 0);
 	pop_gles2_debug(renderer);
@@ -551,11 +581,10 @@ static void render_pass_add_rect_mesh_(struct wlr_render_pass *wlr_pass,
 		uv_attrib = -1;
 	}
 
-	// The clip region is not applied, as in the texture's mesh path: a mesh is
-	// not a quad and cannot be cut into the region's rectangles, and the scene
-	// damages the whole hull of the deformed rect on every refresh anyway (see
-	// scene_rect_warp_bounds())
-	draw_mesh(pos_attrib, uv_attrib, mesh);
+	// Cut by the scissor, rectangle by rectangle: the scene grows the node's
+	// visible region to the hull of the deformed rect, so the clip has the bulge
+	// in it and the paint stays inside the damage (see draw_mesh_clipped())
+	draw_mesh_clipped(pos_attrib, uv_attrib, mesh, options->clip);
 
 	pop_gles2_debug(renderer);
 }

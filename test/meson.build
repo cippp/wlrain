@@ -475,6 +475,19 @@ warp_rect_exe = executable(
 
 test('warp_rect', warp_rect_exe, suite: 'gpu')
 
+# ...and the damage: a compositor draws only what the scene reported, so a warped
+# rect whose paint reaches past its damage leaves the deformation of an older
+# frame on the screen
+warp_damage_exe = executable(
+	'test-warp-damage',
+	'test_warp_damage.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('warp_damage', warp_damage_exe, suite: 'gpu')
+
 vignette_exe = executable(
 	'test-vignette',
 	'test_vignette.c',
