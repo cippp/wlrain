@@ -269,6 +269,10 @@ struct wlr_gles2_renderer {
 			GLint proj;
 			GLint color;
 			GLint pos_attrib;
+			GLint uv_attrib;
+			// 1 when the shadow is drawn through a mesh: its uv is the box-space
+			// point, and the silhouette follows the shape (see box_shadow.frag)
+			GLint mesh_space;
 			GLint blur_sigma;
 			// The same per-corner radii and cutout uniforms as the other fx
 			// shaders, so the same lookup table describes it

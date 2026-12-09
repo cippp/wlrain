@@ -437,6 +437,101 @@ static int sheared_gradient_uses_box_space(void) {
 	return 0;
 }
 
+/* A box shadow is a shader over a box: its silhouette and its falloff are read
+ * at a point in the box. Drawn through a mesh those points come from the
+ * triangles, so a shadow cast by a window that wobbles bends with the window
+ * instead of staying under the box the window left. The shear here moves the
+ * top edge 32 px right: the top-left corner of the shape is no longer over the
+ * box's own top-left, so just left of it the sheared shadow has nothing to cast
+ * from, while the undeformed one is a few pixels from its edge and dark. */
+static int shadow_follows_the_mesh(void) {
+	const int BX = 96, BY = 96, SIDE = 64, SHEAR = 32;
+	const float sigma = 8.0f;
+	uint32_t *frames[2];
+
+	for (int mode = 0; mode < 2; mode++) {
+		struct render_fixture fixture;
+		if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+			return -1;
+		}
+		const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+			fixture.renderer, fixture.renderer->render_buffer_caps);
+		const struct wlr_drm_format *format =
+			wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+		struct wlr_buffer *buffer = format != NULL ?
+			wlr_allocator_create_buffer(fixture.allocator, SIZE, SIZE, format) : NULL;
+		if (buffer == NULL) {
+			render_fixture_fini(&fixture);
+			return -1;
+		}
+
+		struct wlr_render_pass *pass =
+			wlr_renderer_begin_buffer_pass(fixture.renderer, buffer, NULL);
+		assert(pass != NULL);
+		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+			.box = {0, 0, SIZE, SIZE},
+			.color = {BASE_R / 255.0f, BASE_G / 255.0f, BASE_B / 255.0f, 1.0f},
+		});
+
+		struct wlr_fx_mesh_vertex verts[6];
+		const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+		const int order[6] = {0, 1, 2, 1, 3, 2};
+		for (int i = 0; i < 6; i++) {
+			int c = order[i];
+			double x = corner[c][0], y = corner[c][1];
+			verts[i] = (struct wlr_fx_mesh_vertex){
+				.x = x + (mode == 1 && c < 2 ? (double)SHEAR / SIDE : 0),
+				.y = y,
+				.u = x,
+				.v = y,
+			};
+		}
+		struct wlr_fx_mesh mesh = { .vertices = verts, .len = 6 };
+
+		wlr_render_pass_add_box_shadow(pass, &(struct wlr_box_shadow_options){
+			.base = {
+				.box = {BX, BY, SIDE, SIDE},
+				.color = {0.0f, 0.0f, 0.0f, 1.0f},
+				.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+				.mesh = mode == 1 ? &mesh : NULL,
+			},
+			.blur_sigma = sigma,
+		});
+		assert(wlr_render_pass_submit(pass));
+
+		frames[mode] = render_fixture_read_buffer(&fixture, buffer, SIZE, SIZE);
+		wlr_buffer_drop(buffer);
+		render_fixture_fini(&fixture);
+		if (frames[mode] == NULL) {
+			free(frames[0]);
+			return -1;
+		}
+	}
+
+	// Just left of the box's top-left, inside the falloff of the undeformed
+	// shadow, and outside anything the sheared one can cast from
+	// A point 4 px inside the box's left edge at mid height: the undeformed
+	// shadow is already dark there, the sheared one has not reached it (its own
+	// left edge is 16 px further right at that height)
+	int quad_near = render_frame_red(
+		render_frame_pixel(frames[0], SIZE, BX + 4, BY + 32));
+	int mesh_near = render_frame_red(
+		render_frame_pixel(frames[1], SIZE, BX + 4, BY + 32));
+	// ...and 24 px in, low down where the shear has carried the edge: the
+	// sheared shadow is dark, the backdrop is what it replaced
+	int mesh_low = render_frame_red(
+		render_frame_pixel(frames[1], SIZE, BX + 24, BY + 48));
+
+	free(frames[0]);
+	free(frames[1]);
+	expect("the box casts its shadow at its own edge", quad_near < BASE_R - 1);
+	expect("a shadow drawn through a sheared mesh is not cast where the box was",
+		mesh_near >= BASE_R - 1);
+	expect("the sheared shadow is cast under the shape it belongs to",
+		mesh_low <= 6);
+	return 0;
+}
+
 static int bulge_outside_the_box(bool with_gradient) {
 	struct render_fixture fixture;
 	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
@@ -533,7 +628,7 @@ int main(int argc, char **argv) {
 	(void) argc;
 	(void) argv;
 
-	if (sheared_gradient_uses_box_space() < 0) {
+	if (shadow_follows_the_mesh() < 0 || sheared_gradient_uses_box_space() < 0) {
 		return 1;
 	}
 	if (bulge_outside_the_box(false) < 0 || bulge_outside_the_box(true) < 0) {

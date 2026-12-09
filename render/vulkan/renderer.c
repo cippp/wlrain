@@ -34,6 +34,7 @@
 #include "render/vulkan/shaders/gradient.vert.h"
 #include "render/vulkan/shaders/gradient.vert.fx_mesh.h"
 #include "render/vulkan/shaders/gradient.frag.fx_mesh.h"
+#include "render/vulkan/shaders/box_shadow.vert.fx_mesh.h"
 #include "render/vulkan/shaders/mesh.vert.h"
 #include "render/vulkan/shaders/gradient.frag.h"
 #include "render/vulkan/shaders/box_shadow.vert.h"
@@ -1324,6 +1325,7 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->fx_mesh_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_mesh_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_mesh_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->box_shadow_mesh_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_mesh_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
@@ -2204,6 +2206,47 @@ static const VkVertexInputAttributeDescription shadow_instance_vert_attrs[1 + SH
 	{ .location = 6, .binding = 0, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
 		.offset = sizeof(float) * 24 },
 };
+// A shadow drawn through a mesh: the triangles come from a per-vertex stream
+// (binding 0, the same layout as a texture mesh) and one instance's worth of
+// shadow record (binding 1). The record keeps its own layout - its first four
+// floats are the quad's rectangle, which the MESH vertex shader does not
+// declare - so the attributes sit one location up from the quad's, 2..7.
+static const VkVertexInputBindingDescription shadow_mesh_vert_bindings[2] = {
+	{
+		.binding = 0,
+		.stride = sizeof(float) * 4,
+		.inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+	},
+	{
+		.binding = 1,
+		.stride = sizeof(float) * WLR_VK_SHADOW_INSTANCE_FLOATS,
+		.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+	},
+};
+static const VkVertexInputAttributeDescription shadow_mesh_vert_attrs[2 + SHADOW_INSTANCE_ATTRS] = {
+	{ .location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 0 },
+	{ .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,
+		.offset = sizeof(float) * 2 },
+	{ .location = 2, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 0 },
+	{ .location = 3, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 4 },
+	{ .location = 4, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 8 },
+	{ .location = 5, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 12 },
+	{ .location = 6, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 16 },
+	{ .location = 7, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 24 },
+};
+static const VkPipelineVertexInputStateCreateInfo shadow_mesh_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 2,
+	.pVertexBindingDescriptions = shadow_mesh_vert_bindings,
+	.vertexAttributeDescriptionCount = 2 + SHADOW_INSTANCE_ATTRS,
+	.pVertexAttributeDescriptions = shadow_mesh_vert_attrs,
+};
+
 static const VkPipelineVertexInputStateCreateInfo shadow_instance_vert_input = {
 	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
 	.vertexBindingDescriptionCount = 1,
@@ -2314,8 +2357,10 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->rect_mesh ? (key->gradient ?
-			renderer->gradient_mesh_vert_module : renderer->fx_mesh_vert_module) :
+		.module = key->rect_mesh ? (key->box_shadow ?
+			renderer->box_shadow_mesh_vert_module :
+			key->gradient ? renderer->gradient_mesh_vert_module :
+			renderer->fx_mesh_vert_module) :
 			key->mesh ? renderer->mesh_vert_module :
 			key->gradient ? renderer->gradient_vert_module :
 			key->box_shadow ? renderer->box_shadow_vert_module :
@@ -2444,8 +2489,9 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->rect_mesh ? (key->gradient ?
-			&gradient_mesh_vert_input : &rect_mesh_vert_input) :
+		.pVertexInputState = key->rect_mesh ? (key->box_shadow ?
+			&shadow_mesh_vert_input :
+			key->gradient ? &gradient_mesh_vert_input : &rect_mesh_vert_input) :
 			key->mesh ? &mesh_vert_input :
 			key->gradient ? &gradient_instance_vert_input :
 			key->box_shadow ? &shadow_instance_vert_input :
@@ -2924,6 +2970,18 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 		&renderer->gradient_mesh_vert_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create the warped gradient vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(box_shadow_vert_fx_mesh_data),
+		.pCode = box_shadow_vert_fx_mesh_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL,
+		&renderer->box_shadow_mesh_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create the warped shadow vertex shader module", res);
 		return false;
 	}
 
