@@ -59,7 +59,13 @@ void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y);
 /* The point grabbed is now here. The rest of the grid follows through the
  * springs, which is where the wobble comes from. */
 void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y);
-/* Let go: the model keeps its velocity and settles on its own. */
+/* Let go: the point the pointer had stays the model's ground, and it travels back
+ * to its own place in the box on a spring of its own — the grid hangs from it
+ * while it goes, so the frame the window is dropped on is the next frame of the
+ * same movement. Putting it back in one go is a jump by however far the drag had
+ * taken it (up to the caller's amplitude), and the end of a drag is where a
+ * wobble is looked at. The springs are the caller's, so the feel is
+ * `wlr_fx_warp_set_springs()` plus the fixed gain in `types/fx/warp.c`. */
 void wlr_fx_warp_release(struct wlr_fx_warp *warp);
 
 /* A kick without a drag: the window was given a new place by the layout, or it
