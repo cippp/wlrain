@@ -55,6 +55,16 @@
 #define WARP_GRID WLR_FX_WARP_GRID
 #define WARP_POINTS (WARP_GRID * WARP_GRID)
 #define WARP_MASS 15.0
+/* The spring that takes the anchor home after a release, on its own and not a
+ * multiple of the grid's. It is not stepped by the forces like the grid: the
+ * explicit integration would put its own ceiling on this (measured on the grid's
+ * constants: 32 settles, 48 explodes, and the damping is capped even lower),
+ * which is a feel chosen by arithmetic. It is solved in closed form instead
+ * (`home_step()`), so these two numbers are free to be what a window looks like:
+ * a quarter of a second of travel with an overshoot of a few pixels and a stop,
+ * the same at 60 and at 144 Hz because the tick is fixed */
+#define WARP_HOME_K 12.0
+#define WARP_HOME_C 10.7
 /* The model's own tick: the springs run at 66 Hz whatever the screen does */
 #define WARP_TICK_MS 15.0
 
@@ -83,6 +93,11 @@ struct wlr_fx_warp {
 	double pointer_x, pointer_y;
 	bool grabbed;
 	bool active;
+	/* On release the anchor is not put back on the box at once: it travels
+	 * there on a spring of its own, and the grid hangs from it while it goes
+	 * (see wlr_fx_warp_release()). `home_x`/`home_y` is where it is going */
+	bool anchor_home;
+	double home_x, home_y;
 	/* The fraction of a tick that is waiting to be run (the clock's interval
 	 * is not the model's) */
 	double pending;
@@ -134,6 +149,16 @@ static void points_layout(struct wlr_fx_warp *warp) {
 	}
 }
 
+/* Where a point sits when the grid is the box, which is where the anchor goes
+ * back to when the pointer lets go */
+static void point_rest(const struct wlr_fx_warp *warp, int index, double *x,
+		double *y) {
+	double hpad = (double)warp->width / (WARP_GRID - 1);
+	double vpad = (double)warp->height / (WARP_GRID - 1);
+	*x = warp->x + (index % WARP_GRID) * hpad;
+	*y = warp->y + (index / WARP_GRID) * vpad;
+}
+
 static void spring_forces(struct wlr_fx_warp *warp,
 		const struct warp_spring *spring, double k) {
 	struct warp_point *a = &warp->points[spring->a];
@@ -149,6 +174,38 @@ static void spring_forces(struct wlr_fx_warp *warp,
 	b->force_y += k * db_y;
 }
 
+/* The anchor's way home, in closed form: the damped spring the grid above would
+ * integrate, solved exactly one model tick at a time. It is not integrated with
+ * the rest because the explicit scheme is stable only up to a stiffness well
+ * below the one a window looks right with (measured on the grid's constants: a
+ * spring of 32 settles, 48 explodes, and the damping is capped even lower), and
+ * a feel chosen by the arithmetic of the integrator is not a feel. With
+ * WARP_HOME_K and WARP_HOME_C it is underdamped — one overshoot before the stop
+ * — which is the whole point of the trip: the window is let go, not put back */
+static void home_step(struct wlr_fx_warp *warp) {
+	struct warp_point *anchor = &warp->points[warp->anchor];
+	double omega2 = WARP_HOME_K / WARP_MASS;
+	double gamma = WARP_HOME_C / WARP_MASS;
+	// Underdamped by construction: WARP_HOME_C * WARP_HOME_C / 4 is well under
+	// WARP_HOME_K * WARP_MASS, and both are constants here
+	double wd = sqrt(omega2 - gamma * gamma / 4.0);
+	double decay = exp(-gamma / 2.0);
+	double cosw = cos(wd), sinw = sin(wd);
+
+	double x = anchor->x - warp->home_x;
+	double y = anchor->y - warp->home_y;
+	double vx = anchor->velocity_x;
+	double vy = anchor->velocity_y;
+	anchor->x = warp->home_x + decay * (x * cosw
+		+ (vx + gamma / 2.0 * x) / wd * sinw);
+	anchor->y = warp->home_y + decay * (y * cosw
+		+ (vy + gamma / 2.0 * y) / wd * sinw);
+	anchor->velocity_x = decay * (vx * cosw
+		- (gamma / 2.0 * vx + omega2 * x) / wd * sinw);
+	anchor->velocity_y = decay * (vy * cosw
+		- (gamma / 2.0 * vy + omega2 * y) / wd * sinw);
+}
+
 /* One integration step of the whole grid: the springs push, the friction pulls
  * back against the velocity, and the point moves. */
 static void step_points(struct wlr_fx_warp *warp) {
@@ -158,8 +215,13 @@ static void step_points(struct wlr_fx_warp *warp) {
 	for (int i = 0; i < WARP_POINTS; i++) {
 		struct warp_point *point = &warp->points[i];
 		if (point->immobile) {
-			point->velocity_x = point->velocity_y = 0;
+			// The anchor is the grid's ground, not one of its points: a grab
+			// holds it still, and after a release it travels on its own spring
+			// (see home_step() for why that one is not integrated here)
 			point->force_x = point->force_y = 0;
+			if (!warp->anchor_home) {
+				point->velocity_x = point->velocity_y = 0;
+			}
 			continue;
 		}
 		point->force_x -= warp->friction * point->velocity_x;
@@ -169,6 +231,23 @@ static void step_points(struct wlr_fx_warp *warp) {
 		point->x += point->velocity_x;
 		point->y += point->velocity_y;
 		point->force_x = point->force_y = 0;
+	}
+
+	// The end of the way home is the exact place, not "wherever the spring
+	// stopped": half a pixel of an immobile point is half a pixel the whole
+	// window is off its box for
+	if (warp->anchor_home && warp->anchor >= 0) {
+		struct warp_point *anchor = &warp->points[warp->anchor];
+		double dx = warp->home_x - anchor->x;
+		double dy = warp->home_y - anchor->y;
+		if (fabs(dx) < 0.05 && fabs(dy) < 0.05
+				&& fabs(anchor->velocity_x) < 0.05
+				&& fabs(anchor->velocity_y) < 0.05) {
+			anchor->x = warp->home_x;
+			anchor->y = warp->home_y;
+			anchor->velocity_x = anchor->velocity_y = 0;
+			warp->anchor_home = false;
+		}
 	}
 }
 
@@ -196,6 +275,9 @@ static void reanchor(struct wlr_fx_warp *warp, int index) {
 	for (int i = 0; i < WARP_POINTS; i++) {
 		warp->points[i].immobile = false;
 	}
+	// A new anchor is a new ground: whatever the last one was doing, its trip
+	// home is over (a grab takes it, or the layout put the box elsewhere)
+	warp->anchor_home = false;
 	warp->points[index].immobile = true;
 	warp->points[index].velocity_x = 0;
 	warp->points[index].velocity_y = 0;
@@ -335,14 +417,18 @@ void wlr_fx_warp_release(struct wlr_fx_warp *warp) {
 	if (!warp->grabbed) {
 		return;
 	}
-	// The corner the model holds on to goes back to where the box says it is,
-	// with no velocity: the drag moved the grid, and a corner left where the
-	// drag put it is a window that settles at a slight angle
-	warp->points[0].x = warp->x;
-	warp->points[0].y = warp->y;
-	warp->anchor = -1;
 	warp->grabbed = false;
-	reanchor(warp, 0);
+	// Letting go does not put the ground back under the grid in one frame: the
+	// anchor travels to its own place on a spring, and the grid hangs from it
+	// while it goes. Putting it back at once — which is what this did — is a
+	// window that jumps by however far the drag had taken it, and the drag's
+	// end is exactly where a wobble is most visible
+	if (warp->anchor < 0) {
+		reanchor(warp, 0);
+	} else {
+		point_rest(warp, warp->anchor, &warp->home_x, &warp->home_y);
+		warp->anchor_home = true;
+	}
 	warp->active = true;
 }
 
@@ -389,9 +475,12 @@ bool wlr_fx_warp_step(struct wlr_fx_warp *warp, int dt_ms) {
 		steps = 8;
 	}
 	for (int i = 0; i < steps; i++) {
+		if (warp->anchor_home && warp->anchor >= 0) {
+			home_step(warp);
+		}
 		step_points(warp);
 	}
-	warp->active = warp->grabbed || points_moving(warp);
+	warp->active = warp->grabbed || warp->anchor_home || points_moving(warp);
 	return warp->active;
 }
 

@@ -207,6 +207,90 @@ static void test_springs(void) {
 	wlr_fx_warp_destroy(warp);
 }
 
+/* Letting go is a movement and not a jump: the point the pointer had is the
+ * model's ground, and it goes back to the box on a spring of its own. A drag of
+ * `warp = 24` px used to be put back in one step — the whole patch jumping by
+ * 24 px on the frame the button came up, which is what the eye reads as the
+ * animation stopping dead. This holds three things about the way it goes now:
+ *
+ * - the frame after the release is one frame of the drag's movement, not a jump
+ *   (the middle of the patch moves a few pixels, not the whole drag);
+ * - the springs overshoot: the patch crosses the box and comes back, which is
+ *   the difference between a spring and an exponential decay; and
+ * - it is over in a fifth of a second or so, not a second of sloshing. */
+static void test_release_spring(void) {
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(warp != NULL, "the model is NULL");
+	if (warp == NULL) {
+		return;
+	}
+
+	// The middle of the window, dragged 24 px the way `wet` drags it and then
+	// held still for a moment: that is the frame the button comes up on
+	wlr_fx_warp_grab(warp, WIDTH / 2.0, HEIGHT / 2.0);
+	wlr_fx_warp_move(warp, WIDTH / 2.0 + 24, HEIGHT / 2.0);
+	for (int i = 0; i < 8; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+
+	double before, before_y;
+	wlr_fx_warp_evaluate(warp, 0.5, 0.5, &before, &before_y);
+	wlr_fx_warp_release(warp);
+
+	double after, after_y;
+	wlr_fx_warp_evaluate(warp, 0.5, 0.5, &after, &after_y);
+	CHECK(fabs(after - before) < 0.01,
+		"the release itself moved the patch by %.2f px", after - before);
+
+	CHECK(wlr_fx_warp_step(warp, 16),
+		"the model says it has stopped on the frame after the release");
+	wlr_fx_warp_evaluate(warp, 0.5, 0.5, &after, &after_y);
+	CHECK(fabs(after - before) < 6,
+		"the frame after the release jumped %.2f px", after - before);
+
+	// The way back, frame by frame: the offset of the middle from the box's
+	// middle, which is positive while the patch is still out to the right
+	double centre = WIDTH / 2.0;
+	int within = -1;
+	double worst = 0, overshoot = 0;
+	int frames = 1;
+	double last = after;
+	while (wlr_fx_warp_step(warp, 16) && frames < 600) {
+		wlr_fx_warp_evaluate(warp, 0.5, 0.5, &after, &after_y);
+		double offset = after - centre;
+		if (offset < overshoot) {
+			overshoot = offset;
+		}
+		if (fabs(after - last) > worst) {
+			worst = fabs(after - last);
+		}
+		if (within < 0 && fabs(offset) < 1.0 && fabs(after - last) < 1.0) {
+			within = frames;
+		}
+		last = after;
+		frames++;
+	}
+
+	CHECK(frames < 600, "the release never settled (600 frames at 16 ms)");
+	// The visible part is over sooner than the last half-pixel of sway: what the
+	// eye reads as "settled" is the patch within a pixel of its box, and the
+	// tail after that is under a pixel of movement
+	CHECK(frames < 60, "the release took %d frames at 16 ms", frames);
+	// A spring crosses its rest position; a decay does not. Half a pixel of it
+	// is enough to see, and the number is small enough to be a wobble
+	CHECK(overshoot < -0.5, "the patch never went past the box: %.2f px",
+		overshoot);
+	CHECK(worst < 6, "a frame of the way back moved %.2f px", worst);
+	CHECK(within >= 0 && within < 30,
+		"the patch was still more than a pixel off its box after %d frames",
+		within);
+	check_point(warp, 0.5, 0.5, centre, HEIGHT / 2.0);
+	check_point(warp, 0, 0, 0, 0);
+	check_point(warp, 1, 1, WIDTH, HEIGHT);
+
+	wlr_fx_warp_destroy(warp);
+}
+
 /* How far the mesh's cells are from the patch they approximate: a cubic patch is
  * sampled at the corners of a cell and drawn as two flat triangles, and the
  * question WARP_MESH_CELLS answers is how many cells that takes before the
@@ -293,6 +377,7 @@ int main(void) {
 	test_disturb();
 	test_clock();
 	test_springs();
+	test_release_spring();
 	test_mesh_resolution();
 
 	if (failures > 0) {
