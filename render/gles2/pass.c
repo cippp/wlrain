@@ -1284,6 +1284,22 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 	};
 	set_fx_corners_uniforms(&renderer->shaders.box_shadow.corners, &box, &fx);
 
+	/* A shadow drawn through a mesh is the triangles the window is drawn as:
+	 * the silhouette and the cutout are measured at the box-space point each
+	 * triangle came from, so the shadow bends with the window instead of
+	 * staying under where the window used to be. The interior is still drawn
+	 * and thrown away - the ring below is in the framebuffer's coordinates and
+	 * the deformed shape does not follow them. */
+	if (!wlr_fx_mesh_is_empty(options->base.mesh)) {
+		glUniform1i(renderer->shaders.box_shadow.mesh_space, 1);
+		draw_mesh_clipped(renderer->shaders.box_shadow.pos_attrib,
+			renderer->shaders.box_shadow.uv_attrib, options->base.mesh,
+			options->base.clip);
+		pop_gles2_debug(renderer);
+		return;
+	}
+	glUniform1i(renderer->shaders.box_shadow.mesh_space, 0);
+
 	/* The interior of the client's rounded rect is cut out by the shader, so
 	 * it is drawn and thrown away; skip it instead (see render/fx_shadow.h) */
 	pixman_region32_t ring;

@@ -7,6 +7,10 @@ precision mediump float;
 #endif
 
 varying vec2 v_texcoord;
+// The box-space point this fragment came from, when the shadow is drawn through
+// a mesh (a window that wobbles casts a shadow that wobbles with it)
+varying vec2 v_uv;
+uniform bool mesh_space;
 
 uniform vec4 color;
 uniform vec2 position;
@@ -153,7 +157,9 @@ void main() {
     // mirrors each box in x (it is what the texture shaders want), so x has to
     // be flipped back: with v_texcoord.x alone, a corner radius landed on the
     // mirror-image corner and the cutout carved the window out mirrored.
-    vec2 scene_pos = position
+    // A mesh's uv is not projected, so it needs no flip: it is the box-space
+    // point the triangle came from, and the silhouette follows the shape.
+    vec2 scene_pos = mesh_space ? position + v_uv * size : position
         + vec2(size.x * (1.0 - v_texcoord.x), size.y * v_texcoord.y);
 
     float shadow_alpha = color.a * roundedBoxShadow(

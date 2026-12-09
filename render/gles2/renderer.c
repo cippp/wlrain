@@ -992,6 +992,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.box_shadow.proj = glGetUniformLocation(prog, "proj");
 	renderer->shaders.box_shadow.color = glGetUniformLocation(prog, "color");
 	renderer->shaders.box_shadow.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.box_shadow.uv_attrib = glGetAttribLocation(prog, "uv");
+	renderer->shaders.box_shadow.mesh_space = glGetUniformLocation(prog, "mesh_space");
 	renderer->shaders.box_shadow.blur_sigma = glGetUniformLocation(prog, "blur_sigma");
 	// The shadow now takes the per-corner radii and the cutout with the same
 	// uniform names as quad_round/tex_round, so it shares their lookup table

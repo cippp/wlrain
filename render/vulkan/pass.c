@@ -832,11 +832,13 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			box.x, box.y, box.width, box.height);
 	}
 
-	if (shadow) {
+	if (shadow && !rect_mesh) {
 		/* The interior of the client's rounded rect is cut out by the
 		 * shader, so it is drawn and thrown away; skip it instead, which
 		 * leaves one instance per remaining rectangle (see
-		 * render/fx_shadow.h) */
+		 * render/fx_shadow.h). A deformed shadow is not cut that way: the
+		 * hole is a box in the framebuffer's coordinates and the triangles
+		 * do not follow it */
 		struct wlr_box skip;
 		if (fx_shadow_cutout_rect(&options->clipped_region, &skip)) {
 			pixman_region32_t hole;
@@ -883,7 +885,9 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			struct wlr_vk_buffer_span mesh_span = vulkan_get_stage_span(
 				pass->renderer, options->mesh->len * 4 * sizeof(float), 16);
 			const size_t mesh_instance_floats = gradient ?
-				WLR_VK_GRADIENT_INSTANCE_FLOATS : WLR_VK_FX_INSTANCE_FLOATS;
+				WLR_VK_GRADIENT_INSTANCE_FLOATS :
+				shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
+				WLR_VK_FX_INSTANCE_FLOATS;
 			struct wlr_vk_buffer_span inst_span = mesh_span.buffer == NULL ?
 				mesh_span : vulkan_get_stage_span(pass->renderer,
 					mesh_instance_floats * sizeof(float), 16);
@@ -921,6 +925,12 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 					&options->clipped_region);
 				vulkan_fill_fx_squircle(inst + 20, options->squircle);
 				vulkan_fill_fx_vignette(inst + 20, options->vignette);
+				if (shadow) {
+					/* .x is the sigma, the rest is reserved (the same
+					 * record the quad path writes) */
+					inst[24] = blur_sigma;
+					inst[25] = inst[26] = inst[27] = 0.0f;
+				}
 			}
 			render_pass_mark_box_updated(pass, &(pixman_box32_t){
 				.x1 = hull.x, .y1 = hull.y,

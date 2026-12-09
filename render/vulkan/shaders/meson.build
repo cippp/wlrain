@@ -56,7 +56,7 @@ endforeach
 # measured on the box the mesh came from (see corner_alpha.glsl). Compiled
 # separately for the same reason the FX variants are - the interface of a module
 # is fixed when it is compiled.
-foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag']
+foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag', 'box_shadow.vert']
 	name = shader.underscorify() + '_fx_mesh_data'
 	args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@', '--vn', name, '-DFX',
 		'-DMESH']

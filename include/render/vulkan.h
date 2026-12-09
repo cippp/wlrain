@@ -392,6 +392,10 @@ struct wlr_vk_renderer {
 	// The analytic box shadow (see shaders/box_shadow.*)
 	VkShaderModule box_shadow_vert_module;
 	VkShaderModule box_shadow_frag_module;
+	// A shadow drawn through a mesh (a window that wobbles casts one that
+	// wobbles with it): box_shadow.vert compiled with MESH, where the vertices
+	// are the caller's triangles and the shape is read at the box-space point
+	VkShaderModule box_shadow_mesh_vert_module;
 	// A rect filled with a gradient (see shaders/gradient.*)
 	VkShaderModule gradient_vert_module;
 	VkShaderModule mesh_vert_module;
