@@ -124,6 +124,7 @@ void main() {
 		float quad_alpha = fx_corner_alpha(
 			fx_box.zw - 1.0,
 			fx_box.xy + 0.5,
+			gl_FragCoord.xy,
 			false,
 			fx_radii.x,
 			fx_radii.y,
@@ -137,6 +138,7 @@ void main() {
 			clip_alpha = fx_corner_alpha(
 				fx_clip_box.zw - 1.0,
 				fx_clip_box.xy + 0.5,
+				gl_FragCoord.xy,
 				true,
 				fx_clip_radii.x,
 				fx_clip_radii.y,

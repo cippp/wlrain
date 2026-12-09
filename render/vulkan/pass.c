@@ -740,6 +740,16 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	bool gradient = options->gradient != NULL &&
 		options->gradient->colors != NULL && options->gradient->colors_size > 0;
 	bool fx = shadow || rect_fx_is_active(options);
+	// A mesh (a warp) draws the rect as the caller's own triangles: the shapes
+	// the fx block carries are then measured on the box the triangles came
+	// from, so the mesh pipeline is the fx one with a vertex stream and the
+	// fragment shader's MESH variant. A gradient stays out of it: its pipeline
+	// is already at the sixteen vertex attributes the spec guarantees, so a
+	// warped gradient is drawn as its box on this renderer (GLES2 deforms it).
+	bool rect_mesh = !wlr_fx_mesh_is_empty(options->mesh) && !gradient;
+	if (rect_mesh) {
+		fx = true;
+	}
 	// Rounded corners need blending to punch holes in the destination (the
 	// same rule the GLES2 renderer follows), and the clear path cannot round
 	// anything, so an fx rectangle always goes through the pipeline
@@ -776,8 +786,43 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	struct wlr_box box;
 	wlr_render_rect_options_get_box(options, pass->render_buffer->wlr_buffer, &box);
 
+	/* The hull of the deformed rect, in output pixels: the triangles of a mesh
+	 * land outside the box, so the box is neither the clip nor what the pass
+	 * says it drew. Kept for the quad path too, harmlessly (a quad's hull is
+	 * its box). */
+	struct wlr_box hull = box;
+	if (rect_mesh && options->mesh->len > 0) {
+		float min_x = 1.0f, min_y = 1.0f, max_x = 0.0f, max_y = 0.0f;
+		for (size_t i = 0; i < options->mesh->len; i++) {
+			const struct wlr_fx_mesh_vertex *v = &options->mesh->vertices[i];
+			min_x = v->x < min_x ? v->x : min_x;
+			min_y = v->y < min_y ? v->y : min_y;
+			max_x = v->x > max_x ? v->x : max_x;
+			max_y = v->y > max_y ? v->y : max_y;
+		}
+		hull.x = box.x + (int)(min_x * box.width);
+		hull.y = box.y + (int)(min_y * box.height);
+		hull.width = (int)((max_x - min_x) * box.width) + 1;
+		hull.height = (int)((max_y - min_y) * box.height) + 1;
+	}
+
 	pixman_region32_t clip;
-	if (options->clip) {
+	if (rect_mesh) {
+		/* The scene grows a warped node's visible region to the hull, and the
+		 * triangles are the node's own shape: what comes in is already the
+		 * region they can touch, so it is not cut back to the box */
+		if (options->clip) {
+			pixman_region32_init(&clip);
+			pixman_region32_copy(&clip, options->clip);
+		} else {
+			pixman_region32_init_rect(&clip, hull.x, hull.y,
+				(unsigned)hull.width, (unsigned)hull.height);
+		}
+		/* A scissor has to be inside the framebuffer */
+		pixman_region32_intersect_rect(&clip, &clip, 0, 0,
+			pass->render_buffer->wlr_buffer->width,
+			pass->render_buffer->wlr_buffer->height);
+	} else if (options->clip) {
 		pixman_region32_init(&clip);
 		pixman_region32_intersect_rect(&clip, options->clip,
 			box.x, box.y, box.width, box.height);
@@ -823,9 +868,82 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				.fx = fx,
 				.box_shadow = shadow,
 				.gradient = gradient,
+				.rect_mesh = rect_mesh,
 			});
 		if (!pipe) {
 			pass->failed = true;
+			break;
+		}
+
+		if (rect_mesh) {
+			/* The vertices, and one instance of the fx block: a warp is one
+			 * draw of one node, so its radii and its cutout are the same for
+			 * every triangle of the mesh. */
+			struct wlr_vk_buffer_span mesh_span = vulkan_get_stage_span(
+				pass->renderer, options->mesh->len * 4 * sizeof(float), 16);
+			struct wlr_vk_buffer_span fx_span = mesh_span.buffer == NULL ?
+				mesh_span : vulkan_get_stage_span(pass->renderer,
+					WLR_VK_FX_INSTANCE_FLOATS * sizeof(float), 16);
+			if (mesh_span.buffer == NULL || fx_span.buffer == NULL) {
+				pass->failed = true;
+				break;
+			}
+
+			float *vertices = (float *)((char *)mesh_span.buffer->cpu_mapping +
+				mesh_span.offset);
+			for (size_t i = 0; i < options->mesh->len; i++) {
+				const struct wlr_fx_mesh_vertex *v = &options->mesh->vertices[i];
+				vertices[i * 4 + 0] = v->x;
+				vertices[i * 4 + 1] = v->y;
+				vertices[i * 4 + 2] = v->u;
+				vertices[i * 4 + 3] = v->v;
+			}
+			float *inst = (float *)((char *)fx_span.buffer->cpu_mapping +
+				fx_span.offset);
+			vulkan_fill_fx_instance(inst, &box, &options->corners,
+				&options->clipped_region);
+			vulkan_fill_fx_squircle(inst + 20, options->squircle);
+			vulkan_fill_fx_vignette(inst + 20, options->vignette);
+			render_pass_mark_box_updated(pass, &(pixman_box32_t){
+				.x1 = hull.x, .y1 = hull.y,
+				.x2 = hull.x + hull.width, .y2 = hull.y + hull.height,
+			});
+
+			struct wlr_vk_vert_pcr_data vert_pcr_data = {
+				.uv_off = { 0, 0 },
+				.uv_size = { 1, 1 },
+			};
+			pack_proj_matrix(matrix, vert_pcr_data.proj_packed);
+
+			bind_pipeline(pass, pipe->vk);
+			vkCmdPushConstants(cb, pipe->layout->vk,
+				VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data),
+				&vert_pcr_data);
+			vkCmdPushConstants(cb, pipe->layout->vk,
+				VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert_pcr_data),
+				sizeof(float) * 4, draw_color);
+
+			VkBuffer buffers[2] = {
+				mesh_span.buffer->buffer, fx_span.buffer->buffer,
+			};
+			VkDeviceSize offsets[2] = { mesh_span.offset, fx_span.offset };
+			vkCmdBindVertexBuffers(cb, 0, 2, buffers, offsets);
+
+			/* The clip is the scissor here: triangles cannot be cut into
+			 * the region's rectangles the way a quad can, so the mesh is
+			 * drawn once per rectangle (the GLES2 mesh path does the same) */
+			for (int i = 0; i < clip_rects_len; i++) {
+				VkRect2D scissor;
+				convert_pixman_box_to_vk_rect(&clip_rects[i], &scissor);
+				vkCmdSetScissor(cb, 0, 1, &scissor);
+				vkCmdDraw(cb, (uint32_t)options->mesh->len, 1, 0, 0);
+			}
+			/* ...and the whole buffer back, or the next draw of the pass is
+			 * cut to the last rectangle of this one */
+			vkCmdSetScissor(cb, 0, 1, &(VkRect2D){ .extent = {
+				.width = (uint32_t)pass->render_buffer->wlr_buffer->width,
+				.height = (uint32_t)pass->render_buffer->wlr_buffer->height,
+			} });
 			break;
 		}
 
