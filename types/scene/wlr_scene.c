@@ -41,6 +41,7 @@ static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
 
 // Defined below, with the warp's mesh: the node's bounding box needs it before
 static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
+static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow);
 static struct wlr_box scene_buffer_warp_bounds(
 	struct wlr_scene_buffer *scene_buffer);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
@@ -196,6 +197,13 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			.width = scene_shadow->width,
 			.height = scene_shadow->height,
 		};
+		// A deformed shadow reaches past its box, like a deformed rect: the
+		// shape it is drawn as is part of what the node covers
+		if (scene_shadow->warp != NULL &&
+				wlr_fx_warp_is_active(scene_shadow->warp)) {
+			struct wlr_box warp_box = scene_shadow_warp_bounds(scene_shadow);
+			wlr_box_bounds(&shadow_box, &shadow_box, &warp_box);
+		}
 		wlr_box_bounds(box, box, &shadow_box);
 		break;
 	}
@@ -2830,34 +2838,37 @@ static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
 	return true;
 }
 
-// The rect's own grid pushed through the model, in the rect's pixels: the nodes
-// the mesh is made of, and what the bounds are measured on. The rect covers its
+// A node's own grid pushed through the model, in the node's pixels: the nodes
+// the mesh is made of, and what the bounds are measured on. The node covers its
 // grid's hull, which is what the damage has to include — the model's own hull is
-// in the model's space and says nothing about where this rect ended up.
-static void scene_rect_warp_nodes(struct wlr_scene_rect *scene_rect,
+// in the model's space and says nothing about where this node ended up. A rect
+// and a shadow share the whole of it: both carry pixels, a place in the model
+// and a box of their own.
+static void scene_warp_box_nodes(struct wlr_fx_warp *warp, int warp_x, int warp_y,
+		int width, int height,
 		double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2]) {
-	int width = scene_rect->width, height = scene_rect->height;
 	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
 		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
 			double u = (double)i / WARP_MESH_CELLS, v = (double)j / WARP_MESH_CELLS;
-			double px = scene_rect->warp_x + u * width;
-			double py = scene_rect->warp_y + v * height;
+			double px = warp_x + u * width;
+			double py = warp_y + v * height;
 			double x = 0.0, y = 0.0;
-			wlr_fx_warp_evaluate_at(scene_rect->warp, px, py, &x, &y);
-			nodes[j * (WARP_MESH_CELLS + 1) + i][0] = x - scene_rect->warp_x;
-			nodes[j * (WARP_MESH_CELLS + 1) + i][1] = y - scene_rect->warp_y;
+			wlr_fx_warp_evaluate_at(warp, px, py, &x, &y);
+			nodes[j * (WARP_MESH_CELLS + 1) + i][0] = x - warp_x;
+			nodes[j * (WARP_MESH_CELLS + 1) + i][1] = y - warp_y;
 		}
 	}
 }
 
-// The box a warped rect covers: the hull of its deformed corner grid
-static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) {
-	if (scene_rect->warp == NULL) {
-		return (struct wlr_box){0, 0, scene_rect->width, scene_rect->height};
+// The box a warped node covers: the hull of its deformed corner grid
+static struct wlr_box scene_warp_box_bounds(struct wlr_fx_warp *warp, int warp_x,
+		int warp_y, int width, int height) {
+	if (warp == NULL) {
+		return (struct wlr_box){0, 0, width, height};
 	}
 
 	double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
-	scene_rect_warp_nodes(scene_rect, nodes);
+	scene_warp_box_nodes(warp, warp_x, warp_y, width, height, nodes);
 
 	double left = nodes[0][0], top = nodes[0][1];
 	double right = left, bottom = top;
@@ -2874,15 +2885,20 @@ static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) 
 	return (struct wlr_box){.x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0};
 }
 
-static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
-		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
-	int width = scene_rect->width, height = scene_rect->height;
-	if (scene_rect->warp == NULL || width <= 0 || height <= 0) {
+static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) {
+	return scene_warp_box_bounds(scene_rect->warp, scene_rect->warp_x,
+		scene_rect->warp_y, scene_rect->width, scene_rect->height);
+}
+
+static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x, int warp_y,
+		int width, int height, struct wlr_fx_mesh_vertex *verts,
+		struct wlr_fx_mesh *mesh) {
+	if (warp == NULL || width <= 0 || height <= 0) {
 		return false;
 	}
 
 	double nodes[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
-	scene_rect_warp_nodes(scene_rect, nodes);
+	scene_warp_box_nodes(warp, warp_x, warp_y, width, height, nodes);
 
 	size_t n = 0;
 	for (int j = 0; j < WARP_MESH_CELLS; j++) {
@@ -2916,6 +2932,86 @@ static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
 
 	*mesh = (struct wlr_fx_mesh){.vertices = verts, .len = n};
 	return true;
+}
+
+static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
+		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
+	return scene_warp_box_mesh(scene_rect->warp, scene_rect->warp_x,
+		scene_rect->warp_y, scene_rect->width, scene_rect->height,
+		verts, mesh);
+}
+
+// A warped shadow is built and damaged exactly like a warped rect: same box,
+// same place in the model, same grid. What it draws is the shadow of the shape
+// the grid makes (see wlr_render_pass_add_box_shadow()).
+static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow) {
+	return scene_warp_box_bounds(shadow->warp, shadow->warp_x, shadow->warp_y,
+		shadow->width, shadow->height);
+}
+
+static bool scene_shadow_warp_mesh(struct wlr_scene_shadow *shadow,
+		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
+	return scene_warp_box_mesh(shadow->warp, shadow->warp_x, shadow->warp_y,
+		shadow->width, shadow->height, verts, mesh);
+}
+
+void wlr_scene_shadow_set_warp(struct wlr_scene_shadow *shadow,
+		struct wlr_fx_warp *warp, int x, int y) {
+	if (shadow->warp == warp && (warp == NULL ||
+			(shadow->warp_x == x && shadow->warp_y == y))) {
+		return;
+	}
+
+	// The same damage a warped rect takes: the shape the last frame drew is
+	// past the box when the model bends it, and only the box would be repainted
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	int dx = 0, dy = 0;
+	if (shadow->warp != NULL && wlr_scene_node_coords(&shadow->node, &dx, &dy)) {
+		struct wlr_box old = scene_shadow_warp_bounds(shadow);
+		pixman_region32_union_rect(&damage, &damage, old.x + dx, old.y + dy,
+			old.width, old.height);
+	}
+
+	shadow->warp = warp;
+	shadow->warp_x = warp != NULL ? x : 0;
+	shadow->warp_y = warp != NULL ? y : 0;
+	shadow->warp_damage = warp != NULL ? scene_shadow_warp_bounds(shadow) :
+		(struct wlr_box){0};
+	if (warp != NULL) {
+		struct wlr_box now = shadow->warp_damage;
+		pixman_region32_union_rect(&damage, &damage, now.x + dx, now.y + dy,
+			now.width, now.height);
+	}
+	scene_node_invalidate_bounding_box(&shadow->node);
+	scene_node_update(&shadow->node, &damage);
+}
+
+void wlr_scene_shadow_warp_refresh(struct wlr_scene_shadow *shadow) {
+	if (shadow->warp == NULL) {
+		return;
+	}
+
+	struct wlr_box box = scene_shadow_warp_bounds(shadow);
+	int x, y;
+	if (!wlr_scene_node_coords(&shadow->node, &x, &y)) {
+		shadow->warp_damage = box;
+		return;
+	}
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	struct wlr_box old = shadow->warp_damage;
+	old.x += x;
+	old.y += y;
+	pixman_region32_union_rect(&damage, &damage, old.x, old.y, old.width, old.height);
+	pixman_region32_union_rect(&damage, &damage, box.x + x, box.y + y,
+		box.width, box.height);
+
+	scene_node_invalidate_bounding_box(&shadow->node);
+	scene_node_update(&shadow->node, &damage);
+
+	shadow->warp_damage = box;
 }
 
 static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
@@ -3070,6 +3166,19 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		};
 
 		struct fx_corner_radii shadow_corners = scene_shadow->corners;
+
+		/* A shadow under a window that wobbles is cast by the shape the
+		 * window is drawn as, not by the box it left: the same triangles, so
+		 * the silhouette, the falloff and the cutout bend with it. A rotated
+		 * output is left alone, like every other mesh (the grid is built in
+		 * the node's own pixels). */
+		struct wlr_fx_mesh_vertex shadow_warp_vertices[WARP_MESH_VERTICES];
+		struct wlr_fx_mesh shadow_warp_mesh = {0};
+		if (data->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
+				scene_shadow_warp_mesh(scene_shadow, shadow_warp_vertices,
+					&shadow_warp_mesh)) {
+			shadow_rect.mesh = &shadow_warp_mesh;
+		}
 
 		if (scene_shadow->blur_sigma > 0.0f) {
 			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(

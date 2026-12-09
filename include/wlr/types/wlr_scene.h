@@ -282,6 +282,14 @@ struct wlr_scene_shadow {
 
 	// Node-relative hole cut out of the shadow (e.g. to clip it to a monitor)
 	struct clipped_region clipped_region;
+
+	// The warp it is drawn through, if any (see wlr_scene_shadow_set_warp()),
+	// and where its top-left sits in the warp's own space
+	struct wlr_fx_warp *warp;
+	int warp_x, warp_y;
+	// The hull of the deformed grid, kept from one frame to the next so a move
+	// damages where the shadow was as well as where it is
+	struct wlr_box warp_damage;
 };
 
 struct wlr_scene_outputs_update_event {
@@ -873,6 +881,26 @@ void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur
 void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]);
 void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 	struct clipped_region clipped_region);
+
+/**
+ * Draw the shadow through `warp` instead of as its box: its silhouette, its
+ * falloff and its cutout are measured on the box as it was, so a shadow under a
+ * window that wobbles bends with the window instead of staying under the box it
+ * used to be. `x` and `y` are where the shadow's top-left sits in the warp's
+ * space, the same coordinates the window's other nodes are given. Pass NULL to
+ * draw the plain box again.
+ *
+ * The model may be re-evaluated in place: call
+ * wlr_scene_shadow_warp_refresh() after changing it, like a warped rect.
+ */
+void wlr_scene_shadow_set_warp(struct wlr_scene_shadow *shadow,
+	struct wlr_fx_warp *warp, int x, int y);
+
+/**
+ * Re-read the warp after its model has moved: damages where the shadow was and
+ * where it is now. Does nothing for a shadow without a warp.
+ */
+void wlr_scene_shadow_warp_refresh(struct wlr_scene_shadow *shadow);
 
 /**
  * A window's decoration: the border, the drop shadow and the blur behind the
