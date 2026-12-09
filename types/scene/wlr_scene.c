@@ -3722,6 +3722,15 @@ enum scene_direct_scanout_result scene_entry_try_direct_scanout(
 		return SCANOUT_INELIGIBLE;
 	}
 
+	// The colour filter and the warp are shaders over the buffer, not
+	// properties the plane can take: a scanout would put the buffer on screen
+	// untinted and undeformed, and nothing would say the effect was skipped.
+	// Empty filters and no warp keep the upstream path untouched.
+	if (!fx_color_filter_is_identity(&buffer->color_filter) ||
+			buffer->warp != NULL) {
+		return SCANOUT_INELIGIBLE;
+	}
+
 	// The native size of the buffer after any transform is applied
 	int default_width = buffer->buffer->width;
 	int default_height = buffer->buffer->height;
