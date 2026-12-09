@@ -74,6 +74,18 @@ static bool is_frame(const uint32_t *frame, int x, int y) {
 		render_frame_blue(px) > 200;
 }
 
+// A two-stop red-to-green gradient with blend off is a hard step at half: a
+// sample is one stop or the other
+static bool ramp_is_red(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_red(px) > 200 && render_frame_green(px) < 60;
+}
+
+static bool ramp_is_green(const uint32_t *frame, int x, int y) {
+	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
+	return render_frame_green(px) > 200 && render_frame_red(px) < 60;
+}
+
 static bool is_bar(const uint32_t *frame, int x, int y) {
 	uint32_t px = render_frame_pixel(frame, SIZE, x, y);
 	return render_frame_red(px) < 80 && render_frame_green(px) > 80 &&
@@ -336,6 +348,95 @@ static uint32_t *build(enum state state) {
  * renderer that cuts the mesh at the box draws a straight edge where a curve is.
  * Nothing else in this file can see it: the model over a whole window has no
  * displacement left at the window's own border. */
+
+/* A gradient over a mesh that shears the box: the ramp must be read at the
+ * box-space point each triangle carries, not at the framebuffer pixel the
+ * triangle lands on. The shear pushes the top edge 32 px right, so the box-space
+ * line where the ramp changes hands (a two-stop gradient with blend off steps at
+ * half) runs from (64, 0) to (32, 64) *inside the box*: at row 24 it is at 52,
+ * at row 44 at 42. A renderer that reads the ramp in framebuffer space puts that
+ * line at 32 on both rows — which is why the row 44 sample at 36 tells them
+ * apart, and nothing else does. */
+static int sheared_gradient_uses_box_space(void) {
+	struct render_fixture fixture;
+	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+		return -1;
+	}
+	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+		fixture.renderer, fixture.renderer->render_buffer_caps);
+	const struct wlr_drm_format *format =
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+	struct wlr_buffer *buffer = format != NULL ?
+		wlr_allocator_create_buffer(fixture.allocator, SIZE, SIZE, format) : NULL;
+	if (buffer == NULL) {
+		fprintf(stderr, "warp rect: no %dx%d buffer for the gradient\n",
+			SIZE, SIZE);
+		render_fixture_fini(&fixture);
+		return -1;
+	}
+
+	struct wlr_render_pass *pass =
+		wlr_renderer_begin_buffer_pass(fixture.renderer, buffer, NULL);
+	assert(pass != NULL);
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, 0, SIZE, SIZE},
+		.color = {BASE_R / 255.0f, BASE_G / 255.0f, BASE_B / 255.0f, 1.0f},
+	});
+
+	const int BX = 96, BY = 96, SIDE = 64, SHEAR = 32;
+	static const float stops[] = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.angle = 90,
+		.colors = stops,
+		.colors_size = 2,
+		.range = {0, 0, SIDE, SIDE},
+	};
+	struct wlr_fx_mesh_vertex verts[6];
+	const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+	const int order[6] = {0, 1, 2, 1, 3, 2};
+	for (int i = 0; i < 6; i++) {
+		int c = order[i];
+		double x = corner[c][0], y = corner[c][1];
+		verts[i] = (struct wlr_fx_mesh_vertex){
+			.x = x + (c < 2 ? (double)SHEAR / SIDE : 0),
+			.y = y,
+			.u = x,
+			.v = y,
+		};
+	}
+	struct wlr_fx_mesh mesh = { .vertices = verts, .len = 6 };
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {BX, BY, SIDE, SIDE},
+		.color = {1.0f, 1.0f, 1.0f, 1.0f},
+		.gradient = &gradient,
+		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+		.mesh = &mesh,
+	});
+	assert(wlr_render_pass_submit(pass));
+
+	uint32_t *frame = render_fixture_read_buffer(&fixture, buffer, SIZE, SIZE);
+	if (frame == NULL) {
+		wlr_buffer_drop(buffer);
+		render_fixture_fini(&fixture);
+		return -1;
+	}
+	// Two rows, two sides of the line, both inside the sheared shape
+	bool top_near = ramp_is_red(frame, BX + 44, BY + 24);
+	bool top_far = ramp_is_green(frame, BX + 60, BY + 24);
+	bool low_near = ramp_is_red(frame, BX + 36, BY + 44);
+	bool low_far = ramp_is_green(frame, BX + 48, BY + 44);
+
+	free(frame);
+	wlr_buffer_drop(buffer);
+	render_fixture_fini(&fixture);
+	expect("a sheared gradient reads its ramp at the fragment's box point", top_near);
+	expect("a sheared gradient's far side is the far stop", top_far);
+	expect("the sheared ramp's line leans with the shear, it does not stay on the box's middle", low_near);
+	expect("the sheared ramp's far side is the far stop lower down too", low_far);
+	return 0;
+}
+
 static int bulge_outside_the_box(bool with_gradient) {
 	struct render_fixture fixture;
 	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
@@ -432,6 +533,9 @@ int main(int argc, char **argv) {
 	(void) argc;
 	(void) argv;
 
+	if (sheared_gradient_uses_box_space() < 0) {
+		return 1;
+	}
 	if (bulge_outside_the_box(false) < 0 || bulge_outside_the_box(true) < 0) {
 		return 1;
 	}

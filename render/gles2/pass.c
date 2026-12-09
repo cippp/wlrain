@@ -538,14 +538,21 @@ static void render_pass_add_rect_mesh_(struct wlr_render_pass *wlr_pass,
 		options->gradient->colors != NULL && options->gradient->colors_size > 0;
 	bool fx_active = wlr_gles2_fx_active(fx);
 
+	// A gradient reads its ramp on the box-space point the triangle came from,
+	// and only the rounded programs carry that point: the plain gradient
+	// program has no uv, so a mesh drawn through it would take its ramp from
+	// the framebuffer and slide over the shape. Without fx the rounded
+	// uniforms are all inert (no radius, no cutout, no vignette).
+	static const struct wlr_gles2_fx_options no_fx = {0};
 	GLint pos_attrib, uv_attrib;
 	push_gles2_debug(renderer);
-	if (fx_active) {
+	if (fx_active || gradient) {
 		struct wlr_gles2_quad_round_shader *shader = gradient
 			? &renderer->shaders.quad_round_gradient
 			: &renderer->shaders.quad_round;
 		glUseProgram(shader->program);
-		setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+		setup_blending(fx_active ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED :
+			options->blend_mode);
 		set_proj_matrix(shader->proj, pass->projection_matrix, &box);
 		if (gradient) {
 			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
@@ -553,31 +560,22 @@ static void render_pass_add_rect_mesh_(struct wlr_render_pass *wlr_pass,
 			glUniform4f(shader->color, options->color.r, options->color.g,
 				options->color.b, options->color.a);
 		}
-		set_fx_corners_uniforms(&shader->corners, &box, fx);
+		set_fx_corners_uniforms(&shader->corners, &box,
+			fx_active ? fx : &no_fx);
 		glUniform1i(shader->mesh_space, 1);
 		pos_attrib = shader->pos_attrib;
 		uv_attrib = shader->uv_attrib;
 	} else {
 		// Nothing to round or cut out: the plain program draws the triangles,
 		// and its uv is unused
-		if (gradient) {
-			struct wlr_gles2_quad_shader *shader =
-				&renderer->shaders.quad_gradient;
-			glUseProgram(shader->program);
-			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
-			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
-			pos_attrib = shader->pos_attrib;
-		} else {
-			struct wlr_gles2_quad_shader *shader =
-				&renderer->shaders.quad;
-			glUseProgram(shader->program);
-			setup_blending(options->color.a == 1.0
-				? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
-			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
-			glUniform4f(shader->color, options->color.r, options->color.g,
-				options->color.b, options->color.a);
-			pos_attrib = shader->pos_attrib;
-		}
+		struct wlr_gles2_quad_shader *shader = &renderer->shaders.quad;
+		glUseProgram(shader->program);
+		setup_blending(options->color.a == 1.0
+			? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode);
+		set_proj_matrix(shader->proj, pass->projection_matrix, &box);
+		glUniform4f(shader->color, options->color.r, options->color.g,
+			options->color.b, options->color.a);
+		pos_attrib = shader->pos_attrib;
 		uv_attrib = -1;
 	}
 
