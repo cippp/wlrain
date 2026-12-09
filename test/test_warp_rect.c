@@ -34,6 +34,7 @@
 #include <wlr/render/allocator.h>
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/pass.h>
+#include <wlr/types/fx/gradient.h>
 #include <wlr/types/fx/warp.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/box.h>
@@ -335,7 +336,7 @@ static uint32_t *build(enum state state) {
  * renderer that cuts the mesh at the box draws a straight edge where a curve is.
  * Nothing else in this file can see it: the model over a whole window has no
  * displacement left at the window's own border. */
-static int bulge_outside_the_box(void) {
+static int bulge_outside_the_box(bool with_gradient) {
 	struct render_fixture fixture;
 	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
 		return -1;
@@ -379,9 +380,20 @@ static int bulge_outside_the_box(void) {
 		};
 	}
 	struct wlr_fx_mesh mesh = { .vertices = verts, .len = 6 };
+	// A gradient's stops are red and green, and the backdrop is blue: a bumped
+	// pixel and the backdrop never look alike, so "painted at all" is a check
+	static const float stops[] = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+	struct fx_gradient gradient = {
+		.kind = FX_GRADIENT_LINEAR,
+		.angle = 90,
+		.colors = stops,
+		.colors_size = 2,
+		.range = {0, 0, SIDE, SIDE},
+	};
 	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
 		.box = {BX, BY, SIDE, SIDE},
 		.color = {1.0f, 1.0f, 1.0f, 1.0f},
+		.gradient = with_gradient ? &gradient : NULL,
 		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
 		.mesh = &mesh,
 	});
@@ -393,18 +405,25 @@ static int bulge_outside_the_box(void) {
 		render_fixture_fini(&fixture);
 		return -1;
 	}
-	// Inside the pulled corner, outside the box
-	bool bulge = is_frame(frame, BX - PULL / 2, BY - PULL / 2);
+	// Inside the pulled corner, outside the box: painted at all is the check —
+	// a white pixel for a solid rect, anything but the backdrop for a gradient
+	bool bulge = with_gradient ?
+		!is_backdrop(frame, BX - PULL / 2, BY - PULL / 2) :
+		is_frame(frame, BX - PULL / 2, BY - PULL / 2);
 	// ...and the box itself is still drawn
-	bool inside = is_frame(frame, BX + SIDE / 2, BY + SIDE / 2);
+	bool inside = with_gradient ?
+		!is_backdrop(frame, BX + SIDE / 2, BY + SIDE / 2) :
+		is_frame(frame, BX + SIDE / 2, BY + SIDE / 2);
 	// The rest of the picture is the backdrop the rect was drawn over
 	bool backdrop = is_backdrop(frame, BX + SIDE + 8, BY + SIDE + 8);
 
 	free(frame);
 	wlr_buffer_drop(buffer);
 	render_fixture_fini(&fixture);
-	expect("the warp's bulge is cut at the rect's box", bulge);
-	expect("the warped rect is not drawn inside its box", inside);
+	expect(with_gradient ? "the warp's gradient is cut at the rect's box" :
+		"the warp's bulge is cut at the rect's box", bulge);
+	expect(with_gradient ? "the warped gradient is not drawn inside its box" :
+		"the warped rect is not drawn inside its box", inside);
 	expect("the warped rect painted past the region it was given", backdrop);
 	return 0;
 }
@@ -413,7 +432,7 @@ int main(int argc, char **argv) {
 	(void) argc;
 	(void) argv;
 
-	if (bulge_outside_the_box() < 0) {
+	if (bulge_outside_the_box(false) < 0 || bulge_outside_the_box(true) < 0) {
 		return 1;
 	}
 

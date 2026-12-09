@@ -22,7 +22,16 @@ layout(push_constant) uniform UBO {
 	vec2 padding;
 } data;
 
+#ifdef MESH
+// A rect drawn through a warp: the caller's own triangles. The quads' rectangle
+// is not among the attributes any more — there is nothing to bend, and the
+// mesh's four floats take the location it had, which is what keeps the pipeline
+// at the sixteen attributes the spec guarantees. .xy is the vertex in 0..1 of
+// the box, .zw the box-space point it came from (see fx_mesh.vert).
+layout(location = 0) in vec4 mesh_vertex;
+#else
 layout(location = 0) in vec4 inst_rect;
+#endif
 // kind, angle in degrees, stop count, blend
 layout(location = 1) in vec4 inst_grad_params;
 // The range the gradient is drawn in, in output pixels
@@ -65,10 +74,17 @@ void main() {
 	mat3 proj = mat3(data.proj_packed[0], data.proj_packed[3], 0,
 		data.proj_packed[1], data.proj_packed[4], 0,
 		data.proj_packed[2], data.proj_packed[5], 1);
+#ifdef MESH
+	vec2 pos = mesh_vertex.xy;
+	// The box-space point, 0..1 of it: the space the gradient, the corners
+	// and the cutout are measured in
+	uv = mesh_vertex.zw;
+#else
 	vec2 pos = vec2(float((gl_VertexIndex + 1) & 2) * 0.5f,
 		float(gl_VertexIndex & 2) * 0.5f);
 	pos = inst_rect.xy + pos * inst_rect.zw;
 	uv = data.uv_offset + pos * data.uv_size;
+#endif
 	grad_params = inst_grad_params;
 	grad_range = inst_grad_range;
 	grad_origin = inst_grad_origin;

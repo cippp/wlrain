@@ -116,9 +116,18 @@ void main() {
 	int count = int(grad_params.z);
 	bool blend = grad_params.w != 0.0;
 
-	// The uv frame: the range is in output pixels and gl_FragCoord is too, with
-	// the same top-left origin the corner math above relies on.
-	vec2 pos = (gl_FragCoord.xy - grad_range.xy) /
+#ifdef MESH
+	// A warped rect: the fragment is measured on the box-space point its
+	// triangle came from, not in the framebuffer the triangles land in (the
+	// same rule quad.frag's MESH variant follows, and GLES2's `mesh_space`)
+	vec2 frag_pos = fx_box.xy + uv * fx_box.zw;
+#else
+	vec2 frag_pos = gl_FragCoord.xy;
+#endif
+
+	// The uv frame: the range is in output pixels and frag_pos is in them too,
+	// with the same top-left origin the corner math below relies on.
+	vec2 pos = (frag_pos - grad_range.xy) /
 		max(grad_range.zw, vec2(1.0));
 
 	vec4 color;
@@ -140,7 +149,7 @@ void main() {
 	float quad_alpha = fx_corner_alpha(
 		fx_box.zw - 1.0,
 		fx_box.xy + 0.5,
-		gl_FragCoord.xy,
+		frag_pos,
 		false,
 		fx_radii.x,
 		fx_radii.y,
@@ -154,7 +163,7 @@ void main() {
 		clip_alpha = fx_corner_alpha(
 			fx_clip_box.zw - 1.0,
 			fx_clip_box.xy + 0.5,
-			gl_FragCoord.xy,
+			frag_pos,
 			true,
 			fx_clip_radii.x,
 			fx_clip_radii.y,

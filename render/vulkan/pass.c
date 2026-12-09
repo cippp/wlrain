@@ -743,11 +743,12 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	// A mesh (a warp) draws the rect as the caller's own triangles: the shapes
 	// the fx block carries are then measured on the box the triangles came
 	// from, so the mesh pipeline is the fx one with a vertex stream and the
-	// fragment shader's MESH variant. A gradient stays out of it: its pipeline
-	// is already at the sixteen vertex attributes the spec guarantees, so a
-	// warped gradient is drawn as its box on this renderer (GLES2 deforms it).
-	bool rect_mesh = !wlr_fx_mesh_is_empty(options->mesh) && !gradient;
-	if (rect_mesh) {
+	// fragment shader's MESH variant. A gradient has a pipeline of its own (its
+	// stops do not fit in the push constants) and a MESH variant of that too:
+	// the mesh's four floats take the place of the quad's rectangle, which is
+	// what keeps both at the sixteen vertex attributes the spec guarantees.
+	bool rect_mesh = !wlr_fx_mesh_is_empty(options->mesh);
+	if (rect_mesh && !gradient) {
 		fx = true;
 	}
 	// Rounded corners need blending to punch holes in the destination (the
@@ -876,15 +877,17 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 		}
 
 		if (rect_mesh) {
-			/* The vertices, and one instance of the fx block: a warp is one
-			 * draw of one node, so its radii and its cutout are the same for
-			 * every triangle of the mesh. */
+			/* The vertices, and one instance of the per-instance record: a warp
+			 * is one draw of one node, so its radii, its cutout and its stops are
+			 * the same for every triangle of the mesh. */
 			struct wlr_vk_buffer_span mesh_span = vulkan_get_stage_span(
 				pass->renderer, options->mesh->len * 4 * sizeof(float), 16);
-			struct wlr_vk_buffer_span fx_span = mesh_span.buffer == NULL ?
+			const size_t mesh_instance_floats = gradient ?
+				WLR_VK_GRADIENT_INSTANCE_FLOATS : WLR_VK_FX_INSTANCE_FLOATS;
+			struct wlr_vk_buffer_span inst_span = mesh_span.buffer == NULL ?
 				mesh_span : vulkan_get_stage_span(pass->renderer,
-					WLR_VK_FX_INSTANCE_FLOATS * sizeof(float), 16);
-			if (mesh_span.buffer == NULL || fx_span.buffer == NULL) {
+					mesh_instance_floats * sizeof(float), 16);
+			if (mesh_span.buffer == NULL || inst_span.buffer == NULL) {
 				pass->failed = true;
 				break;
 			}
@@ -898,12 +901,27 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				vertices[i * 4 + 2] = v->u;
 				vertices[i * 4 + 3] = v->v;
 			}
-			float *inst = (float *)((char *)fx_span.buffer->cpu_mapping +
-				fx_span.offset);
-			vulkan_fill_fx_instance(inst, &box, &options->corners,
-				&options->clipped_region);
-			vulkan_fill_fx_squircle(inst + 20, options->squircle);
-			vulkan_fill_fx_vignette(inst + 20, options->vignette);
+			float *inst = (float *)((char *)inst_span.buffer->cpu_mapping +
+				inst_span.offset);
+			if (gradient) {
+				/* The record's first four floats are the quad's rectangle, and
+				 * a mesh has none: they are filled all the same — the instance
+				 * binding starts past them — and the rest is the gradient's own
+				 * record, laid out as vulkan_fill_gradient_instance() says */
+				inst[0] = 0.0f;
+				inst[1] = 0.0f;
+				inst[2] = 1.0f;
+				inst[3] = 1.0f;
+				vulkan_fill_gradient_instance(inst + 4, options->gradient, &box,
+					pass->display_space, options->squircle);
+				vulkan_fill_fx_instance(inst + 4 + 12 + 32, &box,
+					&options->corners, &options->clipped_region);
+			} else {
+				vulkan_fill_fx_instance(inst, &box, &options->corners,
+					&options->clipped_region);
+				vulkan_fill_fx_squircle(inst + 20, options->squircle);
+				vulkan_fill_fx_vignette(inst + 20, options->vignette);
+			}
 			render_pass_mark_box_updated(pass, &(pixman_box32_t){
 				.x1 = hull.x, .y1 = hull.y,
 				.x2 = hull.x + hull.width, .y2 = hull.y + hull.height,
@@ -924,9 +942,13 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				sizeof(float) * 4, draw_color);
 
 			VkBuffer buffers[2] = {
-				mesh_span.buffer->buffer, fx_span.buffer->buffer,
+				mesh_span.buffer->buffer, inst_span.buffer->buffer,
 			};
-			VkDeviceSize offsets[2] = { mesh_span.offset, fx_span.offset };
+			/* A gradient's record starts with the quad's rectangle, which its
+			 * mesh pipeline does not declare: the instance binding starts right
+			 * after it, so the attributes line up with the ones the quad reads */
+			VkDeviceSize offsets[2] = { mesh_span.offset,
+				inst_span.offset + (gradient ? sizeof(float) * 4 : 0) };
 			vkCmdBindVertexBuffers(cb, 0, 2, buffers, offsets);
 
 			/* The clip is the scissor here: triangles cannot be cut into

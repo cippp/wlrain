@@ -384,6 +384,11 @@ struct wlr_vk_renderer {
 	// and MESH, which measures the shapes on the box the triangles came from
 	VkShaderModule fx_mesh_vert_module;
 	VkShaderModule quad_fx_mesh_frag_module;
+	// A gradient drawn through a mesh: the same triangle list, and gradient.vert
+	// and gradient.frag compiled with MESH so the shapes and the ramp are
+	// measured on the box the triangles came from
+	VkShaderModule gradient_mesh_vert_module;
+	VkShaderModule gradient_mesh_frag_module;
 	// The analytic box shadow (see shaders/box_shadow.*)
 	VkShaderModule box_shadow_vert_module;
 	VkShaderModule box_shadow_frag_module;
