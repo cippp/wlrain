@@ -17,6 +17,12 @@
  * Every state is a scene of its own, built and drawn once: a fixture renders
  * the scene's damage, and a test that reads one picture wants the whole of it,
  * not what a frame after another frame happened to touch.
+ *
+ * The last check is a rect drawn straight through a pass, with a mesh bent past
+ * its own box: the warp's bulge is the node's shape, and a renderer that clips
+ * a mesh to the box cuts it to a straight edge (the model over a whole window
+ * has no displacement left at the window's own border, so the scenes above
+ * cannot see it).
  */
 #include <assert.h>
 #include <stdint.h>
@@ -24,6 +30,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <drm_fourcc.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
 #include <wlr/render/pass.h>
 #include <wlr/types/fx/warp.h>
 #include <wlr/types/wlr_scene.h>
@@ -319,9 +328,94 @@ static uint32_t *build(enum state state) {
 	return picture;
 }
 
+/* A rect drawn through a mesh that is bent past its own box, straight through a
+ * render pass. The scene grows a warped node's region to the hull of its model
+ * (the node is drawn as the shape the model makes, outside its own box), and what
+ * the pass is given here is that region: the bulge is the node's shape, and a
+ * renderer that cuts the mesh at the box draws a straight edge where a curve is.
+ * Nothing else in this file can see it: the model over a whole window has no
+ * displacement left at the window's own border. */
+static int bulge_outside_the_box(void) {
+	struct render_fixture fixture;
+	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+		return -1;
+	}
+
+	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+		fixture.renderer, fixture.renderer->render_buffer_caps);
+	const struct wlr_drm_format *format =
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+	struct wlr_buffer *buffer = format != NULL ?
+		wlr_allocator_create_buffer(fixture.allocator, SIZE, SIZE, format) : NULL;
+	if (buffer == NULL) {
+		fprintf(stderr, "warp rect: no %dx%d buffer to draw the bulge into\n",
+			SIZE, SIZE);
+		render_fixture_fini(&fixture);
+		return -1;
+	}
+
+	struct wlr_render_pass *pass =
+		wlr_renderer_begin_buffer_pass(fixture.renderer, buffer, NULL);
+	assert(pass != NULL);
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, 0, SIZE, SIZE},
+		.color = {BASE_R / 255.0f, BASE_G / 255.0f, BASE_B / 255.0f, 1.0f},
+	});
+
+	// A 64x64 white box at BX,BY, its top-left corner pulled 20 px up and left
+	// of the box: the same displacement a drag puts on the patch's edge
+	const int BX = 96, BY = 96, SIDE = 64, PULL = 20;
+	struct wlr_fx_mesh_vertex verts[6];
+	const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+	const int order[6] = {0, 1, 2, 1, 3, 2};
+	for (int i = 0; i < 6; i++) {
+		int c = order[i];
+		double x = corner[c][0], y = corner[c][1];
+		verts[i] = (struct wlr_fx_mesh_vertex){
+			.x = x - (c == 0 ? (double)PULL / SIDE : 0),
+			.y = y - (c == 0 ? (double)PULL / SIDE : 0),
+			.u = x,
+			.v = y,
+		};
+	}
+	struct wlr_fx_mesh mesh = { .vertices = verts, .len = 6 };
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {BX, BY, SIDE, SIDE},
+		.color = {1.0f, 1.0f, 1.0f, 1.0f},
+		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+		.mesh = &mesh,
+	});
+	assert(wlr_render_pass_submit(pass));
+
+	uint32_t *frame = render_fixture_read_buffer(&fixture, buffer, SIZE, SIZE);
+	if (frame == NULL) {
+		wlr_buffer_drop(buffer);
+		render_fixture_fini(&fixture);
+		return -1;
+	}
+	// Inside the pulled corner, outside the box
+	bool bulge = is_frame(frame, BX - PULL / 2, BY - PULL / 2);
+	// ...and the box itself is still drawn
+	bool inside = is_frame(frame, BX + SIDE / 2, BY + SIDE / 2);
+	// The rest of the picture is the backdrop the rect was drawn over
+	bool backdrop = is_backdrop(frame, BX + SIDE + 8, BY + SIDE + 8);
+
+	free(frame);
+	wlr_buffer_drop(buffer);
+	render_fixture_fini(&fixture);
+	expect("the warp's bulge is cut at the rect's box", bulge);
+	expect("the warped rect is not drawn inside its box", inside);
+	expect("the warped rect painted past the region it was given", backdrop);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	(void) argc;
 	(void) argv;
+
+	if (bulge_outside_the_box() < 0) {
+		return 1;
+	}
 
 	uint32_t *plain = build(STATE_PLAIN);
 	uint32_t *rest = build(STATE_REST);
@@ -390,6 +484,7 @@ int main(int argc, char **argv) {
 	if (!checks_ok) {
 		return 1;
 	}
-	printf("warp rect: the frame bends with the window and settles on its box\n");
+	printf("warp rect: the frame bends with the window, a bulge past the box is "
+		"drawn, and both settle on their boxes\n");
 	return 0;
 }

@@ -1,6 +1,7 @@
 vulkan_shaders_src = [
 	'common.vert',
 	'fx.vert',
+	'fx_mesh.vert',
 	'mesh.vert',
 	'gradient.vert',
 	'gradient.frag',
@@ -45,6 +46,26 @@ foreach shader : ['texture.frag', 'quad.frag']
 	header = custom_target(
 		shader + '_fx_spv',
 		output: shader + '.fx.h',
+		input: shader,
+		command: args)
+
+	vulkan_shaders += [header]
+endforeach
+
+# The mesh variants: the same geometry as fx.vert's triangles, with the shapes
+# measured on the box the mesh came from (see corner_alpha.glsl). Compiled
+# separately for the same reason the FX variants are - the interface of a module
+# is fixed when it is compiled.
+foreach shader : ['quad.frag']
+	name = shader.underscorify() + '_fx_mesh_data'
+	args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@', '--vn', name, '-DFX',
+		'-DMESH']
+	if glslang_version.version_compare('>=11.0.0')
+		args += '--quiet'
+	endif
+	header = custom_target(
+		shader + '_fx_mesh_spv',
+		output: shader + '.fx_mesh.h',
 		input: shader,
 		command: args)
 

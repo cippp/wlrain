@@ -25,8 +25,11 @@ float fx_corner_dist(vec2 q, float radius, float exponent) {
 }
 
 // 0.0 outside the shape, 1.0 inside. `is_cutout` reverses it: 0.0 inside the
-// hole, 1.0 outside it.
-float fx_corner_alpha(vec2 size, vec2 position, bool is_cutout,
+// hole, 1.0 outside it. `frag_pos` is where the fragment is in the space the
+// box is measured in: gl_FragCoord for a quad, and the box-space point the
+// triangle came from for a mesh (a warp), which is measured on the box as it
+// was and not on the framebuffer the deformed triangles land in.
+float fx_corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 		float radius_tl, float radius_tr, float radius_bl, float radius_br,
 		float exponent) {
 	if (radius_tl <= 0.0
@@ -36,7 +39,7 @@ float fx_corner_alpha(vec2 size, vec2 position, bool is_cutout,
 		return 1.0;
 	}
 
-	vec2 relative_pos = (gl_FragCoord.xy - position);
+	vec2 relative_pos = (frag_pos - position);
 
 	if (relative_pos.x < 0.0 || relative_pos.y < 0.0
 			|| relative_pos.x > size.x || relative_pos.y > size.y) {

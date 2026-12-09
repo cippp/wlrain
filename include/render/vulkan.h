@@ -249,6 +249,12 @@ struct wlr_vk_pipeline_key {
 	// (a position and a uv per vertex) and triangle-list topology, instead of
 	// the generated quad and its per-instance rectangle
 	bool mesh;
+
+	// A rect drawn as a triangle list (a warp): its own vertex shader, the
+	// mesh's vertices and one fx instance as two vertex bindings, and the
+	// fragment shader's MESH variant, which measures the corners, the cutout
+	// and the vignette on the box the triangles came from
+	bool rect_mesh;
 };
 
 struct wlr_vk_pipeline {
@@ -373,6 +379,11 @@ struct wlr_vk_renderer {
 	// The same two, compiled with FX defined (see shaders/meson.build)
 	VkShaderModule tex_fx_frag_module;
 	VkShaderModule quad_fx_frag_module;
+	// A rect drawn through a mesh (a warp): its own vertex shader, two vertex
+	// bindings (the mesh and one fx instance), and quad.frag compiled with FX
+	// and MESH, which measures the shapes on the box the triangles came from
+	VkShaderModule fx_mesh_vert_module;
+	VkShaderModule quad_fx_mesh_frag_module;
 	// The analytic box shadow (see shaders/box_shadow.*)
 	VkShaderModule box_shadow_vert_module;
 	VkShaderModule box_shadow_frag_module;

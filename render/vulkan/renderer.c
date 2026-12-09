@@ -25,10 +25,12 @@
 #include "render/vulkan.h"
 #include "render/vulkan/shaders/common.vert.h"
 #include "render/vulkan/shaders/fx.vert.h"
+#include "render/vulkan/shaders/fx_mesh.vert.h"
 #include "render/vulkan/shaders/texture.frag.h"
 #include "render/vulkan/shaders/texture.frag.fx.h"
 #include "render/vulkan/shaders/quad.frag.h"
 #include "render/vulkan/shaders/quad.frag.fx.h"
+#include "render/vulkan/shaders/quad.frag.fx_mesh.h"
 #include "render/vulkan/shaders/gradient.vert.h"
 #include "render/vulkan/shaders/mesh.vert.h"
 #include "render/vulkan/shaders/gradient.frag.h"
@@ -1317,6 +1319,8 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->mesh_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->fx_mesh_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->quad_fx_mesh_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_frag_module, NULL);
@@ -1988,7 +1992,7 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 
 	if (a->fx != b->fx || a->box_shadow != b->box_shadow ||
 			a->blur != b->blur || a->gradient != b->gradient ||
-			a->mesh != b->mesh) {
+			a->mesh != b->mesh || a->rect_mesh != b->rect_mesh) {
 		return false;
 	}
 
@@ -2032,6 +2036,45 @@ static const VkPipelineVertexInputStateCreateInfo mesh_vert_input = {
 	.pVertexBindingDescriptions = &mesh_vert_binding,
 	.vertexAttributeDescriptionCount = 2,
 	.pVertexAttributeDescriptions = mesh_vert_attrs,
+};
+
+// A warped rect: the mesh's vertices (binding 0, the same layout as a texture
+// mesh) and one instance's worth of fx parameters (binding 1). The two are
+// separate bindings because they have different input rates, and the fx block
+// sits at locations 6..10 so that the mesh's own two attributes keep 0 and 1.
+static const VkVertexInputBindingDescription rect_mesh_vert_bindings[2] = {
+	{
+		.binding = 0,
+		.stride = sizeof(float) * 4,
+		.inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+	},
+	{
+		.binding = 1,
+		.stride = sizeof(float) * WLR_VK_FX_INSTANCE_FLOATS,
+		.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE,
+	},
+};
+static const VkVertexInputAttributeDescription rect_mesh_vert_attrs[7] = {
+	{ .location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = 0 },
+	{ .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,
+		.offset = sizeof(float) * 2 },
+	{ .location = 6, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = 0 },
+	{ .location = 7, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 4 },
+	{ .location = 8, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 8 },
+	{ .location = 9, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 12 },
+	{ .location = 10, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
+		.offset = sizeof(float) * 16 },
+};
+static const VkPipelineVertexInputStateCreateInfo rect_mesh_vert_input = {
+	.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+	.vertexBindingDescriptionCount = 2,
+	.pVertexBindingDescriptions = rect_mesh_vert_bindings,
+	.vertexAttributeDescriptionCount = 7,
+	.pVertexAttributeDescriptions = rect_mesh_vert_attrs,
 };
 
 static const VkPipelineVertexInputStateCreateInfo instance_vert_input = {
@@ -2209,7 +2252,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->mesh ? renderer->mesh_vert_module :
+		.module = key->rect_mesh ? renderer->fx_mesh_vert_module :
+			key->mesh ? renderer->mesh_vert_module :
 			key->gradient ? renderer->gradient_vert_module :
 			key->box_shadow ? renderer->box_shadow_vert_module :
 			key->fx ? renderer->fx_vert_module : renderer->vert_module,
@@ -2242,8 +2286,9 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = key->gradient ? renderer->gradient_frag_module :
+							.module = key->gradient ? renderer->gradient_frag_module :
 				key->box_shadow ? renderer->box_shadow_frag_module :
+				key->rect_mesh ? renderer->quad_fx_mesh_frag_module :
 				key->fx ? renderer->quad_fx_frag_module :
 				renderer->quad_frag_module,
 			.pName = "main",
@@ -2264,7 +2309,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 
 	VkPipelineInputAssemblyStateCreateInfo assembly = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-		.topology = key->mesh ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
+		.topology = key->mesh || key->rect_mesh ?
+			VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
 			VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
 	};
 
@@ -2333,7 +2379,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->mesh ? &mesh_vert_input :
+		.pVertexInputState = key->rect_mesh ? &rect_mesh_vert_input :
+			key->mesh ? &mesh_vert_input :
 			key->gradient ? &gradient_instance_vert_input :
 			key->box_shadow ? &shadow_instance_vert_input :
 			key->fx ? &fx_instance_vert_input : &instance_vert_input,
@@ -2776,6 +2823,29 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->mesh_vert_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create mesh vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(fx_mesh_vert_data),
+		.pCode = fx_mesh_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->fx_mesh_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create the warped rect vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(quad_frag_fx_mesh_data),
+		.pCode = quad_frag_fx_mesh_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL,
+		&renderer->quad_fx_mesh_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create the warped rect fragment shader module", res);
 		return false;
 	}
 
