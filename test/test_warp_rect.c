@@ -25,6 +25,7 @@
  * cannot see it).
  */
 #include <assert.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -624,11 +625,86 @@ static int bulge_outside_the_box(bool with_gradient) {
 	return 0;
 }
 
+/* A node drawn through a warp is painted into its own box, and the mesh's
+ * positions are 0..1 of that box. The box the node *covers* is the hull of the
+ * deformed grid, which starts at a different place and reaches further: painting
+ * the mesh into that one stretches the shape by the ratio of the two, and every
+ * shape the shader measures in the box — the corners, the cutout, the vignette —
+ * lands past the geometry that should have been clipped by it. A rounded corner
+ * then comes out square, which is what a frame mid-drag looked like.
+ *
+ * The corner is the feature to read: the extent of the picture cannot tell the
+ * two apart (the clip is the hull, so a stretched shape is cut back to within a
+ * pixel of where it belongs), and only what the stretch moves *inside* can.
+ */
+static int scene_warps_into_the_node_box(void) {
+	struct render_fixture fixture;
+	if (!render_fixture_init(&fixture, SIZE, SIZE)) {
+		return -1;
+	}
+
+	const int RX = 28, RY = 78, RW = 200, RH = 100, CORNER = 24;
+	const int MW = RW - 40, MH = RH - 40, DRAG = 40;
+	struct wlr_scene_rect *backdrop = wlr_scene_rect_create(&fixture.scene->tree,
+		SIZE, SIZE, (float[4]){BASE_R / 255.0f, BASE_G / 255.0f,
+			BASE_B / 255.0f, 1.0f});
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fixture.scene->tree,
+		RW, RH, (float[4]){1.0f, 1.0f, 1.0f, 1.0f});
+	assert(backdrop != NULL && rect != NULL);
+	wlr_scene_node_set_position(&rect->node, RX, RY);
+	wlr_scene_rect_set_corner_radii(rect, (struct fx_corner_radii){
+		.top_left = CORNER, .top_right = CORNER,
+		.bottom_right = CORNER, .bottom_left = CORNER,
+	});
+
+	// The model's box is the rect's middle, the way a window's model is the
+	// window and the frame around it sits outside: the rect's own edges then lie
+	// in the patch's extrapolation, which the drag shifts, so the box the node
+	// covers is wider than the node's own
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(RX, RY, MW, MH);
+	assert(warp != NULL);
+	wlr_fx_warp_grab(warp, MW / 2.0, MH / 2.0);
+	wlr_fx_warp_move(warp, MW / 2.0 + DRAG, MH / 2.0);
+	wlr_scene_rect_set_warp(rect, warp, RX, RY);
+
+	uint32_t *frame = render_fixture_frame(&fixture);
+	if (frame == NULL) {
+		wlr_fx_warp_destroy(warp);
+		render_fixture_fini(&fixture);
+		return -1;
+	}
+
+	// The corner the model gives the rect's bottom-right: outside the arc (the
+	// corner pixel itself), and just inside the shape a few pixels along the
+	// edges. Both are read at the rect's own corner, which is where the arc is
+	// drawn when the node's box is the box the mesh was built for
+	double corner_x = 0, corner_y = 0, edge_x = 0, edge_y = 0;
+	wlr_fx_warp_evaluate_at(warp, RX + RW - 1, RY + RH - 1, &corner_x, &corner_y);
+	wlr_fx_warp_evaluate_at(warp, RX + RW - 4, RY + RH - CORNER, &edge_x, &edge_y);
+	bool corner_painted = is_frame(frame, (int)corner_x, (int)corner_y);
+	bool edge_painted = is_frame(frame, (int)edge_x, (int)edge_y);
+
+	if (corner_painted) {
+		fprintf(stderr, "warp rect: the warped node's corner is square at %d,%d\n",
+			(int)corner_x, (int)corner_y);
+	}
+	expect("a warped node's rounded corner is drawn square", !corner_painted);
+	expect("the warped node is not drawn along its edge", edge_painted);
+
+	free(frame);
+	wlr_fx_warp_destroy(warp);
+	render_fixture_fini(&fixture);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	(void) argc;
 	(void) argv;
 
 	if (shadow_follows_the_mesh() < 0 || sheared_gradient_uses_box_space() < 0) {
+		return 1;
+	}
+	if (scene_warps_into_the_node_box() < 0) {
 		return 1;
 	}
 	if (bulge_outside_the_box(false) < 0 || bulge_outside_the_box(true) < 0) {
