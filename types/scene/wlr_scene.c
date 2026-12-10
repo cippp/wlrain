@@ -110,6 +110,13 @@ static void scene_node_grow_box_by_animation(struct wlr_scene_node *node,
 }
 
 static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
+		struct wlr_box *box);
+
+// The node's own box: its size in its own pixels, at its own origin, before
+// anything an effect draws outside it. The damage, the visibility and the hit
+// testing want the grown box (see scene_node_get_bounding_box()); drawing keeps
+// this one, or the shape a warp made would be stretched into the bulge
+static bool scene_node_get_own_box(struct wlr_scene_node *node,
 		struct wlr_box *box) {
 	*box = (struct wlr_box){0};
 	if (!node->enabled) {
@@ -150,14 +157,6 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			wlr_output_transform_coords(scene_buffer->transform,
 					&buffer_box.width, &buffer_box.height);
 		}
-		// A deformed buffer can reach past its box: the springs pull it out on
-		// the way and it is drawn outside the box's quad, so the bulge has to be
-		// part of what the node covers (bounds are in the buffer's own pixels,
-		// like the model)
-		if (scene_buffer->warp != NULL && wlr_fx_warp_is_active(scene_buffer->warp)) {
-			struct wlr_box warp_box = scene_buffer_warp_bounds(scene_buffer);
-			wlr_box_bounds(&buffer_box, &buffer_box, &warp_box);
-		}
 		wlr_box_bounds(box, box, &buffer_box);
 		break;
 	case WLR_SCENE_NODE_RECT:;
@@ -166,13 +165,6 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			.width = scene_rect->width,
 			.height = scene_rect->height,
 		};
-		// A deformed rect can reach past its box, like a deformed buffer: the
-		// bulge is drawn outside the box's quad, so it is part of what the node
-		// covers (bounds are in the rect's own pixels, like the model)
-		if (scene_rect->warp != NULL && wlr_fx_warp_is_active(scene_rect->warp)) {
-			struct wlr_box warp_box = scene_rect_warp_bounds(scene_rect);
-			wlr_box_bounds(&rect_box, &rect_box, &warp_box);
-		}
 		wlr_box_bounds(box, box, &rect_box);
 		break;
 	case WLR_SCENE_NODE_BLUR:;
@@ -197,14 +189,47 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 			.width = scene_shadow->width,
 			.height = scene_shadow->height,
 		};
-		// A deformed shadow reaches past its box, like a deformed rect: the
-		// shape it is drawn as is part of what the node covers
+		wlr_box_bounds(box, box, &shadow_box);
+		break;
+	}
+
+	return !wlr_box_empty(box);
+}
+
+// What the node covers, which is more than its own box when a warp draws it
+// outside: the springs pull the shape past the box it came from, and the bulge
+// is drawn, so it has to be damaged and hit-tested. The bounds are in the
+// node's own pixels, like the model
+static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
+		struct wlr_box *box) {
+	if (!scene_node_get_own_box(node, box)) {
+		return false;
+	}
+
+	switch (node->type) {
+	case WLR_SCENE_NODE_BUFFER:;
+		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
+		if (scene_buffer->warp != NULL && wlr_fx_warp_is_active(scene_buffer->warp)) {
+			struct wlr_box warp_box = scene_buffer_warp_bounds(scene_buffer);
+			wlr_box_bounds(box, box, &warp_box);
+		}
+		break;
+	case WLR_SCENE_NODE_RECT:;
+		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
+		if (scene_rect->warp != NULL && wlr_fx_warp_is_active(scene_rect->warp)) {
+			struct wlr_box warp_box = scene_rect_warp_bounds(scene_rect);
+			wlr_box_bounds(box, box, &warp_box);
+		}
+		break;
+	case WLR_SCENE_NODE_SHADOW:;
+		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
 		if (scene_shadow->warp != NULL &&
 				wlr_fx_warp_is_active(scene_shadow->warp)) {
 			struct wlr_box warp_box = scene_shadow_warp_bounds(scene_shadow);
-			wlr_box_bounds(&shadow_box, &shadow_box, &warp_box);
+			wlr_box_bounds(box, box, &warp_box);
 		}
-		wlr_box_bounds(box, box, &shadow_box);
+		break;
+	default:
 		break;
 	}
 
@@ -3035,7 +3060,15 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		.x = x,
 		.y = y,
 	};
-	scene_node_get_size(node, &dst_box.width, &dst_box.height);
+	// The node's own box, not the one it covers: a mesh carries the bulge in its
+	// vertex positions, and a box grown to the warp's hull would stretch the
+	// shape and shift it by the hull's offset (the springs move the box's
+	// top-left too). The clip is `render_region`, which does follow the hull
+	struct wlr_box own_box;
+	if (scene_node_get_own_box(node, &own_box)) {
+		dst_box.width = own_box.width;
+		dst_box.height = own_box.height;
+	}
 	transform_output_box(&dst_box, data);
 
 	pixman_region32_t opaque;
