@@ -1047,9 +1047,11 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		if (use_fx) {
 			vulkan_fill_fx_instance(inst + 4, fx_box, corners, clipped_region);
 			vulkan_fill_fx_squircle(inst + 20, squircle);
-			// The blur's base options have no vignette: it carries the
-			// shape and the radii of the node, nothing else
-			vulkan_fill_fx_vignette(inst + 20, FX_VIGNETTE_NONE);
+			// The image is drawn with the texture shader, which reads
+			// these three floats as the colour filter and not as a
+			// rect's vignette: a filter of zero multiplies the colour
+			// to black, which is what a rounded blur drew here before
+			vulkan_fill_fx_color_filter(inst + 20, NULL);
 		}
 		if (pass->two_pass) {
 			rect_union_add(&pass->updated_region, rect);
