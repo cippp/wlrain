@@ -61,6 +61,36 @@ static struct wlr_buffer *make_patch(struct render_fixture *fx) {
 	return buffer;
 }
 
+/* A 100x100 white buffer whose last column is red, and the number of red pixels
+ * a frame draws outside the box's rectangle: what a mesh cell that opens at the
+ * edge smears of the edge itself. */
+#define EDGE 100
+
+static struct wlr_buffer *make_edge(struct render_fixture *fx) {
+	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
+		fx->renderer, fx->renderer->render_buffer_caps);
+	const struct wlr_drm_format *format =
+		wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888);
+	assert(format != NULL);
+	struct wlr_buffer *buffer = wlr_allocator_create_buffer(fx->allocator,
+		EDGE, EDGE, format);
+	assert(buffer != NULL);
+
+	struct wlr_render_pass *pass =
+		wlr_renderer_begin_buffer_pass(fx->renderer, buffer, NULL);
+	assert(pass != NULL);
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {0, 0, EDGE, EDGE},
+		.color = {1.0f, 1.0f, 1.0f, 1.0f},
+	});
+	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+		.box = {EDGE - 1, 0, 1, EDGE},
+		.color = {1.0f, 0.0f, 0.0f, 1.0f},
+	});
+	assert(wlr_render_pass_submit(pass));
+	return buffer;
+}
+
 static void step(struct wlr_scene_buffer *buffer, struct wlr_fx_warp *warp,
 		int ms) {
 	for (int t = 0; t < ms; t += 16) {
@@ -250,6 +280,50 @@ int main(int argc, char **argv) {
 	free(round_drag);
 	free(square_drag);
 	wlr_fx_warp_destroy(round);
+	// The cell at the edge of a deformed buffer: its text and its border row
+	// are stretched over the whole cell a deformation opens there. Sampling on
+	// the texel centres instead of edge to edge is what keeps that smear to the
+	// half texel the edge still has, and the red column of this buffer is the
+	// border row to count it with.
+	wlr_scene_node_set_enabled(&node->node, false);
+	struct wlr_buffer *edge_buffer = make_edge(&fixture);
+	struct wlr_scene_buffer *edge_node =
+		wlr_scene_buffer_create(&fixture.scene->tree, edge_buffer);
+	assert(edge_node != NULL);
+	wlr_scene_node_set_position(&edge_node->node, 0, 0);
+	struct wlr_fx_warp *edge_warp = wlr_fx_warp_create(0, 0, EDGE, EDGE);
+	assert(edge_warp != NULL);
+	wlr_scene_buffer_set_warp(edge_node, edge_warp);
+	wlr_fx_warp_grab(edge_warp, EDGE / 2.0, EDGE / 2.0);
+	wlr_fx_warp_move(edge_warp, EDGE / 2.0 + 40, EDGE / 2.0);
+	for (int t = 0; t < 96; t += 16) {
+		if (!wlr_fx_warp_step(edge_warp, 16)) {
+			break;
+		}
+		wlr_scene_buffer_warp_refresh(edge_node);
+	}
+	uint32_t *edge_frame = render_fixture_frame(&fixture);
+	assert(edge_frame != NULL);
+	int red_out = 0;
+	for (int y = 0; y < EDGE; y++) {
+		for (int x = EDGE; x < SIZE; x++) {
+			uint32_t px = render_frame_pixel(edge_frame, SIZE, x, y);
+			if (render_frame_red(px) > 150 && render_frame_green(px) < 100) {
+				red_out++;
+			}
+		}
+	}
+	// Measured on both renderers: 34 of the 408 red pixels a frame draws outside
+	// the box are the edge's own (34 with the texel centres, 80 without). What
+	// is left is the half texel the edge still has, which only a finer grid at
+	// the edge would take away
+	expect("the edge column smears over the whole cell the deformation opens",
+		red_out <= 40);
+	printf("warp scene: the edge column smears %d pixels past the box\n", red_out);
+	free(edge_frame);
+	wlr_fx_warp_destroy(edge_warp);
+	wlr_buffer_drop(edge_buffer);
+
 	render_fixture_fini(&fixture);
 
 	if (!checks_ok) {

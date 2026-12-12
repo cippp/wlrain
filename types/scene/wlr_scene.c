@@ -2799,9 +2799,17 @@ static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
 	if (wlr_fbox_empty(&src)) {
 		src = (struct wlr_fbox){0, 0, texture->width, texture->height};
 	}
+	// The grid's uv runs from edge to edge, but a texture is sampled at the
+	// centres of its texels: with 0..1 the outer row's last texel is stretched
+	// over the whole of the cell a deformation opens at the edge, so the text
+	// glued to it smears out in blocks. Half a texel in on both sides puts the
+	// grid on the centres, and what a stretched cell can smear is the half
+	// texel the edge still has
 	for (size_t i = 0; i < n; i++) {
-		verts[i].u = (src.x + verts[i].u * src.width) / texture->width;
-		verts[i].v = (src.y + verts[i].v * src.height) / texture->height;
+		verts[i].u = (src.x + 0.5 + verts[i].u * (src.width - 1.0)) /
+			texture->width;
+		verts[i].v = (src.y + 0.5 + verts[i].v * (src.height - 1.0)) /
+			texture->height;
 	}
 
 	*mesh = (struct wlr_fx_mesh){.vertices = verts, .len = n};
