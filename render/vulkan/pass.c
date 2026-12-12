@@ -923,8 +923,13 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			} else {
 				vulkan_fill_fx_instance(inst, &box, &options->corners,
 					&options->clipped_region);
-				vulkan_fill_fx_squircle(inst + 20, options->squircle);
-				vulkan_fill_fx_vignette(inst + 20, options->vignette);
+				/* The mesh pipeline's instance binding starts at the box,
+				 * not at the quad's rectangle (see rect_mesh_vert_attrs):
+				 * the corner's shape and the vignette go one vec4 earlier
+				 * than they do in a quad's record, where the rectangle is
+				 * in front of them */
+				vulkan_fill_fx_squircle(inst + 16, options->squircle);
+				vulkan_fill_fx_vignette(inst + 16, options->vignette);
 				if (shadow) {
 					/* .x is the sigma, the rest is reserved (the same
 					 * record the quad path writes) */
@@ -1080,12 +1085,12 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	bool fx = fx_is_active(&options->corners, &options->clipped_region) ||
 		!fx_color_filter_is_identity(options->color_filter);
 
-	// A mesh replaces the quad: the rounded corners, the cutout and the colour
-	// filter all describe the box, which the caller's triangles do not use
+	// A mesh draws the quad's triangles: the rounded corners, the cutout and
+	// the colour filter still describe the box the triangles came from, and the
+	// mesh pipeline measures them on the point each vertex carried (see
+	// texture.frag's MESH). Dropping them here squared a window off for as long
+	// as its drag lasted
 	bool mesh = !wlr_fx_mesh_is_empty(options->mesh);
-	if (mesh) {
-		fx = false;
-	}
 
 	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
 	assert(texture->renderer == renderer);
@@ -1133,9 +1138,12 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	const size_t instance_floats = fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
 	const VkDeviceSize instance_size = instance_floats * sizeof(float);
 	// A mesh is a vertex stream (x, y, u, v per vertex) instead of one instance
-	// per clipped rectangle
+	// per clipped rectangle. With effects on, one instance record follows the
+	// triangles: a warp is one draw of one node, so its radii, its cutout and
+	// its corner shape are the same for every triangle of the mesh
 	VkDeviceSize stage_size = mesh ?
-		options->mesh->len * 4 * sizeof(float) :
+		options->mesh->len * 4 * sizeof(float) +
+			(fx ? instance_size : 0) :
 		clip_rects_len * instance_size;
 	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
 		stage_size, 16);
@@ -1286,6 +1294,17 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 			instance_data[i * 4 + 2] = v->u;
 			instance_data[i * 4 + 3] = v->v;
 		}
+		if (fx) {
+			float *inst = instance_data + options->mesh->len * 4;
+			vulkan_fill_fx_instance(inst, &dst_box, &options->corners,
+				&options->clipped_region);
+			// The mesh binding starts at the box, so the corner's shape is one
+			// vec4 earlier than in a quad's record (see the rect mesh above)
+			vulkan_fill_fx_squircle(inst + 16, options->squircle);
+			// A texture is not a rect: a vignette is the rect's option, and
+			// the three floats it would use are the colour filter's
+			vulkan_fill_fx_color_filter(inst + 16, options->color_filter);
+		}
 	} else for (int i = 0; i < clip_rects_len; i++) {
 		const pixman_box32_t *rect = &clip_rects[i];
 		render_pass_mark_box_updated(pass, rect);
@@ -1317,9 +1336,24 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	}
 	pixman_region32_fini(&clip);
 
-	VkDeviceSize vb_offset = span.offset;
-	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &vb_offset);
+	if (mesh && fx) {
+		// The triangles and the fx record are one span, bound as two streams:
+		// one per vertex, one for the whole draw
+		VkDeviceSize offsets[2] = {
+			span.offset,
+			span.offset + options->mesh->len * 4 * sizeof(float),
+		};
+		vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offsets[0]);
+		vkCmdBindVertexBuffers(cb, 1, 1, &span.buffer->buffer, &offsets[1]);
+	} else {
+		VkDeviceSize vb_offset = span.offset;
+		vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &vb_offset);
+	}
 	if (mesh) {
+		// One draw of the triangles, under the scissor the pass already has:
+		// the clip region is gone by now (pixman_region32_fini above), and a
+		// mesh cannot be cut into its rectangles anyway (the rect mesh path
+		// scissor per rectangle; a texture's mesh is one node's own shape)
 		vkCmdDraw(cb, (uint32_t)options->mesh->len, 1, 0, 0);
 	} else {
 		vkCmdDraw(cb, 4, clip_rects_len, 0, 0);

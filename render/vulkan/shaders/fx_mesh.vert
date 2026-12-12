@@ -38,6 +38,14 @@ layout(location = 9) in vec4 inst_fx_clip_radii;
 // The corner's shape: .x is the exponent and .yzw the vignette (see quad.frag)
 layout(location = 10) in vec4 inst_fx_params;
 
+#ifdef TEXTURE_MESH
+// The box point the vertex came from, which the texture's own coordinate cannot
+// give it: a buffer's mesh uv is 0..1 of the frame it samples, and this shader
+// maps it back through the source box in the push constants. The corners are
+// measured on this, so a deformed window keeps them (see texture.frag).
+layout(location = 6) out vec2 uv_box;
+#endif
+
 layout(location = 0) out vec2 uv;
 layout(location = 1) flat out vec4 fx_box;
 layout(location = 2) flat out vec4 fx_radii;
@@ -50,6 +58,9 @@ void main() {
 		data.proj_packed[1], data.proj_packed[4], 0,
 		data.proj_packed[2], data.proj_packed[5], 1);
 	uv = in_uv;
+#ifdef TEXTURE_MESH
+	uv_box = (in_uv - data.uv_offset) / data.uv_size;
+#endif
 	fx_box = inst_fx_box;
 	fx_radii = inst_fx_radii;
 	fx_clip_box = inst_fx_clip_box;

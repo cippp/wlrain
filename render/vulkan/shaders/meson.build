@@ -56,7 +56,7 @@ endforeach
 # measured on the box the mesh came from (see corner_alpha.glsl). Compiled
 # separately for the same reason the FX variants are - the interface of a module
 # is fixed when it is compiled.
-foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag', 'box_shadow.vert']
+foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag', 'box_shadow.vert', 'texture.frag']
 	name = shader.underscorify() + '_fx_mesh_data'
 	args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@', '--vn', name, '-DFX',
 		'-DMESH']
@@ -71,6 +71,19 @@ foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag', 'box_shadow.ver
 
 	vulkan_shaders += [header]
 endforeach
+
+# A warped texture: the same triangles as fx_mesh.vert, with the box point the
+# fragment needs to measure the corners on handed over as well (see the shader).
+tex_mesh_vert_args = [glslang, '-V', '@INPUT@', '-o', '@OUTPUT@',
+	'--vn', 'fx_mesh_tex_vert_data', '-DTEXTURE_MESH']
+if glslang_version.version_compare('>=11.0.0')
+	tex_mesh_vert_args += '--quiet'
+endif
+vulkan_shaders += custom_target(
+	'fx_mesh.vert.tex_spv',
+	output: 'fx_mesh.vert.tex.h',
+	input: 'fx_mesh.vert',
+	command: tex_mesh_vert_args)
 
 # The last upsample with the effects folded in: same source, one more fragment
 # tail, so the chain is one pass shorter when brightness/contrast/saturation or

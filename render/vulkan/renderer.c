@@ -28,6 +28,8 @@
 #include "render/vulkan/shaders/fx_mesh.vert.h"
 #include "render/vulkan/shaders/texture.frag.h"
 #include "render/vulkan/shaders/texture.frag.fx.h"
+#include "render/vulkan/shaders/texture.frag.fx_mesh.h"
+#include "render/vulkan/shaders/fx_mesh.vert.tex.h"
 #include "render/vulkan/shaders/quad.frag.h"
 #include "render/vulkan/shaders/quad.frag.fx.h"
 #include "render/vulkan/shaders/quad.frag.fx_mesh.h"
@@ -1323,6 +1325,8 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->gradient_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->mesh_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->fx_mesh_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->tex_mesh_vert_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->tex_fx_mesh_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_mesh_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->gradient_mesh_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->box_shadow_mesh_vert_module, NULL);
@@ -2357,7 +2361,9 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 	stages[0] = (VkPipelineShaderStageCreateInfo) {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = key->rect_mesh ? (key->box_shadow ?
+		.module = key->source == WLR_VK_SHADER_SOURCE_TEXTURE &&
+			key->mesh && key->fx ? renderer->tex_mesh_vert_module :
+			key->rect_mesh ? (key->box_shadow ?
 			renderer->box_shadow_mesh_vert_module :
 			key->gradient ? renderer->gradient_mesh_vert_module :
 			renderer->fx_mesh_vert_module) :
@@ -2409,7 +2415,9 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = key->fx ? renderer->tex_fx_frag_module :
+			.module = key->fx ? (key->mesh ?
+				renderer->tex_fx_mesh_frag_module :
+				renderer->tex_fx_frag_module) :
 				renderer->tex_frag_module,
 			.pName = "main",
 			.pSpecializationInfo = &specialization,
@@ -2489,7 +2497,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		.pMultisampleState = &multisample,
 		.pViewportState = &viewport,
 		.pDynamicState = &dynamic,
-		.pVertexInputState = key->rect_mesh ? (key->box_shadow ?
+		.pVertexInputState = key->mesh && key->fx ? &rect_mesh_vert_input :
+			key->rect_mesh ? (key->box_shadow ?
 			&shadow_mesh_vert_input :
 			key->gradient ? &gradient_mesh_vert_input : &rect_mesh_vert_input) :
 			key->mesh ? &mesh_vert_input :
@@ -2946,6 +2955,29 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->fx_mesh_vert_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create the warped rect vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(fx_mesh_tex_vert_data),
+		.pCode = fx_mesh_tex_vert_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->tex_mesh_vert_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create the warped texture vertex shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(texture_frag_fx_mesh_data),
+		.pCode = texture_frag_fx_mesh_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL,
+		&renderer->tex_fx_mesh_frag_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create the warped texture fragment shader module", res);
 		return false;
 	}
 

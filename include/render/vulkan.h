@@ -383,6 +383,10 @@ struct wlr_vk_renderer {
 	// bindings (the mesh and one fx instance), and quad.frag compiled with FX
 	// and MESH, which measures the shapes on the box the triangles came from
 	VkShaderModule fx_mesh_vert_module;
+	// A warped texture with its effects on: the same triangles, plus the box
+	// point the fragment measures the corners on (see texture.frag's MESH)
+	VkShaderModule tex_mesh_vert_module;
+	VkShaderModule tex_fx_mesh_frag_module;
 	VkShaderModule quad_fx_mesh_frag_module;
 	// A gradient drawn through a mesh: the same triangle list, and gradient.vert
 	// and gradient.frag compiled with MESH so the shapes and the ramp are

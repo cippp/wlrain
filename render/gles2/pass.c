@@ -365,6 +365,66 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	pop_gles2_debug(renderer);
 }
 
+/* A texture drawn through a mesh with its effects on: the rounded corners, the
+ * cutout and the colour filter are measured on the box point each vertex came
+ * from (see tex_round_*.frag), so a deformed window keeps its rounded corner
+ * wherever its body goes. Without this a warped buffer went through tex_mesh,
+ * which has no corners at all: the window squared off for as long as the drag
+ * lasted, and came back round at the settle. */
+static void render_pass_add_texture_mesh_(struct wlr_render_pass *wlr_pass,
+		const struct wlr_render_texture_options *options,
+		struct wlr_gles2_texture *texture, float alpha,
+		struct wlr_gles2_tex_shader *shader,
+		const struct wlr_gles2_fx_corners_locations *corners,
+		const struct wlr_gles2_fx_options *fx) {
+	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+
+	struct wlr_box dst_box;
+	struct wlr_fbox src_fbox;
+	wlr_render_texture_options_get_dst_box(options, &dst_box);
+	wlr_render_texture_options_get_src_box(options, &src_fbox);
+	src_fbox.x /= options->texture->width;
+	src_fbox.y /= options->texture->height;
+	src_fbox.width /= options->texture->width;
+	src_fbox.height /= options->texture->height;
+
+	push_gles2_debug(renderer);
+
+	// A corner is a hole in the destination, so it needs blending
+	setup_blending(WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+	glUseProgram(shader->program);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(texture->target, texture->tex);
+	switch (options->filter_mode) {
+	case WLR_SCALE_FILTER_BILINEAR:
+		glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		break;
+	case WLR_SCALE_FILTER_NEAREST:
+		glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		break;
+	}
+
+	glUniform1i(shader->tex, 0);
+	glUniform1f(shader->alpha, alpha);
+	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+	set_fx_corners_uniforms(corners, &dst_box, fx);
+	// The shapes are measured on the box point the triangle came from: the
+	// mesh's texture coordinate, mapped back through the source box
+	glUniform1i(shader->mesh_space, 1);
+	glUniform4f(shader->tex_src, (float)src_fbox.x, (float)src_fbox.y,
+		(float)src_fbox.width, (float)src_fbox.height);
+
+	draw_mesh_clipped(shader->pos_attrib, shader->uv_attrib, options->mesh,
+		options->clip);
+
+	glBindTexture(texture->target, 0);
+	pop_gles2_debug(renderer);
+}
+
 static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options,
 		const struct wlr_gles2_fx_options *fx) {
@@ -435,7 +495,14 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 	}
 
 	if (!wlr_fx_mesh_is_empty(options->mesh) && texture->target == GL_TEXTURE_2D) {
-		render_pass_add_mesh_(wlr_pass, options, texture, alpha);
+		// The plain mesh program has no corners: with effects on, the rounded
+		// one draws the triangles and keeps them
+		if (corners != NULL) {
+			render_pass_add_texture_mesh_(wlr_pass, options, texture, alpha,
+				shader, corners, fx);
+		} else {
+			render_pass_add_mesh_(wlr_pass, options, texture, alpha);
+		}
 		return;
 	}
 
