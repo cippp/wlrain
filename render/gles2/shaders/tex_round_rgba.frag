@@ -14,8 +14,19 @@ precision mediump float;
 #endif
 
 varying vec2 v_texcoord;
+// The mesh's own texture coordinate, bound only when the quad is drawn as
+// triangles (see the uniform below)
+varying vec2 v_uv;
 uniform sampler2D tex;
 uniform float alpha;
+
+// True when the quad is drawn through a mesh (a warp): the triangles carry the
+// texture coordinate, and the box's own point is recovered from it with tex_src
+// (the source box, 0..1 of the frame). The corners are then measured on that
+// point, so a deformed window keeps its rounded corner wherever its body goes,
+// instead of the corner staying on the box it used to fill.
+uniform bool mesh_space;
+uniform vec4 tex_src;
 
 uniform vec2 size;
 uniform vec2 position;
@@ -42,10 +53,15 @@ float corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 		float exponent);
 
 void main() {
+	vec2 texcoord = mesh_space ? v_uv : v_texcoord;
+	vec2 frag_pos = mesh_space
+		? position + (v_uv - tex_src.xy) / tex_src.zw * size
+		: gl_FragCoord.xy;
+
 	float quad_corner_alpha = corner_alpha(
 		size - 1.0,
 		position + 0.5,
-		gl_FragCoord.xy,
+		frag_pos,
 		false,
 		radius_top_left,
 		radius_top_right,
@@ -57,7 +73,7 @@ void main() {
 	float clip_corner_alpha = corner_alpha(
 		clip_size - 1.0,
 		clip_position + 0.5,
-		gl_FragCoord.xy,
+		frag_pos,
 		true,
 		clip_radius_top_left,
 		clip_radius_top_right,
@@ -66,7 +82,7 @@ void main() {
 		squircle
 	);
 
-	vec4 color = texture2D(tex, v_texcoord) * alpha;
+	vec4 color = texture2D(tex, texcoord) * alpha;
 	if (color_filter != vec3(1.0)) {
 		// Contrast and brightness act on the colour the texture has, and the
 		// saturation on the one they produce; the alpha is not the filter's

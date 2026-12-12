@@ -940,6 +940,10 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_round_rgba.base.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_round_rgba.base.alpha = glGetUniformLocation(prog, "alpha");
 	renderer->shaders.tex_round_rgba.base.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.tex_round_rgba.base.uv_attrib = glGetAttribLocation(prog, "uv");
+	renderer->shaders.tex_round_rgba.base.mesh_space =
+		glGetUniformLocation(prog, "mesh_space");
+	renderer->shaders.tex_round_rgba.base.tex_src = glGetUniformLocation(prog, "tex_src");
 	get_fx_corners_locations(&renderer->shaders.tex_round_rgba.corners, prog);
 
 	renderer->shaders.tex_round_rgbx.base.program = prog =
@@ -953,6 +957,10 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_round_rgbx.base.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_round_rgbx.base.alpha = glGetUniformLocation(prog, "alpha");
 	renderer->shaders.tex_round_rgbx.base.pos_attrib = glGetAttribLocation(prog, "pos");
+	renderer->shaders.tex_round_rgbx.base.uv_attrib = glGetAttribLocation(prog, "uv");
+	renderer->shaders.tex_round_rgbx.base.mesh_space =
+		glGetUniformLocation(prog, "mesh_space");
+	renderer->shaders.tex_round_rgbx.base.tex_src = glGetUniformLocation(prog, "tex_src");
 	get_fx_corners_locations(&renderer->shaders.tex_round_rgbx.corners, prog);
 
 	renderer->shaders.blur1.program = prog =

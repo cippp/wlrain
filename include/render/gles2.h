@@ -44,6 +44,14 @@ struct wlr_gles2_tex_shader {
 	GLint tex;
 	GLint alpha;
 	GLint pos_attrib;
+	// The rounded programs can draw a mesh as well as a quad: the triangles
+	// carry the texture coordinate in this attribute, and the shapes are
+	// measured on the box point it came from, which tex_src recovers from it
+	// (the source box, 0..1 of the frame). Zero on the plain programs, whose
+	// shaders have neither.
+	GLint uv_attrib;
+	GLint mesh_space;
+	GLint tex_src;
 };
 
 // A texture drawn as a triangle list: the position is the same 0..1 of the

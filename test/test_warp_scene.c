@@ -203,6 +203,53 @@ int main(int argc, char **argv) {
 	free(part_frame);
 	wlr_fx_warp_destroy(big);
 	wlr_buffer_drop(part);
+
+	// A rounded corner on a deformed buffer: the corner mask is measured on the
+	// box point each triangle came from, so it goes with the body. Without it a
+	// warped buffer went through the plain mesh program, which has no corners:
+	// the window squared off for as long as the drag lasted (seen on a real
+	// panel, not here) and came back round at the settle. The corner is read at
+	// rest and mid-drag, where the pull in the middle leaves it where it was.
+	wlr_scene_node_set_enabled(&part_node->node, false);
+	wlr_scene_node_set_enabled(&node->node, true);
+	wlr_scene_buffer_set_corner_radii(node,
+		(struct fx_corner_radii){20.0f, 20.0f, 20.0f, 20.0f});
+	struct wlr_fx_warp *round = wlr_fx_warp_create(0, 0, PATCH, PATCH);
+	assert(round != NULL);
+	wlr_scene_buffer_set_warp(node, round);
+	uint32_t *round_rest = render_fixture_frame(&fixture);
+	assert(round_rest != NULL);
+	expect("the rounded corner is not cut at rest",
+		is_backdrop(round_rest, ORIGIN + 2, ORIGIN + 2) &&
+		is_white(round_rest, ORIGIN + 8, ORIGIN + 8));
+	wlr_fx_warp_grab(round, PATCH / 2.0, PATCH / 2.0);
+	wlr_fx_warp_move(round, PATCH / 2.0 + 24, PATCH / 2.0);
+	step(node, round, 96);
+	uint32_t *round_drag = render_fixture_frame(&fixture);
+	assert(round_drag != NULL);
+	expect("the deformed buffer lost the pull it had",
+		is_white(round_drag, ORIGIN + PATCH + 3, ORIGIN + PATCH / 2));
+	// What the corners take away is what the two frames differ by. The shape
+	// moved, so there is no fixed pixel to read them at: the same deformed body
+	// drawn without a radius is the honest comparison. Without the rounded mesh
+	// program the two frames are the same one — the mask was not drawn at all —
+	// and a mask drawn over the whole box instead of on its corners differs
+	// everywhere.
+	wlr_scene_buffer_set_corner_radii(node, (struct fx_corner_radii){0});
+	uint32_t *square_drag = render_fixture_frame(&fixture);
+	assert(square_drag != NULL);
+	int cut = 0;
+	for (int i = 0; i < SIZE * SIZE; i++) {
+		if (round_drag[i] != square_drag[i]) {
+			cut++;
+		}
+	}
+	expect("the rounded corner is not drawn on the deformed buffer",
+		cut > 20 && cut < SIZE * SIZE / 8);
+	free(round_rest);
+	free(round_drag);
+	free(square_drag);
+	wlr_fx_warp_destroy(round);
 	render_fixture_fini(&fixture);
 
 	if (!checks_ok) {

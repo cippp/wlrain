@@ -8,6 +8,12 @@
 layout(set = 0, binding = 0) uniform sampler2D tex;
 
 layout(location = 0) in vec2 uv;
+#ifdef MESH
+// The box point this fragment came from (see fx_mesh.vert's TEXTURE_MESH): the
+// shapes below are measured on it, so they follow the deformation instead of
+// staying on the box the buffer used to fill
+layout(location = 6) in vec2 uv_box;
+#endif
 layout(location = 0) out vec4 out_color;
 
 // struct wlr_vk_frag_texture_pcr_data
@@ -121,10 +127,15 @@ void main() {
 
 #ifdef FX
 	{
+#ifdef MESH
+		vec2 frag_pos = fx_box.xy + uv_box * fx_box.zw;
+#else
+		vec2 frag_pos = gl_FragCoord.xy;
+#endif
 		float quad_alpha = fx_corner_alpha(
 			fx_box.zw - 1.0,
 			fx_box.xy + 0.5,
-			gl_FragCoord.xy,
+			frag_pos,
 			false,
 			fx_radii.x,
 			fx_radii.y,
@@ -138,7 +149,7 @@ void main() {
 			clip_alpha = fx_corner_alpha(
 				fx_clip_box.zw - 1.0,
 				fx_clip_box.xy + 0.5,
-				gl_FragCoord.xy,
+				frag_pos,
 				true,
 				fx_clip_radii.x,
 				fx_clip_radii.y,
