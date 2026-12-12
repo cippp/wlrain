@@ -156,6 +156,53 @@ int main(int argc, char **argv) {
 	free(settled);
 	wlr_fx_warp_destroy(warp);
 	wlr_buffer_drop(patch);
+
+	// A buffer that is a part of the model and not the whole of it — the bar's
+	// title drawn through the model the window's body is drawn through. The
+	// model is twice the buffer's box and the buffer sits at its centre; at rest
+	// the frame is the buffer's own box. Read with no place in the model (the
+	// buffer taken as the whole patch), the same frame is the patch's whole box
+	// squeezed into it, which is twice the size here — the try that catches it
+	// draws the buffer over the backdrop it has no box on.
+	wlr_scene_node_set_enabled(&node->node, false);
+	struct wlr_buffer *part = make_patch(&fixture);
+	struct wlr_scene_buffer *part_node =
+		wlr_scene_buffer_create(&fixture.scene->tree, part);
+	assert(part_node != NULL);
+	wlr_scene_node_set_position(&part_node->node, PATCH, PATCH);
+	struct wlr_fx_warp *big = wlr_fx_warp_create(0, 0, SIZE, SIZE);
+	assert(big != NULL);
+	wlr_scene_buffer_set_warp_at(part_node, big, PATCH, PATCH);
+	uint32_t *part_frame = render_fixture_frame(&fixture);
+	assert(part_frame != NULL);
+	expect("the part of the model is not drawn at its box",
+		is_white(part_frame, PATCH + 4, PATCH + 4) &&
+		is_white(part_frame, SIZE - 5, PATCH + PATCH / 2));
+
+	// The pull is at the model's other corner, and the buffer is a part of the
+	// model far from it: the field there has to be the field at the buffer's
+	// own place. A buffer read as the whole patch takes the pull instead, and
+	// its box deforms.
+	wlr_fx_warp_grab(big, 16.0, 16.0);
+	wlr_fx_warp_move(big, 56.0, 16.0);
+	for (int t = 0; t < 96; t += 16) {
+		if (!wlr_fx_warp_step(big, 16)) {
+			break;
+		}
+		wlr_scene_buffer_warp_refresh(part_node);
+	}
+	uint32_t *part_pulled = render_fixture_frame(&fixture);
+	assert(part_pulled != NULL);
+	// The edge of the buffer's box at that row: 16 px in with its own place in
+	// the model, 40 px in with the whole patch read into it
+	expect("the part of the model took the pull from the other corner",
+		is_backdrop(part_pulled, PATCH - 4, PATCH + 8) &&
+		is_white(part_pulled, PATCH + 28, PATCH + 8));
+	free(part_pulled);
+
+	free(part_frame);
+	wlr_fx_warp_destroy(big);
+	wlr_buffer_drop(part);
 	render_fixture_fini(&fixture);
 
 	if (!checks_ok) {

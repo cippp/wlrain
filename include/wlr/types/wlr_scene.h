@@ -381,6 +381,10 @@ struct wlr_scene_buffer {
 	// The warp's bounds when the last frame was drawn, in the buffer's pixels:
 	// what has to be damaged along with the new bounds when the model moves
 	struct wlr_box warp_damage;
+	// Where the buffer's top-left sits in the model's own space, in pixels:
+	// 0,0 for a buffer that is the whole of the model (see
+	// wlr_scene_buffer_set_warp_at())
+	int warp_x, warp_y;
 };
 
 /**
@@ -396,6 +400,19 @@ struct wlr_scene_buffer {
  */
 void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
 	struct wlr_fx_warp *warp);
+
+/**
+ * The same, for a buffer that is a part of the model: `x` and `y` are where its
+ * top-left sits in the model's own space, as `wlr_scene_rect_set_warp()` takes
+ * them. The buffer is then drawn through the field of that part of the patch,
+ * not through the whole patch squeezed into its box — the bar's title is a
+ * buffer above the window's body, inside the model the whole window is drawn
+ * through.
+ *
+ * wlr_scene_buffer_set_warp() is this call at (0, 0).
+ */
+void wlr_scene_buffer_set_warp_at(struct wlr_scene_buffer *scene_buffer,
+	struct wlr_fx_warp *warp, int x, int y);
 
 /**
  * Damage what the warp model has moved across since the last frame.

@@ -44,6 +44,11 @@ static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
 static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow);
 static struct wlr_box scene_buffer_warp_bounds(
 	struct wlr_scene_buffer *scene_buffer);
+static struct wlr_box scene_warp_box_bounds(struct wlr_fx_warp *warp,
+	int warp_x, int warp_y, int width, int height);
+static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x,
+	int warp_y, int width, int height, struct wlr_fx_mesh_vertex *verts,
+	struct wlr_fx_mesh *mesh);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
 static bool rect_fill_is_black(const struct wlr_scene_rect *rect);
 
@@ -2270,7 +2275,13 @@ void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 
 void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
 		struct wlr_fx_warp *warp) {
-	if (scene_buffer->warp == warp) {
+	wlr_scene_buffer_set_warp_at(scene_buffer, warp, 0, 0);
+}
+
+void wlr_scene_buffer_set_warp_at(struct wlr_scene_buffer *scene_buffer,
+		struct wlr_fx_warp *warp, int x, int y) {
+	if (scene_buffer->warp == warp && (warp == NULL ||
+			(scene_buffer->warp_x == x && scene_buffer->warp_y == y))) {
 		return;
 	}
 
@@ -2287,6 +2298,8 @@ void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
 	}
 
 	scene_buffer->warp = warp;
+	scene_buffer->warp_x = warp != NULL ? x : 0;
+	scene_buffer->warp_y = warp != NULL ? y : 0;
 	scene_buffer->warp_damage = warp != NULL ? scene_buffer_warp_bounds(scene_buffer) :
 		(struct wlr_box){0};
 	if (warp != NULL) {
@@ -2735,57 +2748,6 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 // texture coordinates, a rect to the shapes it measures (see quad_round.frag).
 // Returns the vertex count, which is WARP_MESH_VERTICES, or 0 for a box with no
 // area.
-static size_t scene_warp_mesh_faces(struct wlr_fx_warp *warp, int width,
-		int height, struct wlr_fx_mesh_vertex *verts) {
-	if (width <= 0 || height <= 0) {
-		return 0;
-	}
-
-	// The model works in the box's own pixels; the box is where those pixels
-	// land
-	double points[(WARP_MESH_CELLS + 1) * (WARP_MESH_CELLS + 1)][2];
-	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
-		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
-			double x = 0.0, y = 0.0;
-			wlr_fx_warp_evaluate(warp, (double)i / WARP_MESH_CELLS,
-				(double)j / WARP_MESH_CELLS, &x, &y);
-			points[j * (WARP_MESH_CELLS + 1) + i][0] = x / width;
-			points[j * (WARP_MESH_CELLS + 1) + i][1] = y / height;
-		}
-	}
-
-	size_t n = 0;
-	for (int j = 0; j < WARP_MESH_CELLS; j++) {
-		for (int i = 0; i < WARP_MESH_CELLS; i++) {
-			int idx[4] = {
-				j * (WARP_MESH_CELLS + 1) + i,
-				j * (WARP_MESH_CELLS + 1) + i + 1,
-				(j + 1) * (WARP_MESH_CELLS + 1) + i,
-				(j + 1) * (WARP_MESH_CELLS + 1) + i + 1,
-			};
-			double cell_u[2] = {(double)i / WARP_MESH_CELLS, (double)(i + 1) / WARP_MESH_CELLS};
-			double cell_v[2] = {(double)j / WARP_MESH_CELLS, (double)(j + 1) / WARP_MESH_CELLS};
-			// Two triangles: a, b, c and b, d, c
-			int tris[2][3] = {{0, 1, 2}, {1, 3, 2}};
-			for (int t = 0; t < 2; t++) {
-				for (int k = 0; k < 3; k++) {
-					int v = idx[tris[t][k]];
-					int ci = (tris[t][k] == 0 || tris[t][k] == 2) ? 0 : 1;
-					int cj = (tris[t][k] < 2) ? 0 : 1;
-					verts[n++] = (struct wlr_fx_mesh_vertex){
-						.x = points[v][0],
-						.y = points[v][1],
-						.u = cell_u[ci],
-						.v = cell_v[cj],
-					};
-				}
-			}
-		}
-	}
-
-	return n;
-}
-
 // The box a deformed buffer covers, measured on the grid the mesh is built from
 // rather than on the model's control points: the field is a cubic read past its
 // own box for a node on the edge of it, and what it does there is not inside the
@@ -2803,29 +2765,11 @@ static struct wlr_box scene_buffer_warp_bounds(
 		return (struct wlr_box){.width = width, .height = height};
 	}
 
-	double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
-	for (int j = 0; j <= WARP_MESH_CELLS; j++) {
-		for (int i = 0; i <= WARP_MESH_CELLS; i++) {
-			double x = 0.0, y = 0.0;
-			wlr_fx_warp_evaluate(scene_buffer->warp,
-				(double)i / WARP_MESH_CELLS, (double)j / WARP_MESH_CELLS, &x, &y);
-			if (i == 0 && j == 0) {
-				left = right = x;
-				top = bottom = y;
-				continue;
-			}
-			left = fmin(left, x);
-			top = fmin(top, y);
-			right = fmax(right, x);
-			bottom = fmax(bottom, y);
-		}
-	}
-
-	// A whole pixel more, for the antialiased edge of the deformation
-	int x0 = (int)floor(left) - 1, y0 = (int)floor(top) - 1;
-	int x1 = (int)ceil(right) + 1, y1 = (int)ceil(bottom) + 1;
-	return (struct wlr_box){.x = x0, .y = y0, .width = x1 - x0,
-		.height = y1 - y0};
+	// The buffer's own grid, read at the place it has in the model: a bar's
+	// title is a buffer over part of the window's box, and the model's field at
+	// that part is what bends it
+	return scene_warp_box_bounds(scene_buffer->warp, scene_buffer->warp_x,
+		scene_buffer->warp_y, width, height);
 }
 
 static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
@@ -2843,10 +2787,11 @@ static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
 		return false;
 	}
 
-	size_t n = scene_warp_mesh_faces(scene_buffer->warp, width, height, verts);
-	if (n == 0) {
+	if (!scene_warp_box_mesh(scene_buffer->warp, scene_buffer->warp_x,
+			scene_buffer->warp_y, width, height, verts, mesh)) {
 		return false;
 	}
+	size_t n = mesh->len;
 
 	// The mesh's uv is 0..1 of the destination box; the texture's coordinates
 	// are 0..1 of the whole texture, and the source box may be a part of it
