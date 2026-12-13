@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wlr/backend.h>
@@ -96,6 +97,24 @@ static void scene_node_invalidate_bounding_box(struct wlr_scene_node *node) {
 	if (node->parent && node->parent->bounding_box_valid) {
 		scene_node_invalidate_bounding_box(&node->parent->node);
 	}
+}
+
+// A line for every entry the renderer drops, and every buffer whose visible
+// region an update emptied: the pixels cannot say why a window is not there,
+// and this says whether the node was visible at all. Off unless the compositor
+// turns it on at run time, or the test environment asks for it
+static bool render_log;
+// A count, not a switch: a run of frames logged whole says what a frame was
+// made of, and an idle compositor logs nothing at all
+static int render_log_frames;
+
+void wlr_scene_set_render_log(int frames) {
+	render_log = frames != 0;
+	render_log_frames = frames > 1 ? frames : 0;
+}
+
+static bool scene_debug_on(void) {
+	return render_log || getenv("WET_DEBUG_RENDER") != NULL;
 }
 
 // What the node's effect programs draw outside its own box, on all four sides:
@@ -994,7 +1013,20 @@ static bool scene_node_update_iterator(struct wlr_scene_node *node,
 
 	// A node only shows inside its clip and the clips above it, so that is the
 	// region it is damaged over and the clip the render list hands down
+	pixman_box32_t before = *pixman_region32_extents(&node->visible);
 	scene_node_apply_clip(node, &node->visible);
+	if (scene_debug_on() && node->type == WLR_SCENE_NODE_BUFFER) {
+		pixman_box32_t after = *pixman_region32_extents(&node->visible);
+		bool was = before.x2 > before.x1 && before.y2 > before.y1;
+		bool is = after.x2 > after.x1 && after.y2 > after.y1;
+		if (was && !is) {
+			fprintf(stderr, "render emptied a buffer at %d,%d %dx%d: was"
+				" %dx%d+%d+%d, clip %s\n", box.x, box.y, box.width,
+				box.height, before.x2 - before.x1, before.y2 - before.y1,
+				before.x1, before.y1,
+				scene_node_get_clip(node) != NULL ? "own" : "above");
+		}
+	}
 
 	if (data->calculate_visibility) {
 		pixman_region32_t opaque;
@@ -2992,6 +3024,32 @@ void wlr_scene_shadow_warp_refresh(struct wlr_scene_shadow *shadow) {
 	shadow->warp_damage = box;
 }
 
+static void scene_debug_entry(struct render_list_entry *entry,
+		const char *what, int drawn_width, int drawn_height) {
+	if (!scene_debug_on()) {
+		return;
+	}
+
+	// A skip is only worth a line when the node had nowhere to go: a partial
+	// frame legitimately drops everything outside the damage, and that would be
+	// a line for every node on every frame. The frames of a `render_log n` run
+	// print those too, which is how a node left out of the damage is told from
+	// a node with nothing visible
+	if (render_log_frames == 0 && strcmp(what, "skip") == 0) {
+		return;
+	}
+
+	struct wlr_scene_node *node = entry->node;
+	int width = 0, height = 0;
+	scene_node_get_size(node, &width, &height);
+	pixman_box32_t *visible = pixman_region32_extents(&node->visible);
+	fprintf(stderr, "render %s type %d at %d,%d %dx%d visible %dx%d+%d+%d"
+		" drawn %dx%d\n",
+		what, (int)node->type, entry->x, entry->y, width, height,
+		visible->x2 - visible->x1, visible->y2 - visible->y1,
+		visible->x1, visible->y1, drawn_width, drawn_height);
+}
+
 static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
 	struct wlr_scene_node *node = entry->node;
 
@@ -3002,9 +3060,13 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 	logical_to_buffer_coords(&render_region, data, true);
 	pixman_region32_intersect(&render_region, &render_region, &data->damage);
 	if (pixman_region32_empty(&render_region)) {
+		scene_debug_entry(entry, "skip", 0, 0);
 		pixman_region32_fini(&render_region);
 		return;
 	}
+	pixman_box32_t *drawn = pixman_region32_extents(&render_region);
+	scene_debug_entry(entry, "draw", drawn->x2 - drawn->x1,
+		drawn->y2 - drawn->y1);
 
 	int x = entry->x - data->logical.x;
 	int y = entry->y - data->logical.y;
@@ -4302,6 +4364,13 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 
 bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
+	if (render_log_frames > 0) {
+		render_log_frames -= 1;
+		if (render_log_frames == 0) {
+			render_log = false;
+		}
+	}
+
 	struct wlr_scene_output_state_options default_options = {0};
 	if (!options) {
 		options = &default_options;
@@ -4524,6 +4593,16 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	pixman_region32_init(&render_data.damage);
 	wlr_damage_ring_rotate_buffer(&scene_output->damage_ring, buffer,
 		&render_data.damage);
+
+	// What the frame is allowed to touch: a window that is in the tree and not
+	// in the damage is a window that stays as the last frame left it
+	if (render_log_frames > 0) {
+		pixman_box32_t *box = pixman_region32_extents(&render_data.damage);
+		int boxes = pixman_region32_n_rects(&render_data.damage);
+		fprintf(stderr, "render frame %s damage %dx%d+%d+%d in %d rects\n",
+			output->name, box->x2 - box->x1, box->y2 - box->y1,
+			box->x1, box->y1, boxes);
+	}
 
 	// The blur is a feature of the render pass: the renderers that can read
 	// their own composition back implement its hooks (GLES2 and Vulkan do,

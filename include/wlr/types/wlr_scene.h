@@ -492,6 +492,14 @@ struct wlr_scene_layer_surface_v1 {
 };
 
 /**
+ * Log what a frame is made of, one line each on stderr. `1` logs the entries
+ * that draw nothing and the buffers an update leaves with no visible region;
+ * `n > 1` logs every entry of the next n frames and then switches itself off.
+ * `0` is off, which is the default: a compositor turns it on while it asks why
+ * a node it places is not in the frame.
+ */
+void wlr_scene_set_render_log(int frames);
+/**
  * Immediately destroy the scene-graph node.
  */
 void wlr_scene_node_destroy(struct wlr_scene_node *node);
