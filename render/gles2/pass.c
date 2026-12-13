@@ -320,10 +320,10 @@ static void draw_mesh_clipped(GLint pos_attrib, GLint uv_attrib,
  * buffer whose damage it has just enough of */
 static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options,
-		struct wlr_gles2_texture *texture, float alpha) {
+		struct wlr_gles2_texture *texture, float alpha,
+		struct wlr_gles2_mesh_shader *shader) {
 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
-	struct wlr_gles2_mesh_shader *shader = &renderer->shaders.tex_mesh;
 	const struct wlr_fx_mesh *mesh = options->mesh;
 
 	if (mesh->len == 0) {
@@ -341,16 +341,19 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	glUseProgram(shader->program);
 
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, texture->tex);
+	// The target is the texture's own: a dma-buf is an external image and
+	// only its own target samples it (see the caller, which picks the shader
+	// that declares the sampler for it)
+	glBindTexture(texture->target, texture->tex);
 
 	switch (options->filter_mode) {
 	case WLR_SCALE_FILTER_BILINEAR:
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		break;
 	case WLR_SCALE_FILTER_NEAREST:
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		break;
 	}
 
@@ -361,7 +364,7 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	draw_mesh_clipped(shader->pos_attrib, shader->uv_attrib, mesh,
 		options->clip);
 
-	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindTexture(texture->target, 0);
 	pop_gles2_debug(renderer);
 }
 
@@ -494,14 +497,22 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 		}
 	}
 
-	if (!wlr_fx_mesh_is_empty(options->mesh) && texture->target == GL_TEXTURE_2D) {
+	if (!wlr_fx_mesh_is_empty(options->mesh)) {
 		// The plain mesh program has no corners: with effects on, the rounded
 		// one draws the triangles and keeps them
-		if (corners != NULL) {
+		if (texture->target == GL_TEXTURE_EXTERNAL_OES) {
+			// A dma-buf is read through its own sampler, so the triangles
+			// need a program that declares it: without this the window's
+			// content was the one part of a dragged window that did not bend,
+			// and it slid out of its own frame for the length of the drag
+			render_pass_add_mesh_(wlr_pass, options, texture, alpha,
+				&renderer->shaders.tex_mesh_ext);
+		} else if (corners != NULL) {
 			render_pass_add_texture_mesh_(wlr_pass, options, texture, alpha,
 				shader, corners, fx);
 		} else {
-			render_pass_add_mesh_(wlr_pass, options, texture, alpha);
+			render_pass_add_mesh_(wlr_pass, options, texture, alpha,
+				&renderer->shaders.tex_mesh);
 		}
 		return;
 	}
