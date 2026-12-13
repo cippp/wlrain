@@ -551,6 +551,14 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 		set_fx_corners_uniforms(corners, &dst_box, fx);
 		if ((err_before = glGetError()) != GL_NO_ERROR)
 			wlr_log(WLR_ERROR, "GL ERROR after set_fx_corners_uniforms: %x", err_before);
+		// A quad takes the shapes on gl_FragCoord, whatever the last draw with
+		// this program was. The mesh path leaves `mesh_space` at 1 to read the
+		// corner off the triangle's own texture coordinate, and a uniform
+		// outlives the draw: a window drawn through a mesh once (a drag) was, as
+		// a quad afterwards, read on a texture coordinate it does not have —
+		// (0, 0), so every fragment measured a corner far outside the box and
+		// the whole window was discarded
+		glUniform1i(shader->mesh_space, 0);
 	}
 
 	render(&dst_box, options->clip, shader->pos_attrib);
