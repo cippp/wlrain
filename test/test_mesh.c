@@ -61,9 +61,10 @@ static struct wlr_texture *make_patch(struct render_fixture *fx) {
 	return texture;
 }
 
-/* One pass over the backdrop: the patch, with `mesh` or as a plain quad. */
+/* One pass over the backdrop: the patch, with `mesh` or as a plain quad, and
+ * with or without the rounded corners an effect on a window brings. */
 static uint32_t *render(struct render_fixture *fx, struct wlr_texture *texture,
-		const struct wlr_fx_mesh *mesh) {
+		const struct wlr_fx_mesh *mesh, int radius) {
 	const struct wlr_drm_format_set *formats = wlr_renderer_get_texture_formats(
 		fx->renderer, fx->renderer->render_buffer_caps);
 	const struct wlr_drm_format *format =
@@ -84,6 +85,8 @@ static uint32_t *render(struct render_fixture *fx, struct wlr_texture *texture,
 		.texture = texture,
 		.dst_box = {0, 0, SIZE, SIZE},
 		.mesh = mesh,
+		.corners = { .top_left = radius, .top_right = radius,
+			.bottom_right = radius, .bottom_left = radius },
 	});
 	assert(wlr_render_pass_submit(pass));
 
@@ -105,6 +108,10 @@ static bool is_white(const uint32_t *frame, int x, int y) {
 		render_frame_blue(px) > 250;
 }
 
+// A corner big enough to be seen at the patch's scale, and small enough to
+// leave the middle of the box alone
+enum { CORNER = SIZE / 8 };
+
 static void expect(const char *what, bool ok) {
 	if (!ok) {
 		fprintf(stderr, "mesh: %s\n", what);
@@ -123,7 +130,7 @@ int main(int argc, char **argv) {
 	struct wlr_texture *texture = make_patch(&fixture);
 
 	// The quad, for the "no mesh is the quad" check
-	uint32_t *quad = render(&fixture, texture, NULL);
+	uint32_t *quad = render(&fixture, texture, NULL, 0);
 	expect("the quad did not draw the patch",
 		is_white(quad, SIZE / 4, SIZE / 4) && is_white(quad, SIZE / 2, SIZE / 2));
 
@@ -133,7 +140,7 @@ int main(int argc, char **argv) {
 		{0.5f, 0.0f, 1.0f, 0.0f}, {0.5f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f},
 	};
 	struct wlr_fx_mesh mesh = {left_half, 6};
-	uint32_t *half = render(&fixture, texture, &mesh);
+	uint32_t *half = render(&fixture, texture, &mesh, 0);
 	expect("the mesh's left half is not the patch",
 		is_white(half, SIZE / 4, SIZE / 2));
 	expect("the patch drew past the mesh's right edge",
@@ -146,7 +153,7 @@ int main(int argc, char **argv) {
 		{0.25f, 0.25f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f},
 	};
 	struct wlr_fx_mesh notch_mesh = {notched, 6};
-	uint32_t *notch = render(&fixture, texture, &notch_mesh);
+	uint32_t *notch = render(&fixture, texture, &notch_mesh, 0);
 	expect("the notch is not the backdrop",
 		is_backdrop(notch, 2, 2) && !is_white(notch, 2, 2));
 	expect("the deformed triangle stopped covering the patch",
@@ -175,10 +182,27 @@ int main(int argc, char **argv) {
 		}
 	}
 	struct wlr_fx_mesh grid_mesh = {grid, n};
-	uint32_t *gridded = render(&fixture, texture, &grid_mesh);
+	uint32_t *gridded = render(&fixture, texture, &grid_mesh, 0);
 	expect("a mesh bigger than one draw's vertices is not drawn",
 		is_white(gridded, SIZE / 2, SIZE / 2) &&
 		is_white(gridded, 3, 3) && is_white(gridded, SIZE - 4, SIZE - 4));
+
+	// A window with rounded corners drawn through a mesh (a drag) and then as
+	// the quad it is at rest: the corners are read on gl_FragCoord again. The
+	// mesh leaves the program saying its shapes come from a texture coordinate,
+	// a uniform outlives the draw, and a quad has none — its every fragment
+	// measured a corner outside the box, so the quad drew nothing at all
+	uint32_t *rounded_mesh = render(&fixture, texture, &grid_mesh, CORNER);
+	expect("the rounded mesh did not draw the patch",
+		is_white(rounded_mesh, SIZE / 2, SIZE / 2));
+	uint32_t *rounded_quad = render(&fixture, texture, NULL, CORNER);
+	expect("the quad after a mesh did not draw the patch",
+		is_white(rounded_quad, SIZE / 2, SIZE / 2) &&
+		is_white(rounded_quad, SIZE / 4, SIZE / 4));
+	expect("the quad after a mesh squared off its corners",
+		is_backdrop(rounded_quad, 1, 1));
+	free(rounded_mesh);
+	free(rounded_quad);
 
 	free(gridded);
 	free(grid);
