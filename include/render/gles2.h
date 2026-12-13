@@ -265,6 +265,9 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_tex_shader tex_rgbx;
 		struct wlr_gles2_tex_shader tex_ext;
 		struct wlr_gles2_mesh_shader tex_mesh;
+		// The same triangles for a dma-buf, which is sampled through
+		// samplerExternalOES and not through tex_mesh's sampler2D
+		struct wlr_gles2_mesh_shader tex_mesh_ext;
 		struct wlr_gles2_quad_round_shader quad_round;
 		struct wlr_gles2_quad_round_shader quad_round_gradient;
 		struct wlr_gles2_tex_round_shader tex_round_rgba;

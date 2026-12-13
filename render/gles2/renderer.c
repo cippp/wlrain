@@ -254,6 +254,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
 	glDeleteProgram(renderer->shaders.tex_ext.program);
 	glDeleteProgram(renderer->shaders.tex_mesh.program);
+	glDeleteProgram(renderer->shaders.tex_mesh_ext.program);
 	glDeleteProgram(renderer->shaders.quad_round.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgba.base.program);
 	glDeleteProgram(renderer->shaders.tex_round_rgbx.base.program);
@@ -899,6 +900,21 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		renderer->shaders.tex_ext.tex = glGetUniformLocation(prog, "tex");
 		renderer->shaders.tex_ext.alpha = glGetUniformLocation(prog, "alpha");
 		renderer->shaders.tex_ext.pos_attrib = glGetAttribLocation(prog, "pos");
+
+		// ...and the same image drawn as triangles: the vertex shader of the
+		// mesh, the fragment shader of the external texture. Its sampler is
+		// named for what it samples, not "tex"
+		renderer->shaders.tex_mesh_ext.program = prog =
+			link_program(renderer, tex_mesh_vert_src, tex_external_frag_src);
+		if (!renderer->shaders.tex_mesh_ext.program) {
+			goto error;
+		}
+		renderer->shaders.tex_mesh_ext.proj = glGetUniformLocation(prog, "proj");
+		renderer->shaders.tex_mesh_ext.tex =
+			glGetUniformLocation(prog, "texture0");
+		renderer->shaders.tex_mesh_ext.alpha = glGetUniformLocation(prog, "alpha");
+		renderer->shaders.tex_mesh_ext.pos_attrib = glGetAttribLocation(prog, "pos");
+		renderer->shaders.tex_mesh_ext.uv_attrib = glGetAttribLocation(prog, "uv");
 	}
 
 	renderer->shaders.quad_round.program = prog =
