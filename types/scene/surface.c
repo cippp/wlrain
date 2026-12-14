@@ -285,6 +285,11 @@ static void scene_surface_update_background_effect(
 		region.x, region.y);
 }
 
+struct wlr_scene_blur *wlr_scene_surface_get_background_effect(
+		struct wlr_scene_surface *surface) {
+	return surface->background_effect;
+}
+
 // This is used for wlr_scene where it unconditionally locks buffers preventing
 // reuse of the existing texture for shm clients. With the usage pattern of
 // wlr_scene surface handling, we can mark its locked buffer as safe
