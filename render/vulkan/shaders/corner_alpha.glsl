@@ -41,6 +41,15 @@ float fx_corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 
 	vec2 relative_pos = (frag_pos - position);
 
+	// A mesh's uv runs edge to edge, and `size` here is the box's pixels, so the
+	// edge of a warped node fell outside the shape and was discarded: half a
+	// pixel at the top and the left, a pixel at the bottom and the right. Held
+	// at the edge instead, as render/gles2/shaders/corner_alpha.frag does — the
+	// two renderers round a window the same way
+	if (!is_cutout) {
+		relative_pos = clamp(relative_pos, vec2(0.0), size);
+	}
+
 	if (relative_pos.x < 0.0 || relative_pos.y < 0.0
 			|| relative_pos.x > size.x || relative_pos.y > size.y) {
 		if (is_cutout) {

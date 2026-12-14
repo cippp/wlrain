@@ -48,6 +48,20 @@ float corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 
 	vec2 relative_pos = (frag_pos - position);
 
+	// A quad is measured at its pixel centres, which are all inside the box this
+	// function is given (one pixel smaller than the quad: see the callers). A
+	// mesh's uv runs edge to edge, so the half pixel at the top and the left of
+	// a warped node landed here half a pixel outside, and the half pixel at the
+	// bottom and the right fell a full pixel outside: both were discarded, on
+	// every node with a rounded corner. A bar and the window under it then leave
+	// a row of backdrop between them where neither one paints (the strip under
+	// the bar the owner sees on every click, TODO.md). The point is held at the
+	// edge instead: the pixel is the edge's own, and the corners are measured as
+	// they were
+	if (!is_cutout) {
+		relative_pos = clamp(relative_pos, vec2(0.0), size);
+	}
+
 	if (relative_pos.x < 0.0 || relative_pos.y < 0.0
 			|| relative_pos.x > size.x || relative_pos.y > size.y) {
 		if (is_cutout) {
