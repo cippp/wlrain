@@ -1389,9 +1389,19 @@ static void dealloc_crtc(struct wlr_drm_connector *conn) {
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, false);
 	if (!drm_connector_commit_state(conn, &state, false)) {
-		// On GPU unplug, disabling the CRTC can fail with EPERM
-		wlr_drm_conn_log(conn, WLR_ERROR, "Failed to disable CRTC %"PRIu32,
-			conn->crtc->id);
+		if (!conn->backend->session->active) {
+			// A paused session answers before the kernel is asked anything, so
+			// the CRTC keeps its framebuffer and its mode through the suspend.
+			// The screen is dark by then, and the modeset on the way back is
+			// what has to take that state over; it is written down because a
+			// resume that cannot enable an output is read against it.
+			wlr_drm_conn_log(conn, WLR_INFO, "Session paused, CRTC %"PRIu32
+				" keeps its framebuffer", conn->crtc->id);
+		} else {
+			// On GPU unplug, disabling the CRTC can fail with EPERM
+			wlr_drm_conn_log(conn, WLR_ERROR, "Failed to disable CRTC %"PRIu32,
+				conn->crtc->id);
+		}
 	}
 	wlr_output_state_finish(&state);
 }

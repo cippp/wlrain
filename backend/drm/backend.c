@@ -123,6 +123,48 @@ static void handle_session_active(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	// What the kernel still has on the CRTCs the pause left enabled: the
+	// connectors come back over them, and the first modeset after this line is
+	// the one that takes the leftover framebuffer over
+	struct wlr_drm_connector *conn;
+	wl_list_for_each(conn, &drm->connectors, link) {
+		if (conn->crtc == NULL) {
+			continue;
+		}
+		drmModeCrtc *crtc = drmModeGetCrtc(drm->fd, conn->crtc->id);
+		if (crtc == NULL) {
+			// Every request names this CRTC by the id the card gave at
+			// startup: one the card no longer has is answered EINVAL, and a
+			// resume that re-created the modeset objects is how it happens
+			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
+				"CRTC %"PRIu32" any more: it re-created its objects, and "
+				"every request naming them fails", conn->crtc->id);
+		} else {
+			wlr_drm_conn_log(conn, WLR_INFO, "Resume: CRTC %"PRIu32" %s with "
+				"framebuffer %u", crtc->crtc_id,
+				crtc->mode_valid ? "enabled" : "off", crtc->buffer_id);
+			drmModeFreeCrtc(crtc);
+		}
+		struct wlr_drm_plane *planes[] = {
+			conn->crtc->primary,
+			conn->crtc->cursor,
+		};
+		for (size_t i = 0; i < sizeof(planes) / sizeof(planes[0]); i++) {
+			if (planes[i] == NULL) {
+				continue;
+			}
+			drmModePlane *plane = drmModeGetPlane(drm->fd, planes[i]->id);
+			if (plane == NULL) {
+				wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not "
+					"know plane %"PRIu32" of CRTC %"PRIu32" any more: it "
+					"re-created its objects, and every request naming them "
+					"fails", planes[i]->id, conn->crtc->id);
+				continue;
+			}
+			drmModeFreePlane(plane);
+		}
+	}
+
 	scan_drm_connectors(drm, NULL);
 }
 
