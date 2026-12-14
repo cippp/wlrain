@@ -27,6 +27,7 @@ foreach shader : vulkan_shaders_src
 		shader + '_spv',
 		output: shader + '.h',
 		input: shader,
+		depend_files: 'corner_alpha.glsl',
 		command: args)
 
 	vulkan_shaders += [header]
@@ -47,6 +48,7 @@ foreach shader : ['texture.frag', 'quad.frag']
 		shader + '_fx_spv',
 		output: shader + '.fx.h',
 		input: shader,
+		depend_files: 'corner_alpha.glsl',
 		command: args)
 
 	vulkan_shaders += [header]
@@ -67,6 +69,7 @@ foreach shader : ['quad.frag', 'gradient.vert', 'gradient.frag', 'box_shadow.ver
 		shader + '_fx_mesh_spv',
 		output: shader + '.fx_mesh.h',
 		input: shader,
+		depend_files: 'corner_alpha.glsl',
 		command: args)
 
 	vulkan_shaders += [header]
