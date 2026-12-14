@@ -711,6 +711,16 @@ struct wlr_scene_surface *wlr_scene_surface_try_from_buffer(
 	struct wlr_scene_buffer *scene_buffer);
 
 /**
+ * The blur node the scene keeps below a surface's content for
+ * ext-background-effect-v1, or NULL when the surface asked for no effect. The
+ * node is the scene's own: it is made, sized and destroyed on the client's
+ * commits, so a compositor reads it again every time it draws it and keeps no
+ * pointer to it across frames.
+ */
+struct wlr_scene_blur *wlr_scene_surface_get_background_effect(
+	struct wlr_scene_surface *scene_surface);
+
+/**
  * Call wlr_surface_send_frame_done() if the surface is visible.
  */
 void wlr_scene_surface_send_frame_done(struct wlr_scene_surface *scene_surface,
