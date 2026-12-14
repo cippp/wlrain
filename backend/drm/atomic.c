@@ -48,6 +48,37 @@ static char *atomic_commit_flags_str(uint32_t flags) {
 	return buf;
 }
 
+// The properties that went into the request being built, in order, so that a
+// commit the kernel refuses can be read back with the name of every one of
+// them. An atomic commit answers EINVAL and says nothing more: the object and
+// the property that the kernel would not take is the whole question, and on a
+// session that came back from a suspend it was the question nobody could ask.
+// The record is filled by atomic_add() and cleared where the request is made,
+// so the last failure is always one request and no more.
+#define ATOMIC_REQ_LOG_MAX 64
+static struct {
+	uint32_t obj, prop;
+	uint64_t value;
+} atomic_req_log[ATOMIC_REQ_LOG_MAX];
+static size_t atomic_req_log_len;
+
+static void atomic_req_log_dump(struct wlr_drm_backend *drm,
+		enum wlr_log_importance level) {
+	if (atomic_req_log_len == 0) {
+		return;
+	}
+	wlr_log(level, "(Atomic request: %zu properties)", atomic_req_log_len);
+	for (size_t i = 0; i < atomic_req_log_len; i++) {
+		drmModePropertyRes *prop = drmModeGetProperty(drm->fd,
+			atomic_req_log[i].prop);
+		wlr_log(level, "  object %"PRIu32" %s = %"PRIu64,
+			atomic_req_log[i].obj,
+			prop != NULL ? prop->name : "<unknown property>",
+			atomic_req_log[i].value);
+		drmModeFreeProperty(prop);
+	}
+}
+
 static bool atomic_commit(drmModeAtomicReq *req, struct wlr_drm_backend *drm,
 		const struct wlr_drm_device_state *state,
 		struct wlr_drm_page_flip *page_flip, uint32_t flags) {
@@ -68,9 +99,12 @@ static bool atomic_commit(drmModeAtomicReq *req, struct wlr_drm_backend *drm,
 		wlr_log(WLR_DEBUG, "(Atomic commit flags: %s)",
 			flags_str ? flags_str : "<error>");
 		free(flags_str);
+		atomic_req_log_dump(drm, log_level);
+		atomic_req_log_len = 0;
 		return false;
 	}
 
+	atomic_req_log_len = 0;
 	return true;
 }
 
@@ -78,6 +112,13 @@ static bool atomic_add(drmModeAtomicReq *req, uint32_t id, uint32_t prop, uint64
 	if (drmModeAtomicAddProperty(req, id, prop, val) < 0) {
 		wlr_log_errno(WLR_ERROR, "Failed to add atomic DRM property");
 		return false;
+	}
+	if (atomic_req_log_len < ATOMIC_REQ_LOG_MAX) {
+		atomic_req_log[atomic_req_log_len++] = (typeof(atomic_req_log[0])){
+			.obj = id,
+			.prop = prop,
+			.value = val,
+		};
 	}
 	return true;
 }
@@ -673,6 +714,7 @@ static bool atomic_device_commit(struct wlr_drm_backend *drm,
 		}
 	}
 
+	atomic_req_log_len = 0;
 	req = drmModeAtomicAlloc();
 	if (!req) {
 		wlr_log_errno(WLR_ERROR, "Allocation failed");
