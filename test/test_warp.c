@@ -132,6 +132,53 @@ static void test_grab_and_drag(void) {
 	wlr_fx_warp_destroy(warp);
 }
 
+/* The window is dragged by the pointer: the box goes with the pointer from the
+ * first pixel, and the grid is what trails. The point the pointer holds is not
+ * one of the trailing ones — before `wlr_fx_warp_shift()`, `wet` left the
+ * anchor on the screen point of the press, and the window did not move at all
+ * until the drag had gone its amplitude (`resist.mkv`, 64 px at warp = 64) */
+static void test_shift_follow(void) {
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(warp != NULL, "the model is NULL");
+	if (warp == NULL) {
+		return;
+	}
+
+	// A grab on the top-left corner (the point at 0,0 is a control point, so
+	// the patch is read there exactly); the pointer stays on that pixel of
+	// the window while the box moves 12 px to the right
+	wlr_fx_warp_grab(warp, 0, 0);
+	wlr_fx_warp_shift(warp, 12, 0);
+	wlr_fx_warp_move(warp, 0, 0);
+
+	// The grabbed point is under the pointer; the far side trails by the whole
+	// distance on the frame of the motion
+	check_point(warp, 0, 0, 0, 0);
+	check_point(warp, 1, 0, WIDTH - 12, 0);
+	CHECK(wlr_fx_warp_is_active(warp), "a shifted model says it is at rest");
+
+	// 2 s of frames: the springs have pulled the grid after the box, and the
+	// grabbed point has not left the pointer while they did
+	for (int i = 0; i < 125; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+	check_point(warp, 1, 0, WIDTH, 0);
+	check_point(warp, 1, 1, WIDTH, HEIGHT);
+	check_point(warp, 0, 0, 0, 0);
+
+	// Letting go: the pointer's point is already where it belongs, so the
+	// release has nothing to travel and the model stops
+	wlr_fx_warp_release(warp);
+	for (int i = 0; i < 5; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+	CHECK(!wlr_fx_warp_is_active(warp),
+		"a released model at its box still says moving");
+	check_point(warp, 1, 1, WIDTH, HEIGHT);
+
+	wlr_fx_warp_destroy(warp);
+}
+
 /* A kick with no drag: the window was given another place, or it arrived */
 static void test_disturb(void) {
 	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
@@ -374,6 +421,7 @@ int main(void) {
 	test_at_rest();
 	test_set_geometry();
 	test_grab_and_drag();
+	test_shift_follow();
 	test_disturb();
 	test_clock();
 	test_springs();
