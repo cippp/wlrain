@@ -104,6 +104,124 @@ struct wlr_backend *wlr_drm_backend_get_parent(struct wlr_backend *backend) {
 	return drm->parent ? &drm->parent->backend : NULL;
 }
 
+// A property the request will name: the atomic request carries the id the card
+// gave at startup, and a card that rebuilt its objects answers EINVAL to every
+// request that uses the old one. `get_drm_prop` asks the card what the object
+// has now, so a cached id it no longer lists is named here instead of in a
+// commit that can only say `Invalid argument`.
+static bool resume_prop_known(struct wlr_drm_backend *drm, uint32_t obj,
+		uint32_t prop) {
+	uint64_t value;
+	return prop == 0 || get_drm_prop(drm->fd, obj, prop, &value);
+}
+
+static void resume_report_connector(struct wlr_drm_backend *drm,
+		struct wlr_drm_connector *conn) {
+	// What the kernel still has on the CRTCs the pause left enabled: the
+	// connectors come back over them, and the first modeset after this line is
+	// the one that takes the leftover framebuffer over
+	drmModeCrtc *crtc = NULL;
+	if (conn->crtc != NULL) {
+		crtc = drmModeGetCrtc(drm->fd, conn->crtc->id);
+	}
+	if (conn->crtc != NULL && crtc == NULL) {
+		// Every request names this CRTC by the id the card gave at
+		// startup: one the card no longer has is answered EINVAL, and a
+		// resume that re-created the modeset objects is how it happens
+		wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
+			"CRTC %"PRIu32" any more: it re-created its objects, and "
+			"every request naming them fails", conn->crtc->id);
+	} else if (crtc != NULL) {
+		wlr_drm_conn_log(conn, WLR_INFO, "Resume: CRTC %"PRIu32" %s with "
+			"framebuffer %u", crtc->crtc_id,
+			crtc->mode_valid ? "enabled" : "off", crtc->buffer_id);
+		drmModeFreeCrtc(crtc);
+	}
+
+	// Which connector userspace has on which CRTC: two connectors on the same
+	// CRTC is a commit the kernel refuses, and a CRTC that moved under the
+	// other screen is how the resume that never comes back starts
+	if (conn->crtc != NULL) {
+		struct wlr_drm_connector *other;
+		wl_list_for_each(other, &drm->connectors, link) {
+			if (other != conn && other->crtc == conn->crtc &&
+					other->id > conn->id) {
+				wlr_drm_conn_log(conn, WLR_ERROR, "Resume: CRTC %"PRIu32" "
+					"is held by connector %"PRIu32" (%s) too",
+					conn->crtc->id, other->id, other->name);
+			}
+		}
+	}
+
+	// The connector's own identity and the CRTC the card says it is on
+	drmModeConnector *drm_conn = drmModeGetConnector(drm->fd, conn->id);
+	if (drm_conn == NULL) {
+		wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
+			"connector %"PRIu32" any more", conn->id);
+	} else {
+		drmModeFreeConnector(drm_conn);
+		uint64_t card_crtc = 0;
+		bool known = conn->props.crtc_id != 0 &&
+			get_drm_prop(drm->fd, conn->id, conn->props.crtc_id, &card_crtc);
+		uint32_t mine = conn->crtc != NULL ? conn->crtc->id : 0;
+		if (known && (uint32_t)card_crtc != mine) {
+			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card has "
+				"connector %"PRIu32" on CRTC %"PRIu32", userspace on "
+				"%"PRIu32, conn->id, (uint32_t)card_crtc, mine);
+		}
+	}
+	if (!resume_prop_known(drm, conn->id, conn->props.crtc_id)) {
+		wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
+			"property %"PRIu32" of connector %"PRIu32" any more",
+			conn->props.crtc_id, conn->id);
+	}
+
+	if (conn->crtc == NULL) {
+		return;
+	}
+	struct wlr_drm_crtc *crtc_state = conn->crtc;
+	if (!resume_prop_known(drm, crtc_state->id, crtc_state->props.mode_id) ||
+			!resume_prop_known(drm, crtc_state->id, crtc_state->props.active)) {
+		wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
+			"MODE_ID or ACTIVE of CRTC %"PRIu32" any more", crtc_state->id);
+	}
+	if (crtc_state->mode_id != 0) {
+		drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(drm->fd,
+			crtc_state->mode_id);
+		if (blob == NULL) {
+			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not "
+				"know mode blob %"PRIu32" of CRTC %"PRIu32"",
+				crtc_state->mode_id, crtc_state->id);
+		} else {
+			drmModeFreePropertyBlob(blob);
+		}
+	}
+	struct wlr_drm_plane *planes[] = {
+		crtc_state->primary,
+		crtc_state->cursor,
+	};
+	for (size_t i = 0; i < sizeof(planes) / sizeof(planes[0]); i++) {
+		if (planes[i] == NULL) {
+			continue;
+		}
+		drmModePlane *plane = drmModeGetPlane(drm->fd, planes[i]->id);
+		if (plane == NULL) {
+			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not "
+				"know plane %"PRIu32" of CRTC %"PRIu32" any more: it "
+				"re-created its objects, and every request naming them "
+				"fails", planes[i]->id, crtc_state->id);
+			continue;
+		}
+		drmModeFreePlane(plane);
+		if (!resume_prop_known(drm, planes[i]->id, planes[i]->props.fb_id) ||
+				!resume_prop_known(drm, planes[i]->id, planes[i]->props.crtc_id)) {
+			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not "
+				"know FB_ID or CRTC_ID of plane %"PRIu32" of CRTC "
+				"%"PRIu32" any more", planes[i]->id, crtc_state->id);
+		}
+	}
+}
+
 static void handle_session_active(struct wl_listener *listener, void *data) {
 	struct wlr_drm_backend *drm =
 		wl_container_of(listener, drm, session_active);
@@ -123,46 +241,9 @@ static void handle_session_active(struct wl_listener *listener, void *data) {
 		return;
 	}
 
-	// What the kernel still has on the CRTCs the pause left enabled: the
-	// connectors come back over them, and the first modeset after this line is
-	// the one that takes the leftover framebuffer over
 	struct wlr_drm_connector *conn;
 	wl_list_for_each(conn, &drm->connectors, link) {
-		if (conn->crtc == NULL) {
-			continue;
-		}
-		drmModeCrtc *crtc = drmModeGetCrtc(drm->fd, conn->crtc->id);
-		if (crtc == NULL) {
-			// Every request names this CRTC by the id the card gave at
-			// startup: one the card no longer has is answered EINVAL, and a
-			// resume that re-created the modeset objects is how it happens
-			wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not know "
-				"CRTC %"PRIu32" any more: it re-created its objects, and "
-				"every request naming them fails", conn->crtc->id);
-		} else {
-			wlr_drm_conn_log(conn, WLR_INFO, "Resume: CRTC %"PRIu32" %s with "
-				"framebuffer %u", crtc->crtc_id,
-				crtc->mode_valid ? "enabled" : "off", crtc->buffer_id);
-			drmModeFreeCrtc(crtc);
-		}
-		struct wlr_drm_plane *planes[] = {
-			conn->crtc->primary,
-			conn->crtc->cursor,
-		};
-		for (size_t i = 0; i < sizeof(planes) / sizeof(planes[0]); i++) {
-			if (planes[i] == NULL) {
-				continue;
-			}
-			drmModePlane *plane = drmModeGetPlane(drm->fd, planes[i]->id);
-			if (plane == NULL) {
-				wlr_drm_conn_log(conn, WLR_ERROR, "Resume: the card does not "
-					"know plane %"PRIu32" of CRTC %"PRIu32" any more: it "
-					"re-created its objects, and every request naming them "
-					"fails", planes[i]->id, conn->crtc->id);
-				continue;
-			}
-			drmModeFreePlane(plane);
-		}
+		resume_report_connector(drm, conn);
 	}
 
 	scan_drm_connectors(drm, NULL);
