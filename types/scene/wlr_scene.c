@@ -2770,13 +2770,21 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 // source rect's texture coordinates. Positions are 0..1 of the destination box,
 // which is the space the pass's quad uses, so the node's scale and position are
 // already in the projection.
-#define WARP_MESH_CELLS 8
+// Sixteen cells a side, measured against eight on a held 1000x700 decorated drag
+// (`tools/perf_warp.py`, GLES2 and Vulkan, still window and a --video one): the
+// finer grid costs 0.1-0.2 ms a frame (~2% of a 6.5 ms drag frame, Vulkan; GLES2
+// within noise) and the worst distance between the patch and the flat triangles
+// at `warp = 24` drops from 0.92 px to 0.26 px (`test_warp.c`).
+#define WARP_MESH_CELLS 16
 // The grid a node is drawn through is the cells above plus, for a node that
 // stops painting at a cut of its own (a ring's hole), the two lines the cut
 // starts and ends on. Without them the cut is a line the shader measures from
 // an interpolated uv, and a cell straddling it puts that line where the field
 // does not: the sliver between it and the node next to it is a crack of backdrop
 // along the seam, which is the light line under the bar of a dragged window.
+// A pixel fraction the mesh reaches past its box, to overlap the node it meets
+// at an edge (see scene_warp_box_mesh())
+#define WARP_MESH_OVERLAP (1.0 / 1024.0)
 #define WARP_MESH_MAX_LINES (WARP_MESH_CELLS + 3)
 #define WARP_MESH_MAX_VERTICES \
 	((WARP_MESH_MAX_LINES - 1) * (WARP_MESH_MAX_LINES - 1) * 6)
@@ -2980,6 +2988,28 @@ static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x, int warp_y
 	warp_box_grid(&grid, width, height, clip);
 	double nodes[WARP_MESH_MAX_LINES * WARP_MESH_MAX_LINES][2];
 	scene_warp_box_nodes(warp, warp_x, warp_y, width, height, &grid, nodes);
+
+	// Two nodes meeting along an edge (a bar and the body under it) are
+	// tessellated on their own, and the 0..1 division and the pass's
+	// multiply put their shared edge a float rounding apart. When the edge
+	// passes through a pixel centre, that rounding is a pixel of backdrop
+	// between them: the mesh reaches WARP_MESH_OVERLAP past its own box, so
+	// the two edges overlap instead of meeting
+	for (int j = 0; j < grid.ny; j++) {
+		for (int i = 0; i < grid.nx; i++) {
+			double *node = nodes[j * grid.nx + i];
+			if (i == 0) {
+				node[0] -= WARP_MESH_OVERLAP;
+			} else if (i == grid.nx - 1) {
+				node[0] += WARP_MESH_OVERLAP;
+			}
+			if (j == 0) {
+				node[1] -= WARP_MESH_OVERLAP;
+			} else if (j == grid.ny - 1) {
+				node[1] += WARP_MESH_OVERLAP;
+			}
+		}
+	}
 
 	size_t n = 0;
 	for (int j = 0; j + 1 < grid.ny; j++) {
