@@ -413,6 +413,21 @@ void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y) {
 	warp->active = true;
 }
 
+void wlr_fx_warp_shift(struct wlr_fx_warp *warp, double dx, double dy) {
+	if (dx == 0.0 && dy == 0.0) {
+		return;
+	}
+	// The box moved and the points did not: in the model's space, which is the
+	// box's own, that is the points moving the other way. No velocity is
+	// touched — the points have not moved, the frame under them has
+	for (int i = 0; i < WARP_POINTS; i++) {
+		struct warp_point *point = &warp->points[i];
+		point->x -= dx;
+		point->y -= dy;
+	}
+	warp->active = true;
+}
+
 void wlr_fx_warp_release(struct wlr_fx_warp *warp) {
 	if (!warp->grabbed) {
 		return;

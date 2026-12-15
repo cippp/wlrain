@@ -59,6 +59,14 @@ void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y);
 /* The point grabbed is now here. The rest of the grid follows through the
  * springs, which is where the wobble comes from. */
 void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y);
+/* The window's box moved by (dx, dy) on the screen while the pointer holds it:
+ * the grid keeps its place on the screen for a moment — every point is moved
+ * back by the same amount in the model's space — and the springs then pull it
+ * after the box. The point the pointer holds is not one of the trailing ones:
+ * the caller puts it back where it is in the box with wlr_fx_warp_move(), so
+ * the window goes with the pointer from the first pixel and what trails is the
+ * rest of the grid. */
+void wlr_fx_warp_shift(struct wlr_fx_warp *warp, double dx, double dy);
 /* Let go: the point the pointer had stays the model's ground, and it travels back
  * to its own place in the box on a spring of its own — the grid hangs from it
  * while it goes, so the frame the window is dropped on is the next frame of the
