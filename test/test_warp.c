@@ -384,17 +384,18 @@ static double mesh_deviation(struct wlr_fx_warp *warp, int cells) {
 	return worst;
 }
 
-/* Eight cells per side are enough. Measured, on a window the size a window is
- * and at the amplitude `wet` drags with (`warp = 24`), as the worst distance
- * between the patch and the flat triangles between its samples:
+/* Sixteen cells per side are what the scene draws (`WARP_MESH_CELLS`). Measured,
+ * on a window the size a window is and at the amplitude `wet` drags with
+ * (`warp = 24`), as the worst distance between the patch and the flat triangles
+ * between its samples:
  *
  *   drag 8:   0.31 px    drag 24:  0.92 px    drag 36:  1.38 px
  *   at 16:    0.09 px              0.26 px              0.39 px
  *   at 24:    0.04 px              0.12 px              0.18 px
  *
- * A pixel at 24 px of drag is the number the resolution was chosen on: the mesh
- * is a sixth of the vertices 24 cells would take, and what it costs is a pixel
- * of error in the frame the wobble is largest */
+ * Eight cells leave about a pixel of error at `warp = 24`, and `tools/perf_warp.py`
+ * measured sixteen at 0.1-0.2 ms a frame over eight on a held decorated drag
+ * (Vulkan ~2%, GLES2 within noise): the finer grid is the default now */
 #define MESH_W 600
 #define MESH_H 400
 #define MESH_DRAG 24.0
@@ -410,9 +411,13 @@ static void test_mesh_resolution(void) {
 
 	double eight = mesh_deviation(warp, 8);
 	double twelve = mesh_deviation(warp, 12);
+	double sixteen = mesh_deviation(warp, 16);
 	CHECK(eight < 1.0, "8 cells are %.2f px off the patch", eight);
 	CHECK(twelve < eight, "12 cells are not closer than 8: %.2f vs %.2f",
 		twelve, eight);
+	CHECK(sixteen < 0.5, "16 cells are %.2f px off the patch", sixteen);
+	CHECK(sixteen < twelve, "16 cells are not closer than 12: %.2f vs %.2f",
+		sixteen, twelve);
 
 	wlr_fx_warp_destroy(warp);
 }
