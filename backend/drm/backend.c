@@ -222,6 +222,69 @@ static void resume_report_connector(struct wlr_drm_backend *drm,
 	}
 }
 
+// The kernel can come back from a suspend with a modeset of its own: after
+// resume `log-2-3` (2026-12-15) the card had the panel's connector on the CRTC
+// userspace kept for the external screen, and the external one on the panel's
+// old CRTC. An atomic request that puts a connector on a CRTC another
+// connector still holds is refused with EINVAL, and every modeset after the
+// resume failed that way. Detach every connector and turn every CRTC and plane
+// off first: the scan that follows hands the outputs out again, and the
+// modesets build the state from nothing.
+static void resume_reset_state(struct wlr_drm_backend *drm) {
+	if (drm->iface == &legacy_iface) {
+		return;
+	}
+	drmModeAtomicReq *req = drmModeAtomicAlloc();
+	if (req == NULL) {
+		wlr_log_errno(WLR_ERROR, "Failed to allocate the resume atomic request");
+		return;
+	}
+
+	bool ok = true;
+	struct wlr_drm_connector *conn;
+	wl_list_for_each(conn, &drm->connectors, link) {
+		if (conn->lease != NULL || conn->props.crtc_id == 0) {
+			continue;
+		}
+		ok = ok && drmModeAtomicAddProperty(req, conn->id,
+			conn->props.crtc_id, 0) >= 0;
+	}
+	for (size_t i = 0; i < drm->num_crtcs; i++) {
+		struct wlr_drm_crtc *crtc = &drm->crtcs[i];
+		if (crtc->props.mode_id != 0) {
+			ok = ok && drmModeAtomicAddProperty(req, crtc->id,
+				crtc->props.mode_id, 0) >= 0;
+		}
+		if (crtc->props.active != 0) {
+			ok = ok && drmModeAtomicAddProperty(req, crtc->id,
+				crtc->props.active, 0) >= 0;
+		}
+	}
+	for (size_t i = 0; i < drm->num_planes; i++) {
+		struct wlr_drm_plane *plane = &drm->planes[i];
+		if (plane->props.fb_id != 0) {
+			ok = ok && drmModeAtomicAddProperty(req, plane->id,
+				plane->props.fb_id, 0) >= 0;
+		}
+		if (plane->props.crtc_id != 0) {
+			ok = ok && drmModeAtomicAddProperty(req, plane->id,
+				plane->props.crtc_id, 0) >= 0;
+		}
+	}
+
+	int ret = -1;
+	if (ok) {
+		ret = drmModeAtomicCommit(drm->fd, req,
+			DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
+	}
+	if (ret != 0) {
+		wlr_log_errno(WLR_ERROR, "Resume: failed to reset the DRM state");
+	} else {
+		wlr_log(WLR_INFO, "Resume: DRM state reset before the scan");
+	}
+	drmModeAtomicFree(req);
+}
+
 static void handle_session_active(struct wl_listener *listener, void *data) {
 	struct wlr_drm_backend *drm =
 		wl_container_of(listener, drm, session_active);
@@ -246,6 +309,7 @@ static void handle_session_active(struct wl_listener *listener, void *data) {
 		resume_report_connector(drm, conn);
 	}
 
+	resume_reset_state(drm);
 	scan_drm_connectors(drm, NULL);
 }
 
