@@ -84,22 +84,21 @@ static bool atomic_commit(drmModeAtomicReq *req, struct wlr_drm_backend *drm,
 		struct wlr_drm_page_flip *page_flip, uint32_t flags) {
 	int ret = drmModeAtomicCommit(drm->fd, req, flags, page_flip);
 	if (ret != 0) {
-		enum wlr_log_importance log_level = WLR_ERROR;
-		if (flags & DRM_MODE_ATOMIC_TEST_ONLY) {
-			log_level = WLR_DEBUG;
-		}
-
+		// A test commit is a real question to the kernel, and the answer is
+		// the one a resume that cannot enable an output turns on: at DEBUG
+		// it was dropped from the log the session keeps, so the swapchain's
+		// `failed test` said nothing about the object the card refused.
 		if (state->connectors_len == 1) {
 			struct wlr_drm_connector *conn = state->connectors[0].connector;
-			wlr_drm_conn_log_errno(conn, log_level, "Atomic commit failed");
+			wlr_drm_conn_log_errno(conn, WLR_ERROR, "Atomic commit failed");
 		} else {
-			wlr_log_errno(log_level, "Atomic commit failed");
+			wlr_log_errno(WLR_ERROR, "Atomic commit failed");
 		}
 		char *flags_str = atomic_commit_flags_str(flags);
-		wlr_log(WLR_DEBUG, "(Atomic commit flags: %s)",
+		wlr_log(WLR_ERROR, "(Atomic commit flags: %s)",
 			flags_str ? flags_str : "<error>");
 		free(flags_str);
-		atomic_req_log_dump(drm, log_level);
+		atomic_req_log_dump(drm, WLR_ERROR);
 		atomic_req_log_len = 0;
 		return false;
 	}
