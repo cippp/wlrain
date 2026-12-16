@@ -60,6 +60,7 @@ struct wlr_gles2_tex_shader {
 struct wlr_gles2_mesh_shader {
 	GLuint program;
 	GLint proj;
+	GLint tex_proj;
 	GLint tex;
 	GLint alpha;
 	GLint pos_attrib;

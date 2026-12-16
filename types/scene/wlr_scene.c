@@ -50,6 +50,7 @@ static struct wlr_box scene_warp_box_bounds(struct wlr_fx_warp *warp,
 	const struct wlr_box *clip);
 static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x,
 	int warp_y, int width, int height, const struct wlr_box *clip,
+	enum wl_output_transform transform,
 	struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh);
 static bool rect_fill_is_invisible(const struct wlr_scene_rect *rect);
 static bool rect_fill_is_black(const struct wlr_scene_rect *rect);
@@ -2822,7 +2823,7 @@ static struct wlr_box scene_buffer_warp_bounds(
 }
 
 static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
-		struct wlr_texture *texture, struct wlr_fx_mesh_vertex *verts,
+		enum wl_output_transform transform, struct wlr_fx_mesh_vertex *verts,
 		struct wlr_fx_mesh *mesh) {
 	int width = scene_buffer->dst_width, height = scene_buffer->dst_height;
 	if (width <= 0 || height <= 0) {
@@ -2832,36 +2833,11 @@ static bool scene_buffer_warp_mesh(struct wlr_scene_buffer *scene_buffer,
 		height = scene_buffer->buffer_height;
 		wlr_output_transform_coords(scene_buffer->transform, &width, &height);
 	}
-	if (texture->width <= 0 || texture->height <= 0) {
-		return false;
-	}
-
 	if (!scene_warp_box_mesh(scene_buffer->warp, scene_buffer->warp_x,
-			scene_buffer->warp_y, width, height, NULL, verts, mesh)) {
+			scene_buffer->warp_y, width, height, NULL, transform, verts,
+			mesh)) {
 		return false;
 	}
-	size_t n = mesh->len;
-
-	// The mesh's uv is 0..1 of the destination box; the texture's coordinates
-	// are 0..1 of the whole texture, and the source box may be a part of it
-	struct wlr_fbox src = scene_buffer->src_box;
-	if (wlr_fbox_empty(&src)) {
-		src = (struct wlr_fbox){0, 0, texture->width, texture->height};
-	}
-	// The grid's uv runs from edge to edge, but a texture is sampled at the
-	// centres of its texels: with 0..1 the outer row's last texel is stretched
-	// over the whole of the cell a deformation opens at the edge, so the text
-	// glued to it smears out in blocks. Half a texel in on both sides puts the
-	// grid on the centres, and what a stretched cell can smear is the half
-	// texel the edge still has
-	for (size_t i = 0; i < n; i++) {
-		verts[i].u = (src.x + 0.5 + verts[i].u * (src.width - 1.0)) /
-			texture->width;
-		verts[i].v = (src.y + 0.5 + verts[i].v * (src.height - 1.0)) /
-			texture->height;
-	}
-
-	*mesh = (struct wlr_fx_mesh){.vertices = verts, .len = n};
 	return true;
 }
 
@@ -2977,8 +2953,52 @@ static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) 
 		&scene_rect->clipped_region.area);
 }
 
+/* A normalized point of the node's own box, mapped into the box the output
+ * transform puts it at on the buffer: the same mapping `wlr_box_transform()`
+ * gives the node's box, applied to a point. The mesh is built in scene
+ * coordinates and the renderer draws it in the buffer's, so on a rotated
+ * output both the deformed positions and the box-space uv turn with the node
+ * instead of bending in the untransformed screen. */
+static void scene_warp_transform_point(float *x, float *y,
+		enum wl_output_transform transform) {
+	const float u = *x, v = *y;
+	switch (transform) {
+	case WL_OUTPUT_TRANSFORM_NORMAL:
+		break;
+	case WL_OUTPUT_TRANSFORM_90:
+		*x = v;
+		*y = 1.0f - u;
+		break;
+	case WL_OUTPUT_TRANSFORM_180:
+		*x = 1.0f - u;
+		*y = 1.0f - v;
+		break;
+	case WL_OUTPUT_TRANSFORM_270:
+		*x = 1.0f - v;
+		*y = u;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED:
+		*x = 1.0f - u;
+		*y = v;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_90:
+		*x = v;
+		*y = u;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_180:
+		*x = u;
+		*y = 1.0f - v;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+		*x = 1.0f - v;
+		*y = 1.0f - u;
+		break;
+	}
+}
+
 static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x, int warp_y,
 		int width, int height, const struct wlr_box *clip,
+		enum wl_output_transform transform,
 		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
 	if (warp == NULL || width <= 0 || height <= 0) {
 		return false;
@@ -3030,11 +3050,17 @@ static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x, int warp_y
 					int v = idx[tris[t][k]];
 					int ci = (tris[t][k] == 0 || tris[t][k] == 2) ? 0 : 1;
 					int cj = (tris[t][k] < 2) ? 0 : 1;
+					float x = (float)(nodes[v][0] / width);
+					float y = (float)(nodes[v][1] / height);
+					float u = (float)cell_u[ci];
+					float vcoord = (float)cell_v[cj];
+					scene_warp_transform_point(&x, &y, transform);
+					scene_warp_transform_point(&u, &vcoord, transform);
 					verts[n++] = (struct wlr_fx_mesh_vertex){
-						.x = nodes[v][0] / width,
-						.y = nodes[v][1] / height,
-						.u = cell_u[ci],
-						.v = cell_v[cj],
+						.x = x,
+						.y = y,
+						.u = u,
+						.v = vcoord,
 					};
 				}
 			}
@@ -3046,10 +3072,11 @@ static bool scene_warp_box_mesh(struct wlr_fx_warp *warp, int warp_x, int warp_y
 }
 
 static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
+		enum wl_output_transform transform,
 		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
 	return scene_warp_box_mesh(scene_rect->warp, scene_rect->warp_x,
 		scene_rect->warp_y, scene_rect->width, scene_rect->height,
-		&scene_rect->clipped_region.area, verts, mesh);
+		&scene_rect->clipped_region.area, transform, verts, mesh);
 }
 
 // A warped shadow is built and damaged exactly like a warped rect: same box,
@@ -3061,9 +3088,10 @@ static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow) 
 }
 
 static bool scene_shadow_warp_mesh(struct wlr_scene_shadow *shadow,
+		enum wl_output_transform transform,
 		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
 	return scene_warp_box_mesh(shadow->warp, shadow->warp_x, shadow->warp_y,
-		shadow->width, shadow->height, NULL, verts, mesh);
+		shadow->width, shadow->height, NULL, transform, verts, mesh);
 }
 
 void wlr_scene_shadow_set_warp(struct wlr_scene_shadow *shadow,
@@ -3232,14 +3260,12 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 
 		/* A warped rect is drawn through the patch's triangles: the frame of a
 		 * window that wobbles has to move with it, or the content and the frame
-		 * come apart in the middle of a drag. As with a buffer, a rotated output
-		 * is left alone (the mesh is built in the rect's own pixels). */
+		 * come apart in the middle of a drag. */
 		struct wlr_fx_mesh_vertex rect_warp_vertices[WARP_MESH_MAX_VERTICES];
 		struct wlr_fx_mesh rect_warp_mesh = {0};
 		if (scene_rect->warp != NULL &&
-				data->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
-				scene_rect_warp_mesh(scene_rect, rect_warp_vertices,
-					&rect_warp_mesh)) {
+				scene_rect_warp_mesh(scene_rect, data->transform,
+					rect_warp_vertices, &rect_warp_mesh)) {
 			rect_options.mesh = &rect_warp_mesh;
 		}
 		wlr_render_pass_add_rect(data->render_pass, &rect_options);
@@ -3318,14 +3344,11 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 
 		/* A shadow under a window that wobbles is cast by the shape the
 		 * window is drawn as, not by the box it left: the same triangles, so
-		 * the silhouette, the falloff and the cutout bend with it. A rotated
-		 * output is left alone, like every other mesh (the grid is built in
-		 * the node's own pixels). */
+		 * the silhouette, the falloff and the cutout bend with it. */
 		struct wlr_fx_mesh_vertex shadow_warp_vertices[WARP_MESH_MAX_VERTICES];
 		struct wlr_fx_mesh shadow_warp_mesh = {0};
-		if (data->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
-				scene_shadow_warp_mesh(scene_shadow, shadow_warp_vertices,
-					&shadow_warp_mesh)) {
+		if (scene_shadow_warp_mesh(scene_shadow, data->transform,
+				shadow_warp_vertices, &shadow_warp_mesh)) {
 			shadow_rect.mesh = &shadow_warp_mesh;
 		}
 
@@ -3429,9 +3452,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		struct wlr_fx_mesh_vertex warp_vertices[WARP_MESH_MAX_VERTICES];
 		struct wlr_fx_mesh warp_mesh = {0};
 		if (scene_buffer->warp != NULL &&
-				transform == WL_OUTPUT_TRANSFORM_NORMAL &&
-				scene_buffer_warp_mesh(scene_buffer, texture, warp_vertices,
-					&warp_mesh)) {
+				scene_buffer_warp_mesh(scene_buffer, data->transform,
+					warp_vertices, &warp_mesh)) {
 			// A deformed buffer is not a box: its rounded corners and its
 			// cutout describe the box's quad, which the mesh replaces
 			tex_options.mesh = &warp_mesh;

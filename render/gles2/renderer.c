@@ -884,6 +884,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		goto error;
 	}
 	renderer->shaders.tex_mesh.proj = glGetUniformLocation(prog, "proj");
+	renderer->shaders.tex_mesh.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_mesh.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_mesh.alpha = glGetUniformLocation(prog, "alpha");
 	renderer->shaders.tex_mesh.pos_attrib = glGetAttribLocation(prog, "pos");
@@ -910,6 +911,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 			goto error;
 		}
 		renderer->shaders.tex_mesh_ext.proj = glGetUniformLocation(prog, "proj");
+		renderer->shaders.tex_mesh_ext.tex_proj =
+			glGetUniformLocation(prog, "tex_proj");
 		renderer->shaders.tex_mesh_ext.tex =
 			glGetUniformLocation(prog, "texture0");
 		renderer->shaders.tex_mesh_ext.alpha = glGetUniformLocation(prog, "alpha");
