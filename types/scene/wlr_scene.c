@@ -1828,6 +1828,17 @@ void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur
 	scene_node_update(&shadow->node, NULL);
 }
 
+void wlr_scene_shadow_set_glow(struct wlr_scene_shadow *shadow,
+		float range, float power) {
+	if (shadow->glow_range == range && shadow->glow_power == power) {
+		return;
+	}
+
+	shadow->glow_range = range;
+	shadow->glow_power = power;
+	scene_node_update(&shadow->node, NULL);
+}
+
 void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]) {
 	if (memcmp(shadow->color, color, sizeof(shadow->color)) == 0) {
 		return;
@@ -3352,7 +3363,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			shadow_rect.mesh = &shadow_warp_mesh;
 		}
 
-		if (scene_shadow->blur_sigma > 0.0f) {
+		bool glow = scene_shadow->glow_range > 0.0f &&
+			scene_shadow->glow_power > 0.0f;
+		if (glow || scene_shadow->blur_sigma > 0.0f) {
 			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(
 				shadow_corners, scene_shadow->clipped_region, data,
 				entry->x, entry->y);
@@ -3368,7 +3381,11 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 					/* The pass takes the blur in output buffer pixels, like the
 					 * box and the radii it is given; the node's sigma is in
 					 * the scene's, so at 1.25 it is 1.25 times as wide. */
-					.blur_sigma = scene_shadow->blur_sigma * data->scale,
+					.blur_sigma = glow ? 0.0f :
+						scene_shadow->blur_sigma * data->scale,
+					.glow_range = glow ?
+						scene_shadow->glow_range * data->scale : 0.0f,
+					.glow_power = glow ? scene_shadow->glow_power : 0.0f,
 				});
 		} else {
 			/* Zero sigma: a shadow without falloff is the box itself, drawn

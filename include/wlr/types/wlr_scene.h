@@ -278,6 +278,11 @@ struct wlr_scene_shadow {
 	// Per-corner radii in logical pixels, 0 = square corner
 	struct fx_corner_radii corners;
 	float blur_sigma;
+	// When glow_range > 0 and glow_power > 0 the node draws a glow ring
+	// instead of a shadow (see wlr_scene_shadow_set_glow()); the node box is
+	// the window grown by glow_range on each side
+	float glow_range;
+	float glow_power;
 	float color[4];
 
 	// Node-relative hole cut out of the shadow (e.g. to clip it to a monitor)
@@ -913,6 +918,13 @@ void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int cor
 void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow,
 	struct fx_corner_radii corners);
 void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma);
+/* Turn the node's ring into a glow: a light outside the window that starts
+ * at the edge and fades out at `range` pixels, with a falloff raised to
+ * `power`. The caller sizes and places the node like a shadow, grown by
+ * `range` on each side, and cuts the window out with its clipped region.
+ * Either value at 0 turns the glow off and draws the ordinary shadow. */
+void wlr_scene_shadow_set_glow(struct wlr_scene_shadow *shadow,
+	float range, float power);
 void wlr_scene_shadow_set_color(struct wlr_scene_shadow *shadow, const float color[static 4]);
 void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 	struct clipped_region clipped_region);

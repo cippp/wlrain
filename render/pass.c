@@ -38,8 +38,11 @@ void wlr_render_pass_add_box_shadow(struct wlr_render_pass *render_pass,
 		const struct wlr_box_shadow_options *options) {
 	assert(options->base.box.width >= 0 && options->base.box.height >= 0);
 	/* A shadow with no blur is the box itself, and a renderer that has no
-	 * shadow path cannot fake one: nothing to draw. */
-	if (options->blur_sigma <= 0.0f || render_pass->impl->add_box_shadow == NULL) {
+	 * shadow path cannot fake one: nothing to draw. A glow uses the same
+	 * analytic pass with its range in place of the blur. */
+	bool glow = options->glow_range > 0.0f && options->glow_power > 0.0f;
+	if ((options->blur_sigma <= 0.0f && !glow) ||
+			render_pass->impl->add_box_shadow == NULL) {
 		return;
 	}
 	render_pass->impl->add_box_shadow(render_pass, options);

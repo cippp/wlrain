@@ -223,8 +223,15 @@ struct wlr_box_shadow_options {
 	struct wlr_render_rect_options base;
 	/* Standard deviation of the Gaussian falloff, in output buffer pixels.
 	 * Leave 0 for a plain rounded rect (wlr_render_pass_add_box_shadow then
-	 * draws nothing: a shadow without a blur is the box itself). */
+	 * draws nothing, unless glow_range and glow_power are set). */
 	float blur_sigma;
+	/* A glow ring instead of the shadow. It is drawn over the same box, with
+	 * the box the glow belongs to at base.box inset by glow_range on each
+	 * side; the light is strongest at the edge and fades out at glow_range
+	 * pixels, as base.color's alpha raised to glow_power. Leave either at 0
+	 * to draw the box shadow as usual. */
+	float glow_range;
+	float glow_power;
 };
 
 /**

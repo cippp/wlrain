@@ -80,6 +80,22 @@ float rounded_box_shadow_x(float x, float y, float sigma, float extent,
 }
 
 // return the mask for the shadow of a box from lower to upper
+// Signed distance to the rounded rect [lower, upper]: negative inside, positive
+// outside. The glow ring needs the distance itself, not the shadow's coverage.
+float rounded_box_sdf(vec2 lower, vec2 upper, vec2 point, vec4 corners) {
+	vec2 size = upper - lower;
+	vec2 relative_pos = point - lower;
+	vec2 top_left = abs(relative_pos - size) - size + corners.x;
+	vec2 top_right = abs(relative_pos - vec2(0.0, size.y)) - size + corners.y;
+	vec2 bottom_left = abs(relative_pos - vec2(size.x, 0.0)) - size + corners.z;
+	vec2 bottom_right = abs(relative_pos) - size + corners.w;
+	return max(
+		max(fx_corner_dist(top_left, corners.x, sh_squircle.x),
+			fx_corner_dist(top_right, corners.y, sh_squircle.x)),
+		max(fx_corner_dist(bottom_left, corners.z, sh_squircle.x),
+			fx_corner_dist(bottom_right, corners.w, sh_squircle.x)));
+}
+
 float rounded_box_shadow(vec2 lower, vec2 upper, vec2 point, float sigma,
 		vec4 corners) {
 	// Center everything to make the math easier
@@ -154,9 +170,22 @@ void main() {
 	vec2 pos = position + vec2(size.x * (1.0 - v_pos.x), size.y * v_pos.y);
 	float sigma = sh_params.x;
 
-	float shadow_alpha = rounded_box_shadow(
-		position + sigma, position + size - sigma, pos, sigma * 0.5,
-		sh_radii);
+	float glow_range = sh_params.y;
+	float glow_power = sh_params.z;
+	float shadow_alpha;
+	if (glow_range > 0.0 && glow_power > 0.0) {
+		/* A glow ring: strongest at the window's edge, gone glow_range px out.
+		 * The node is the window grown by glow_range, so the silhouette sits
+		 * glow_range in from the node's edge, like the shadow's box. */
+		float d = rounded_box_sdf(position + glow_range,
+			position + size - glow_range, pos, sh_radii);
+		float t = clamp(1.0 - d / glow_range, 0.0, 1.0);
+		shadow_alpha = pow(t, glow_power);
+	} else {
+		shadow_alpha = rounded_box_shadow(
+			position + sigma, position + size - sigma, pos, sigma * 0.5,
+			sh_radii);
+	}
 
 	/* The coverage of the shadow is the mask itself, and the color only tints
 	 * it: `data.color` carries the tint (linearized as it is, see
