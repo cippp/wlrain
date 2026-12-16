@@ -1077,6 +1077,32 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 		options->blur_sigma);
 }
 
+// A 2x3 matrix from the undeformed point of a mesh's destination box (0..1, in
+// the output buffer's orientation) to the texture's coordinates, with the
+// source box and texture transform the quad path applies. Encoded in the six
+// floats the vertex push constants reserve after the projection: uv_off holds
+// row 0, uv_size row 1 and padding the translation.
+static void mesh_texture_matrix(float out[6],
+		enum wl_output_transform transform, const struct wlr_fbox *src) {
+	float m[9];
+	wlr_matrix_identity(m);
+	wlr_matrix_translate(m, src->x, src->y);
+	wlr_matrix_scale(m, src->width, src->height);
+	wlr_matrix_translate(m, 0.5f, 0.5f);
+	if (transform & WL_OUTPUT_TRANSFORM_90) {
+		wlr_matrix_transform(m, wlr_output_transform_invert(transform));
+	} else {
+		wlr_matrix_transform(m, transform);
+	}
+	wlr_matrix_translate(m, -0.5f, -0.5f);
+	out[0] = m[0];
+	out[1] = m[1];
+	out[2] = m[3];
+	out[3] = m[4];
+	out[4] = m[2];
+	out[5] = m[5];
+}
+
 static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_texture_options *options) {
 	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
@@ -1116,7 +1142,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 
 	float proj[9], matrix[9];
 	wlr_matrix_identity(proj);
-	wlr_matrix_project_box(matrix, &dst_box, options->transform, proj);
+	wlr_matrix_project_box(matrix, &dst_box,
+		mesh ? WL_OUTPUT_TRANSFORM_NORMAL : options->transform, proj);
 	wlr_matrix_multiply(matrix, pass->projection, matrix);
 
 	pixman_region32_t clip;
@@ -1163,6 +1190,32 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 			src_box.height / options->texture->height,
 		},
 	};
+	if (mesh) {
+		// The mesh's uv is the undeformed box point (already rotated into the
+		// buffer); the texture's coordinates come from the source box inset by
+		// half a texel (the old mesh builder's inset, kept so a stretched cell
+		// at an edge cannot smear a whole texel) and the same transform the
+		// quad path uses.
+		const float tex_width = options->texture->width;
+		const float tex_height = options->texture->height;
+		struct wlr_fbox mesh_src = {
+			.x = (src_box.x + 0.5) / tex_width,
+			.y = (src_box.y + 0.5) / tex_height,
+			.width = src_box.width > 1.0 ?
+				(src_box.width - 1.0) / tex_width : src_box.width / tex_width,
+			.height = src_box.height > 1.0 ?
+				(src_box.height - 1.0) / tex_height :
+				src_box.height / tex_height,
+		};
+		float tex_matrix[6];
+		mesh_texture_matrix(tex_matrix, options->transform, &mesh_src);
+		vert_pcr_data.uv_off[0] = tex_matrix[0];
+		vert_pcr_data.uv_off[1] = tex_matrix[1];
+		vert_pcr_data.uv_size[0] = tex_matrix[2];
+		vert_pcr_data.uv_size[1] = tex_matrix[3];
+		vert_pcr_data.padding[0] = tex_matrix[4];
+		vert_pcr_data.padding[1] = tex_matrix[5];
+	}
 	pack_proj_matrix(matrix, vert_pcr_data.proj_packed);
 
 	enum wlr_color_transfer_function tf = options->transfer_function;

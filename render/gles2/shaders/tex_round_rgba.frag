@@ -26,7 +26,9 @@ uniform float alpha;
 // point, so a deformed window keeps its rounded corner wherever its body goes,
 // instead of the corner staying on the box it used to fill.
 uniform bool mesh_space;
-uniform vec4 tex_src;
+// Maps the mesh's undeformed destination-box point (0..1, in the output
+// buffer's orientation) to the texture's coordinates.
+uniform mat3 tex_proj;
 
 uniform vec2 size;
 uniform vec2 position;
@@ -53,10 +55,10 @@ float corner_alpha(vec2 size, vec2 position, vec2 frag_pos, bool is_cutout,
 		float exponent);
 
 void main() {
-	vec2 texcoord = mesh_space ? v_uv : v_texcoord;
-	vec2 frag_pos = mesh_space
-		? position + (v_uv - tex_src.xy) / tex_src.zw * size
-		: gl_FragCoord.xy;
+	vec2 texcoord = mesh_space
+		? (vec3(v_uv, 1.0) * tex_proj).xy
+		: v_texcoord;
+	vec2 frag_pos = mesh_space ? position + v_uv * size : gl_FragCoord.xy;
 
 	float quad_corner_alpha = corner_alpha(
 		size - 1.0,

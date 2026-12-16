@@ -59,7 +59,13 @@ void main() {
 		data.proj_packed[2], data.proj_packed[5], 1);
 	uv = in_uv;
 #ifdef TEXTURE_MESH
-	uv_box = (in_uv - data.uv_offset) / data.uv_size;
+	// uv_offset/uv_size/padding carry the 2x3 matrix from the undeformed point
+	// of the destination box (0..1, in the output buffer's orientation) to the
+	// source texture's coordinates; uv_box stays the box-space point the shapes
+	// are measured on (see pass.c, mesh_texture_matrix()).
+	uv = vec2(dot(data.uv_offset, in_uv) + data.padding.x,
+		dot(data.uv_size, in_uv) + data.padding.y);
+	uv_box = in_uv;
 #endif
 	fx_box = inst_fx_box;
 	fx_radii = inst_fx_radii;

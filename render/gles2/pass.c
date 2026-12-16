@@ -332,6 +332,21 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 
 	struct wlr_box dst_box;
 	wlr_render_texture_options_get_dst_box(options, &dst_box);
+	struct wlr_fbox src_fbox;
+	wlr_render_texture_options_get_src_box(options, &src_fbox);
+	// The mesh keeps its uv in 0..1 of the box, in the output buffer's
+	// orientation; the texture's own coordinates come from the same source box
+	// and transform the quad path uses. Half a texel in on both sides puts the
+	// grid on the centres of the texels, as the mesh builder used to do, so a
+	// cell stretched at an edge cannot smear a whole texel.
+	const float tex_width = options->texture->width;
+	const float tex_height = options->texture->height;
+	src_fbox.x = (src_fbox.x + 0.5) / tex_width;
+	src_fbox.y = (src_fbox.y + 0.5) / tex_height;
+	src_fbox.width = src_fbox.width > 1.0 ? (src_fbox.width - 1.0) / tex_width :
+		src_fbox.width / tex_width;
+	src_fbox.height = src_fbox.height > 1.0 ? (src_fbox.height - 1.0) / tex_height :
+		src_fbox.height / tex_height;
 
 	push_gles2_debug(renderer);
 
@@ -360,6 +375,7 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 	glUniform1i(shader->tex, 0);
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
 
 	draw_mesh_clipped(shader->pos_attrib, shader->uv_attrib, mesh,
 		options->clip);
@@ -387,10 +403,15 @@ static void render_pass_add_texture_mesh_(struct wlr_render_pass *wlr_pass,
 	struct wlr_fbox src_fbox;
 	wlr_render_texture_options_get_dst_box(options, &dst_box);
 	wlr_render_texture_options_get_src_box(options, &src_fbox);
-	src_fbox.x /= options->texture->width;
-	src_fbox.y /= options->texture->height;
-	src_fbox.width /= options->texture->width;
-	src_fbox.height /= options->texture->height;
+	// The same half-texel inset the plain mesh uses (see render_pass_add_mesh_)
+	const float tex_width = options->texture->width;
+	const float tex_height = options->texture->height;
+	src_fbox.x = (src_fbox.x + 0.5) / tex_width;
+	src_fbox.y = (src_fbox.y + 0.5) / tex_height;
+	src_fbox.width = src_fbox.width > 1.0 ? (src_fbox.width - 1.0) / tex_width :
+		src_fbox.width / tex_width;
+	src_fbox.height = src_fbox.height > 1.0 ? (src_fbox.height - 1.0) / tex_height :
+		src_fbox.height / tex_height;
 
 	push_gles2_debug(renderer);
 
@@ -414,12 +435,11 @@ static void render_pass_add_texture_mesh_(struct wlr_render_pass *wlr_pass,
 	glUniform1i(shader->tex, 0);
 	glUniform1f(shader->alpha, alpha);
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
+	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
 	set_fx_corners_uniforms(corners, &dst_box, fx);
-	// The shapes are measured on the box point the triangle came from: the
-	// mesh's texture coordinate, mapped back through the source box
+	// The shapes are measured on the undeformed box point the triangle came
+	// from, which the vertex attribute already carries in buffer orientation
 	glUniform1i(shader->mesh_space, 1);
-	glUniform4f(shader->tex_src, (float)src_fbox.x, (float)src_fbox.y,
-		(float)src_fbox.width, (float)src_fbox.height);
 
 	draw_mesh_clipped(shader->pos_attrib, shader->uv_attrib, options->mesh,
 		options->clip);
