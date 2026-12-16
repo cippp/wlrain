@@ -832,13 +832,13 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			box.x, box.y, box.width, box.height);
 	}
 
-	if (shadow && !rect_mesh) {
-		/* The interior of the client's rounded rect is cut out by the
-		 * shader, so it is drawn and thrown away; skip it instead, which
-		 * leaves one instance per remaining rectangle (see
-		 * render/fx_shadow.h). A deformed shadow is not cut that way: the
-		 * hole is a box in the framebuffer's coordinates and the triangles
-		 * do not follow it */
+	if (fx && !rect_mesh) {
+		/* The interior of the client's rounded rect (or of the border ring
+		 * clipped by its region) is cut out by the shader, so it is drawn
+		 * and thrown away; skip it instead, which leaves one instance per
+		 * remaining rectangle (see render/fx_shadow.h). A mesh is not cut
+		 * that way: the hole is a box in the framebuffer's coordinates and
+		 * the triangles do not follow it */
 		struct wlr_box skip;
 		if (fx_shadow_cutout_rect(&options->clipped_region, &skip)) {
 			pixman_region32_t hole;
