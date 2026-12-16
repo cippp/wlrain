@@ -8,18 +8,20 @@
 #include <wlr/util/box.h>
 
 /*
- * The part of a box shadow that does not have to be rasterised at all.
+ * The part of a rounded rect cut out by its clipped region that does not have
+ * to be rasterised at all. Used by the box shadow and by a rounded border ring
+ * (a solid or gradient rect clipped to a hole).
  *
- * The box_shadow shader cuts the client's own rounded rect out of the shadow,
- * so a fragment inside it is paid for and then thrown away — on a 900x600
- * window that is over 90% of the shadow's fragments, each one an erf-based
- * Gaussian integral. The cutout is zero from one pixel inside its edge
- * (smoothstep(-1, 0, dist)), so the rectangle that can be skipped is the
- * clipped region inset by the largest corner radius plus two pixels: the
- * corners of that rectangle lie inside the arcs (an inset of r*(1 - 1/sqrt2)
- * would already do), and the edges are well past the anti-aliasing band.
+ * The shader cuts the clipped region out of the draw, so a fragment inside it
+ * is paid for and then thrown away — for a 900x600 box shadow that is over 90%
+ * of its fragments, each one an erf-based Gaussian integral. The cutout is
+ * zero from one pixel inside its edge (smoothstep(-1, 0, dist)), so the
+ * rectangle that can be skipped is the clipped region inset by the largest
+ * corner radius plus two pixels: the corners of that rectangle lie inside the
+ * arcs (an inset of r*(1 - 1/sqrt2) would already do), and the edges are well
+ * past the anti-aliasing band.
  *
- * Returns false when there is no cutout — then the whole box is shadow — or
+ * Returns false when there is no cutout — then the whole box is drawn — or
  * when the inset leaves nothing, so the caller draws the box as before.
  */
 static inline bool fx_shadow_cutout_rect(const struct clipped_fregion *cutout,

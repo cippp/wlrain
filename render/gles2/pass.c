@@ -715,6 +715,34 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 		return;
 	}
 
+	// A rounded rect with a clipped region (the border ring) is drawn as its
+	// box and the fragment shader throws the hole away: skip it instead, the
+	// same way the box shadow does (see render/fx_shadow.h). The mesh path
+	// above is not cut that way: its hole is measured in the box the triangles
+	// came from. The clip is built as the box less the inset hole, which gives
+	// the four bands the renderer already knows how to draw.
+	pixman_region32_t ring_clip;
+	const pixman_region32_t *clip = options->clip;
+	bool has_ring = false;
+	if (fx != NULL) {
+		struct wlr_box skip;
+		if (fx_shadow_cutout_rect(&fx->clipped_region, &skip)) {
+			pixman_region32_init_rect(&ring_clip, box.x, box.y,
+				box.width, box.height);
+			if (options->clip != NULL) {
+				pixman_region32_intersect(&ring_clip, &ring_clip,
+					options->clip);
+			}
+			pixman_region32_t hole;
+			pixman_region32_init_rect(&hole, skip.x, skip.y,
+				skip.width, skip.height);
+			pixman_region32_subtract(&ring_clip, &ring_clip, &hole);
+			pixman_region32_fini(&hole);
+			clip = &ring_clip;
+			has_ring = true;
+		}
+	}
+
 	push_gles2_debug(renderer);
 	if (gradient) {
 		// Same rounding and cutout as a solid rect, in the gradient programs.
@@ -737,14 +765,17 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 			// the framebuffer
 			glUniform1i(shader->mesh_space, 0);
 			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
-			render(&box, options->clip, shader->pos_attrib);
+			render(&box, clip, shader->pos_attrib);
 		} else {
 			struct wlr_gles2_quad_shader *shader =
 				&renderer->shaders.quad_gradient;
 			glUseProgram(shader->program);
 			set_proj_matrix(shader->proj, pass->projection_matrix, &box);
 			set_gradient_uniforms(&shader->gradient, options->gradient, &box);
-			render(&box, options->clip, shader->pos_attrib);
+			render(&box, clip, shader->pos_attrib);
+		}
+		if (has_ring) {
+			pixman_region32_fini(&ring_clip);
 		}
 		pop_gles2_debug(renderer);
 		return;
@@ -762,7 +793,7 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 		// The quad path measures its shapes on the framebuffer (see
 		// quad_round.frag); the program is the same one the mesh path uses
 		glUniform1i(renderer->shaders.quad_round.mesh_space, 0);
-		render(&box, options->clip, renderer->shaders.quad_round.pos_attrib);
+		render(&box, clip, renderer->shaders.quad_round.pos_attrib);
 	} else {
 		enum wlr_render_blend_mode blend_mode =
 			color->a == 1.0 ? WLR_RENDER_BLEND_MODE_NONE : options->blend_mode;
@@ -780,10 +811,13 @@ static void render_pass_add_rect_(struct wlr_render_pass *wlr_pass,
 				pass->projection_matrix, &box);
 			glUniform4f(renderer->shaders.quad.color,
 				color->r, color->g, color->b, color->a);
-			render(&box, options->clip, renderer->shaders.quad.pos_attrib);
+			render(&box, clip, renderer->shaders.quad.pos_attrib);
 		}
 	}
 
+	if (has_ring) {
+		pixman_region32_fini(&ring_clip);
+	}
 	pop_gles2_debug(renderer);
 }
 
