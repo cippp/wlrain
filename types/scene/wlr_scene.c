@@ -277,6 +277,10 @@ bool scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box) {
 	return true;
 }
 
+bool wlr_scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box) {
+	return scene_node_get_extents(node, box);
+}
+
 static void scene_node_init(struct wlr_scene_node *node,
 		enum wlr_scene_node_type type, struct wlr_scene_tree *parent) {
 	*node = (struct wlr_scene_node){
