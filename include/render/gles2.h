@@ -286,6 +286,8 @@ struct wlr_gles2_renderer {
 			// point, and the silhouette follows the shape (see box_shadow.frag)
 			GLint mesh_space;
 			GLint blur_sigma;
+			GLint glow_range;
+			GLint glow_power;
 			// The same per-corner radii and cutout uniforms as the other fx
 			// shaders, so the same lookup table describes it
 			struct wlr_gles2_fx_corners_locations corners;

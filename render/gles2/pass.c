@@ -1412,6 +1412,8 @@ static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 		color->r, color->g, color->b, color->a);
 
 	glUniform1f(renderer->shaders.box_shadow.blur_sigma, options->blur_sigma);
+	glUniform1f(renderer->shaders.box_shadow.glow_range, options->glow_range);
+	glUniform1f(renderer->shaders.box_shadow.glow_power, options->glow_power);
 
 	// The shadow rounds with the radii of the window it belongs to, per
 	// corner, and cuts the window out with the same clipped region every

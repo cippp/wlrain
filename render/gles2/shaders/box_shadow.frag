@@ -16,6 +16,8 @@ uniform vec4 color;
 uniform vec2 position;
 uniform vec2 size;
 uniform float blur_sigma;
+uniform float glow_range;
+uniform float glow_power;
 // One radius per corner, like the rect, the buffer and the blur nodes: a window
 // can have a single rounded corner, and its shadow has to follow the same one
 uniform float radius_top_left;
@@ -116,6 +118,22 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma,
 uniform float squircle;
 float get_dist(vec2 q, float radius, float exponent);
 
+// Signed distance to the rounded rect [lower, upper]: negative inside, positive
+// outside, and the same corner shape and squircle as the cutout below. The glow
+// ring needs the distance itself, not the shadow's integrated coverage.
+float roundedBoxSDF(vec2 lower, vec2 upper, vec2 point, vec4 corners, float n) {
+    vec2 size = upper - lower;
+    vec2 relative_pos = point - lower;
+    vec2 top_left = abs(relative_pos - size) - size + corners.x;
+    vec2 top_right = abs(relative_pos - vec2(0.0, size.y)) - size + corners.y;
+    vec2 bottom_left = abs(relative_pos - vec2(size.x, 0.0)) - size + corners.z;
+    vec2 bottom_right = abs(relative_pos) - size + corners.w;
+    return max(
+        max(get_dist(top_left, corners.x, n), get_dist(top_right, corners.y, n)),
+        max(get_dist(bottom_left, corners.z, n), get_dist(bottom_right, corners.w, n))
+    );
+}
+
 // Carve the client's own rounded rect out of the shadow. Everything here is
 // in scene coordinates: render() feeds the vertices box-normalized (0..1),
 // so position + v_texcoord * size is the fragment's scene position, the same
@@ -162,12 +180,23 @@ void main() {
     vec2 scene_pos = mesh_space ? position + v_uv * size : position
         + vec2(size.x * (1.0 - v_texcoord.x), size.y * v_texcoord.y);
 
-    float shadow_alpha = color.a * roundedBoxShadow(
+    vec4 radii = vec4(radius_top_left, radius_top_right,
+        radius_bottom_left, radius_bottom_right);
+    float shadow_alpha;
+    if (glow_range > 0.0 && glow_power > 0.0) {
+        // A glow ring: strongest at the window's edge, gone glow_range px out.
+        // The node is the window grown by glow_range, so the silhouette sits
+        // glow_range in from the node's edge, exactly like the shadow's box.
+        float d = roundedBoxSDF(position + glow_range,
+            position + size - glow_range, scene_pos, radii, squircle);
+        float t = clamp(1.0 - d / glow_range, 0.0, 1.0);
+        shadow_alpha = color.a * pow(t, glow_power);
+    } else {
+        shadow_alpha = color.a * roundedBoxShadow(
             position + blur_sigma,
             position + size - blur_sigma,
-            scene_pos, blur_sigma * 0.5,
-            vec4(radius_top_left, radius_top_right,
-                radius_bottom_left, radius_bottom_right), squircle);
+            scene_pos, blur_sigma * 0.5, radii, squircle);
+    }
 
     // The pass blends with (GL_ONE, GL_ONE_MINUS_SRC_ALPHA): the rgb has to
     // be premultiplied by the alpha, otherwise the shadow paints its full

@@ -729,17 +729,21 @@ void vulkan_fill_gradient_instance(float *inst, const struct fx_gradient *gradie
 
 /* The rect path, and the shadow as a variant of it: a box shadow is the same
  * draw (the box, its rounded corners, the cutout) plus the analytic Gaussian
- * its fragment shader integrates. `blur_sigma` 0 draws a rectangle. */
+ * its fragment shader integrates. `blur_sigma` 0 draws a rectangle; the glow
+ * is the same pipeline with the falloff distance instead of the Gaussian. */
 static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
-		const struct wlr_render_rect_options *options, float blur_sigma) {
+		const struct wlr_render_rect_options *options, float blur_sigma,
+		float glow_range, float glow_power) {
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	bool shadow = blur_sigma > 0.0f;
+	bool glow = glow_range > 0.0f && glow_power > 0.0f;
+	bool shadow_pass = shadow || glow;
 	// A gradient without stops draws nothing: the shader would clamp over an
 	// empty array, so the draw is skipped instead (the GLES2 renderer does the
 	// same).
 	bool gradient = options->gradient != NULL &&
 		options->gradient->colors != NULL && options->gradient->colors_size > 0;
-	bool fx = shadow || rect_fx_is_active(options);
+	bool fx = shadow_pass || rect_fx_is_active(options);
 	// A mesh (a warp) draws the rect as the caller's own triangles: the shapes
 	// the fx block carries are then measured on the box the triangles came
 	// from, so the mesh pipeline is the fx one with a vertex stream and the
@@ -778,7 +782,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 	};
 	if (!pass->display_space) {
 		for (int i = 0; i < 3; i++) {
-			draw_color[i] = shadow ?
+			draw_color[i] = shadow_pass ?
 				color_to_linear(draw_color[i]) :
 				color_to_linear_premult(draw_color[i], options->color.a);
 		}
@@ -869,7 +873,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				.layout = {0},
 				.blend_mode = blend_mode,
 				.fx = fx,
-				.box_shadow = shadow,
+				.box_shadow = shadow_pass,
 				.gradient = gradient,
 				.rect_mesh = rect_mesh,
 			});
@@ -886,7 +890,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				pass->renderer, options->mesh->len * 4 * sizeof(float), 16);
 			const size_t mesh_instance_floats = gradient ?
 				WLR_VK_GRADIENT_INSTANCE_FLOATS :
-				shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
+				shadow_pass ? WLR_VK_SHADOW_INSTANCE_FLOATS :
 				WLR_VK_FX_INSTANCE_FLOATS;
 			struct wlr_vk_buffer_span inst_span = mesh_span.buffer == NULL ?
 				mesh_span : vulkan_get_stage_span(pass->renderer,
@@ -930,11 +934,13 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				 * in front of them */
 				vulkan_fill_fx_squircle(inst + 16, options->squircle);
 				vulkan_fill_fx_vignette(inst + 16, options->vignette);
-				if (shadow) {
-					/* .x is the sigma, the rest is reserved (the same
-					 * record the quad path writes) */
+				if (shadow_pass) {
+					/* .x is the sigma, .y/.z the glow range and power (the
+					 * same record the quad path writes) */
 					inst[24] = blur_sigma;
-					inst[25] = inst[26] = inst[27] = 0.0f;
+					inst[25] = glow_range;
+					inst[26] = glow_power;
+					inst[27] = 0.0f;
 				}
 			}
 			render_pass_mark_box_updated(pass, &(pixman_box32_t){
@@ -985,7 +991,7 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 		}
 
 		const size_t instance_floats = gradient ? WLR_VK_GRADIENT_INSTANCE_FLOATS :
-			shadow ? WLR_VK_SHADOW_INSTANCE_FLOATS :
+			shadow_pass ? WLR_VK_SHADOW_INSTANCE_FLOATS :
 			fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
 		const VkDeviceSize instance_size = instance_floats * sizeof(float);
 		struct wlr_vk_buffer_span span = vulkan_get_stage_span(pass->renderer,
@@ -1014,12 +1020,14 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 				vulkan_fill_fx_squircle(inst + 20, options->squircle);
 				vulkan_fill_fx_vignette(inst + 20, options->vignette);
 			}
-			if (shadow) {
-				/* .x is the sigma, the rest is reserved: the shadow shader
+			if (shadow_pass) {
+				/* .x is the sigma, .y/.z the glow range and power: the shader
 				 * reads the box, the radii and the cutout from the fx
 				 * attributes, exactly like the rect path. */
 				inst[24] = blur_sigma;
-				inst[25] = inst[26] = inst[27] = 0.0f;
+				inst[25] = glow_range;
+				inst[26] = glow_power;
+				inst[27] = 0.0f;
 			}
 		}
 
@@ -1068,13 +1076,14 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 
 static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
 		const struct wlr_render_rect_options *options) {
-	render_pass_add_rect_blurred(get_render_pass(wlr_pass), options, 0.0f);
+	render_pass_add_rect_blurred(get_render_pass(wlr_pass), options, 0.0f,
+		0.0f, 0.0f);
 }
 
 static void render_pass_add_box_shadow(struct wlr_render_pass *wlr_pass,
 		const struct wlr_box_shadow_options *options) {
 	render_pass_add_rect_blurred(get_render_pass(wlr_pass), &options->base,
-		options->blur_sigma);
+		options->blur_sigma, options->glow_range, options->glow_power);
 }
 
 // A 2x3 matrix from the undeformed point of a mesh's destination box (0..1, in
