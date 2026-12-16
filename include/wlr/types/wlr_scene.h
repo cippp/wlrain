@@ -608,6 +608,13 @@ void wlr_scene_node_reparent(struct wlr_scene_node *node,
  */
 bool wlr_scene_node_coords(struct wlr_scene_node *node, int *lx, int *ly);
 /**
+ * Get the node's bounding box in layout-local coordinates, with the animation
+ * slot's growth if there is one. True is returned if the node and all of its
+ * ancestors are enabled and it has a box: the same extents the capture sources
+ * and hit testing use.
+ */
+bool wlr_scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box);
+/**
  * Call `iterator` on each buffer in the scene-graph, with the buffer's
  * position in layout coordinates. The function is called from root to leaves
  * (in rendering order).
