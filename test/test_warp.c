@@ -422,6 +422,84 @@ static void test_mesh_resolution(void) {
 	wlr_fx_warp_destroy(warp);
 }
 
+/* A resize wobbles only the edge that moved: the other edges stay on the box's
+ * grid, and the new box is the rest the moved edge's points are pulled to.
+ * Without a pin every edge would swing, and with the old resize (the model laid
+ * out again at the new box) the moved edge would snap there in one frame. */
+static void test_resize_pins(void) {
+	// The right edge grows by 40 px, the pointer holding it at row 2
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(warp != NULL, "the model is NULL");
+	if (warp == NULL) {
+		return;
+	}
+	wlr_fx_warp_grab(warp, WIDTH, 40);
+	wlr_fx_warp_set_pinned_edges(warp,
+		WLR_FX_WARP_EDGE_LEFT | WLR_FX_WARP_EDGE_TOP | WLR_FX_WARP_EDGE_BOTTOM);
+	wlr_fx_warp_resize(warp, WIDTH + 40, HEIGHT);
+	wlr_fx_warp_move(warp, WIDTH + 40, 40);
+	wlr_fx_warp_step(warp, 16);
+
+	double x, y;
+	wlr_fx_warp_evaluate(warp, 0, 0.5, &x, &y);
+	CHECK(near(x, 0) && near(y, HEIGHT / 2.0),
+		"the pinned left edge moved to %.2f,%.2f", x, y);
+	wlr_fx_warp_evaluate(warp, 0.5, 0, &x, &y);
+	CHECK(near(y, 0), "the pinned top edge moved to %.2f", y);
+	wlr_fx_warp_evaluate(warp, 0.5, 1, &x, &y);
+	CHECK(near(y, HEIGHT), "the pinned bottom edge moved to %.2f", y);
+	// The grabbed point is on the new edge, the rest of the edge trails
+	wlr_fx_warp_evaluate(warp, 1, 0, &x, &y);
+	CHECK(x > WIDTH + 0.5 && x < WIDTH + 40,
+		"the right edge snapped to the new box: corner at %.2f", x);
+
+	for (int i = 0; i < 120; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+	check_point(warp, 0, 0.5, 0, HEIGHT / 2.0);
+	check_point(warp, 1, 0, WIDTH + 40, 0);
+	check_point(warp, 1, 1, WIDTH + 40, HEIGHT);
+
+	// Every edge pinned: the box is the box even while a point is dragged
+	wlr_fx_warp_set_pinned_edges(warp, WLR_FX_WARP_EDGE_ALL);
+	wlr_fx_warp_resize(warp, WIDTH, HEIGHT);
+	wlr_fx_warp_move(warp, 0, 0);
+	for (int i = 0; i < 4; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+	check_point(warp, 0, 0, 0, 0);
+	check_point(warp, 1, 0, WIDTH, 0);
+	check_point(warp, 0, 1, 0, HEIGHT);
+	check_point(warp, 1, 1, WIDTH, HEIGHT);
+	wlr_fx_warp_destroy(warp);
+
+	// The left edge shrinks by 20 px: the box moved right, so the points are
+	// held on the screen first (shift) and the right edge is the fixed one
+	warp = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(warp != NULL, "the model is NULL");
+	if (warp == NULL) {
+		return;
+	}
+	wlr_fx_warp_grab(warp, 0, 40);
+	wlr_fx_warp_set_pinned_edges(warp,
+		WLR_FX_WARP_EDGE_TOP | WLR_FX_WARP_EDGE_RIGHT | WLR_FX_WARP_EDGE_BOTTOM);
+	wlr_fx_warp_shift(warp, 20, 0);
+	wlr_fx_warp_resize(warp, WIDTH - 20, HEIGHT);
+	wlr_fx_warp_move(warp, 0, 40);
+	wlr_fx_warp_step(warp, 16);
+	wlr_fx_warp_evaluate(warp, 1, 0.5, &x, &y);
+	CHECK(near(x, WIDTH - 20) && near(y, HEIGHT / 2.0),
+		"the pinned right edge moved to %.2f,%.2f", x, y);
+	wlr_fx_warp_evaluate(warp, 0, 0.25, &x, &y);
+	CHECK(x < -0.5, "the moving left edge did not trail: %.2f", x);
+	for (int i = 0; i < 120; i++) {
+		wlr_fx_warp_step(warp, 16);
+	}
+	check_point(warp, 0, 0, 0, 0);
+	check_point(warp, 1, 1, WIDTH - 20, HEIGHT);
+	wlr_fx_warp_destroy(warp);
+}
+
 int main(void) {
 	test_at_rest();
 	test_set_geometry();
@@ -432,6 +510,7 @@ int main(void) {
 	test_springs();
 	test_release_spring();
 	test_mesh_resolution();
+	test_resize_pins();
 
 	if (failures > 0) {
 		fprintf(stderr, "%d failure(s)\n", failures);
