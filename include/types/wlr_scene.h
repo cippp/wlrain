@@ -14,6 +14,14 @@ void scene_node_damage_extents(struct wlr_scene_node *node);
 
 void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height);
 
+/* The region where a node itself is visible in the frame: the union over its
+ * enabled leaves of their visible regions (the part of the node the render
+ * list actually draws, after the nodes above it took their opaque areas). A
+ * slot applied after the frame must clip to this, or it reworks pixels that
+ * belong to another node. */
+void scene_node_get_visible_region(struct wlr_scene_node *node,
+	pixman_region32_t *region);
+
 /* Whether the node draws nothing and is therefore left out of the render list:
  * a transparent rect, an empty buffer, a blur with no alpha, a shadow with no
  * alpha (turned off by colour rather than destroyed). Direct scanout requires a

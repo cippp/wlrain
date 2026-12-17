@@ -1073,6 +1073,11 @@ static void scene_node_visibility(struct wlr_scene_node *node,
 	pixman_region32_union(visible, visible, &node->visible);
 }
 
+void scene_node_get_visible_region(struct wlr_scene_node *node,
+		pixman_region32_t *region) {
+	scene_node_visibility(node, region);
+}
+
 static void scene_node_boundary_region(struct wlr_scene_node *node,
 		int x, int y, pixman_region32_t *visible) {
 	if (!node->enabled) {

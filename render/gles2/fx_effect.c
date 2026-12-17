@@ -375,8 +375,13 @@ struct gles2_animation_ctx {
 /* Draw one slot over the node's box. A built-in slot has no program of its own:
  * this renderer owns one, compiled on first use (see
  * wlr_fx_effect_shader_get_builtin). */
+static void gles2_apply_effect(struct wlr_render_pass *wlr_pass,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *params,
+		const struct wlr_box *box, const pixman_region32_t *clip);
+
 static void gles2_draw_animation_slot(void *data, const struct fx_slot *slot,
-		const struct wlr_box *box) {
+		const struct wlr_box *box, const pixman_region32_t *clip) {
 	struct gles2_animation_ctx *ctx = data;
 
 	struct wlr_fx_effect_shader *shader = slot->shader;
@@ -385,16 +390,25 @@ static void gles2_draw_animation_slot(void *data, const struct fx_slot *slot,
 			slot->builtin);
 	}
 
-	wlr_fx_render_pass_apply_effect(ctx->wlr_pass, shader, &slot->parameters,
-		box);
+	gles2_apply_effect(ctx->wlr_pass, shader, &slot->parameters, box, clip);
 }
 
 /* Apply a single animation effect: bind the shader, upload uniforms, sample
- * the current framebuffer, and draw over the box. */
+ * the current framebuffer, and draw over the box. The public entry point has
+ * no clip: it draws over the whole box, which is what a caller that owns the
+ * box already asks for. The scene's walk passes the node's visible region, so
+ * a slot never reworks a pixel a node above it drew there. */
 void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		struct wlr_fx_effect_shader *shader,
 		const struct fx_animation_parameters *params,
 		const struct wlr_box *box) {
+	gles2_apply_effect(wlr_pass, shader, params, box, NULL);
+}
+
+static void gles2_apply_effect(struct wlr_render_pass *wlr_pass,
+		struct wlr_fx_effect_shader *shader,
+		const struct fx_animation_parameters *params,
+		const struct wlr_box *box, const pixman_region32_t *clip) {
 	struct wlr_gles2_render_pass *pass = wlr_fx_get_render_pass(wlr_pass);
 	if (pass == NULL || shader == NULL) {
 		return;
@@ -419,6 +433,18 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	}
 	int copy_w = cx2 - cx1;
 	int copy_h = cy2 - cy1;
+
+	/* The pixels to draw over: the box where it is on the buffer, and where
+	 * the node itself is visible when the walk passes a clip. */
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, cx1, cy1, copy_w, copy_h);
+	if (clip != NULL) {
+		pixman_region32_intersect(&region, &region, clip);
+	}
+	if (pixman_region32_empty(&region)) {
+		pixman_region32_fini(&region);
+		return;
+	}
 
 	/* Capture the box into a texture. The copy has to have the read buffer's
 	 * component count and not more: the target is an XRGB8888 dmabuf on some
@@ -519,39 +545,48 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 		}
 	}
 
-	/* Draw a quad covering the box in clip space. The renderer's other passes
-	 * carry their y flip in the projection matrix, which this raw quad does not
-	 * have: clip y grows the other way round from the scene's, so the box's top
-	 * edge takes the smaller value. The texture read of the framebuffer keeps
-	 * the scene's rows, which is why the uv stays as it was. */
-	float x1 = 2.0f * box->x / buf_w - 1.0f;
-	float y1 = 2.0f * box->y / buf_h - 1.0f;
-	float x2 = 2.0f * (box->x + box->width) / buf_w - 1.0f;
-	float y2 = 2.0f * (box->y + box->height) / buf_h - 1.0f;
-
-	float uv_x1 = (float)(box->x - cx1) / copy_w;
-	float uv_y1 = (float)(box->y - cy1) / copy_h;
-	float uv_x2 = (float)(box->x + box->width - cx1) / copy_w;
-	float uv_y2 = (float)(box->y + box->height - cy1) / copy_h;
-
-	GLfloat verts[] = {
-		x1, y1,   uv_x1, uv_y1,
-		x2, y1,   uv_x2, uv_y1,
-		x1, y2,   uv_x1, uv_y2,
-		x2, y1,   uv_x2, uv_y1,
-		x2, y2,   uv_x2, uv_y2,
-		x1, y2,   uv_x1, uv_y2,
-	};
-
+	/* Draw a quad for each rectangle of the region, in clip space. The
+	 * renderer's other passes carry their y flip in the projection matrix,
+	 * which this raw quad does not have: clip y grows the other way round from
+	 * the scene's, so the box's top edge takes the smaller value. The texture
+	 * read of the framebuffer keeps the scene's rows, which is why the uv stays
+	 * as it was. The uv is taken from the copied box, not from the rectangle,
+	 * so a partial draw samples the same texels the whole box would. */
 	GLint pos_attrib = glGetAttribLocation(shader->program, "position");
 	GLint uv_attrib = glGetAttribLocation(shader->program, "uv");
 
 	glEnableVertexAttribArray(pos_attrib);
 	glEnableVertexAttribArray(uv_attrib);
-	glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts);
-	glVertexAttribPointer(uv_attrib, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), verts + 2);
 
-	glDrawArrays(GL_TRIANGLES, 0, 6);
+	int rects_len = 0;
+	const pixman_box32_t *rects =
+		pixman_region32_rectangles(&region, &rects_len);
+	for (int i = 0; i < rects_len; i++) {
+		const pixman_box32_t *rect = &rects[i];
+		float x1 = 2.0f * rect->x1 / buf_w - 1.0f;
+		float y1 = 2.0f * rect->y1 / buf_h - 1.0f;
+		float x2 = 2.0f * rect->x2 / buf_w - 1.0f;
+		float y2 = 2.0f * rect->y2 / buf_h - 1.0f;
+
+		float uv_x1 = (float)(rect->x1 - cx1) / copy_w;
+		float uv_y1 = (float)(rect->y1 - cy1) / copy_h;
+		float uv_x2 = (float)(rect->x2 - cx1) / copy_w;
+		float uv_y2 = (float)(rect->y2 - cy1) / copy_h;
+
+		GLfloat verts[] = {
+			x1, y1,   uv_x1, uv_y1,
+			x2, y1,   uv_x2, uv_y1,
+			x1, y2,   uv_x1, uv_y2,
+			x2, y1,   uv_x2, uv_y1,
+			x2, y2,   uv_x2, uv_y2,
+			x1, y2,   uv_x1, uv_y2,
+		};
+		glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE,
+			4 * sizeof(GLfloat), verts);
+		glVertexAttribPointer(uv_attrib, 2, GL_FLOAT, GL_FALSE,
+			4 * sizeof(GLfloat), verts + 2);
+		glDrawArrays(GL_TRIANGLES, 0, 6);
+	}
 
 	glDisableVertexAttribArray(pos_attrib);
 	glDisableVertexAttribArray(uv_attrib);
@@ -560,6 +595,7 @@ void wlr_fx_render_pass_apply_effect(struct wlr_render_pass *wlr_pass,
 	glDeleteTextures(1, &tex);
 
 	pop_gles2_debug(renderer);
+	pixman_region32_fini(&region);
 }
 
 void wlr_gles2_fx_end_animation(struct wlr_render_pass *wlr_pass,

@@ -4,6 +4,7 @@
 #include <wlr/types/wlr_scene.h>
 
 #include "render/fx_animation.h"
+#include "types/wlr_scene.h"
 #include "render/gles2.h"
 #include "render/vulkan.h"
 
@@ -56,13 +57,19 @@ static void walk(struct wlr_scene_node *node, int lx, int ly,
 	unsigned count = wlr_scene_node_animation_slots(node, slots,
 		FX_ANIMATION_SLOTS);
 	if (count > 0) {
+		pixman_region32_t visible;
+		pixman_region32_init(&visible);
+		scene_node_get_visible_region(node, &visible);
+
 		struct wlr_box box;
 		if (node_box(node, lx, ly, &box) &&
-				box.width > 0 && box.height > 0) {
+				box.width > 0 && box.height > 0 &&
+				!pixman_region32_empty(&visible)) {
 			for (unsigned i = 0; i < count; i++) {
-				draw(ctx, &slots[i], &box);
+				draw(ctx, &slots[i], &box, &visible);
 			}
 		}
+		pixman_region32_fini(&visible);
 		// The slots hold a reference each, whether they were drawn or not
 		for (unsigned i = 0; i < count; i++) {
 			if (slots[i].shader != NULL) {
