@@ -863,6 +863,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_rgba.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_rgba.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_rgba.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_rgba.force_opaque = glGetUniformLocation(prog, "force_opaque");
 	renderer->shaders.tex_rgba.pos_attrib = glGetAttribLocation(prog, "pos");
 
 	renderer->shaders.tex_rgbx.program = prog =
@@ -874,6 +875,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_rgbx.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_rgbx.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_rgbx.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_rgbx.force_opaque = glGetUniformLocation(prog, "force_opaque");
 	renderer->shaders.tex_rgbx.pos_attrib = glGetAttribLocation(prog, "pos");
 
 	// The mesh program: the same fragment shader as the plain rgba texture and
@@ -887,6 +889,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_mesh.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_mesh.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_mesh.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_mesh.force_opaque = glGetUniformLocation(prog, "force_opaque");
 	renderer->shaders.tex_mesh.pos_attrib = glGetAttribLocation(prog, "pos");
 	renderer->shaders.tex_mesh.uv_attrib = glGetAttribLocation(prog, "uv");
 
@@ -900,6 +903,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		renderer->shaders.tex_ext.tex_proj = glGetUniformLocation(prog, "tex_proj");
 		renderer->shaders.tex_ext.tex = glGetUniformLocation(prog, "tex");
 		renderer->shaders.tex_ext.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_ext.force_opaque = glGetUniformLocation(prog, "force_opaque");
 		renderer->shaders.tex_ext.pos_attrib = glGetAttribLocation(prog, "pos");
 
 		// ...and the same image drawn as triangles: the vertex shader of the
@@ -916,6 +920,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 		renderer->shaders.tex_mesh_ext.tex =
 			glGetUniformLocation(prog, "texture0");
 		renderer->shaders.tex_mesh_ext.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_mesh_ext.force_opaque = glGetUniformLocation(prog, "force_opaque");
 		renderer->shaders.tex_mesh_ext.pos_attrib = glGetAttribLocation(prog, "pos");
 		renderer->shaders.tex_mesh_ext.uv_attrib = glGetAttribLocation(prog, "uv");
 	}
@@ -958,6 +963,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_round_rgba.base.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_round_rgba.base.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_round_rgba.base.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_round_rgba.base.force_opaque = glGetUniformLocation(prog, "force_opaque");
 	renderer->shaders.tex_round_rgba.base.pos_attrib = glGetAttribLocation(prog, "pos");
 	renderer->shaders.tex_round_rgba.base.uv_attrib = glGetAttribLocation(prog, "uv");
 	renderer->shaders.tex_round_rgba.base.mesh_space =
@@ -975,6 +981,7 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.tex_round_rgbx.base.tex_proj = glGetUniformLocation(prog, "tex_proj");
 	renderer->shaders.tex_round_rgbx.base.tex = glGetUniformLocation(prog, "tex");
 	renderer->shaders.tex_round_rgbx.base.alpha = glGetUniformLocation(prog, "alpha");
+	renderer->shaders.tex_round_rgbx.base.force_opaque = glGetUniformLocation(prog, "force_opaque");
 	renderer->shaders.tex_round_rgbx.base.pos_attrib = glGetAttribLocation(prog, "pos");
 	renderer->shaders.tex_round_rgbx.base.uv_attrib = glGetAttribLocation(prog, "uv");
 	renderer->shaders.tex_round_rgbx.base.mesh_space =

@@ -19,6 +19,7 @@ varying vec2 v_texcoord;
 varying vec2 v_uv;
 uniform sampler2D tex;
 uniform float alpha;
+uniform float force_opaque;
 
 // True when the quad is drawn through a mesh (a warp): the triangles carry the
 // texture coordinate, and the box's own point is recovered from it with tex_src
@@ -84,7 +85,13 @@ void main() {
 		squircle
 	);
 
-	vec4 color = texture2D(tex, texcoord) * alpha;
+	vec4 color = texture2D(tex, texcoord);
+	if (force_opaque > 0.0 && color.a >= 0.5) {
+		float lifted = mix(color.a, 1.0, force_opaque);
+		color.rgb *= lifted / color.a;
+		color.a = lifted;
+	}
+	color *= alpha;
 	if (color_filter != vec3(1.0)) {
 		// Contrast and brightness act on the colour the texture has, and the
 		// saturation on the one they produce; the alpha is not the filter's
