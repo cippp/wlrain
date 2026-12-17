@@ -1328,6 +1328,8 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
 	struct wlr_vk_frag_texture_pcr_data frag_pcr_data = {
 		.alpha = alpha,
 		.luminance_multiplier = luminance_multiplier,
+		.force_opaque = options->force_opaque != NULL
+			? *options->force_opaque : 0.0f,
 	};
 	encode_color_matrix(color_matrix, frag_pcr_data.matrix);
 

@@ -378,6 +378,9 @@ struct wlr_scene_buffer {
 	// wlr_scene_buffer_set_color_filter() is called (see struct
 	// fx_color_filter).
 	struct fx_color_filter color_filter;
+	// 0 leaves the buffer's own alpha alone; 1 draws pixels whose alpha is at
+	// least half as opaque (see wlr_scene_buffer_set_force_opaque)
+	float force_opaque;
 	// The model that deforms this buffer (see struct wlr_fx_warp), or NULL (the
 	// default) for the plain rectangle draw. The node does not own it, and the
 	// model's coordinates are the buffer's own pixels; it is drawn as a grid of
@@ -1135,6 +1138,16 @@ void wlr_scene_buffer_set_transform(struct wlr_scene_buffer *scene_buffer,
 */
 void wlr_scene_buffer_set_opacity(struct wlr_scene_buffer *scene_buffer,
 	float opacity);
+
+/**
+ * Sets how strongly the buffer's own alpha is lifted toward opaque, between 0
+ * (the default, the buffer as it is) and 1 (pixels whose alpha is at least
+ * half are drawn opaque). Pixels below half keep their alpha, so transparent
+ * corners and faint shadows stay see-through. The scene's `opacity` still
+ * multiplies the result.
+ */
+void wlr_scene_buffer_set_force_opaque(struct wlr_scene_buffer *scene_buffer,
+	float force_opaque);
 
 /**
 * Sets the filter mode to use when scaling the buffer

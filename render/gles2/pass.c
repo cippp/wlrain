@@ -374,6 +374,10 @@ static void render_pass_add_mesh_(struct wlr_render_pass *wlr_pass,
 
 	glUniform1i(shader->tex, 0);
 	glUniform1f(shader->alpha, alpha);
+	if (shader->force_opaque >= 0) {
+		glUniform1f(shader->force_opaque, options->force_opaque != NULL
+			? *options->force_opaque : 0.0f);
+	}
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
 
@@ -434,6 +438,10 @@ static void render_pass_add_texture_mesh_(struct wlr_render_pass *wlr_pass,
 
 	glUniform1i(shader->tex, 0);
 	glUniform1f(shader->alpha, alpha);
+	if (shader->force_opaque >= 0) {
+		glUniform1f(shader->force_opaque, options->force_opaque != NULL
+			? *options->force_opaque : 0.0f);
+	}
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 	set_tex_matrix(shader->tex_proj, options->transform, &src_fbox);
 	set_fx_corners_uniforms(corners, &dst_box, fx);
@@ -572,6 +580,13 @@ static void render_pass_add_texture_(struct wlr_render_pass *wlr_pass,
 	glUniform1f(shader->alpha, alpha);
 	if ((err_before = glGetError()) != GL_NO_ERROR)
 		wlr_log(WLR_ERROR, "GL ERROR after glUniform1f(alpha=%d): %x", (int)shader->alpha, err_before);
+	if (shader->force_opaque >= 0) {
+		glUniform1f(shader->force_opaque, options->force_opaque != NULL
+			? *options->force_opaque : 0.0f);
+		if ((err_before = glGetError()) != GL_NO_ERROR)
+			wlr_log(WLR_ERROR, "GL ERROR after glUniform1f(force_opaque=%d): %x",
+				(int)shader->force_opaque, err_before);
+	}
 	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
 	if ((err_before = glGetError()) != GL_NO_ERROR)
 		wlr_log(WLR_ERROR, "GL ERROR after set_proj_matrix(proj=%d): %x", (int)shader->proj, err_before);

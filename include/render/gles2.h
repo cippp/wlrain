@@ -43,6 +43,7 @@ struct wlr_gles2_tex_shader {
 	GLint tex_proj;
 	GLint tex;
 	GLint alpha;
+	GLint force_opaque;
 	GLint pos_attrib;
 	// The rounded programs can draw a mesh as well as a quad: the triangles
 	// carry the texture coordinate in this attribute, and the shapes are
@@ -63,6 +64,7 @@ struct wlr_gles2_mesh_shader {
 	GLint tex_proj;
 	GLint tex;
 	GLint alpha;
+	GLint force_opaque;
 	GLint pos_attrib;
 	GLint uv_attrib;
 };

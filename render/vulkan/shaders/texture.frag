@@ -21,6 +21,7 @@ layout(push_constant, row_major) uniform UBO {
 	layout(offset = 48) mat4 matrix;
 	float alpha;
 	float luminance_multiplier;
+	float force_opaque;
 } data;
 
 layout (constant_id = 0) const int TEXTURE_TRANSFORM = 0;
@@ -122,6 +123,11 @@ void main() {
 
 	// Back to pre-multiplied alpha
 	out_color = vec4(rgb * alpha, alpha);
+
+	if (data.force_opaque > 0.0 && alpha >= 0.5) {
+		float lifted = mix(alpha, 1.0, data.force_opaque);
+		out_color = vec4(rgb * lifted, lifted);
+	}
 
 	out_color *= data.alpha;
 

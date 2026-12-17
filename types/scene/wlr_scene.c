@@ -2008,6 +2008,7 @@ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
 	wl_list_init(&scene_buffer->buffer_release.link);
 	wl_list_init(&scene_buffer->renderer_destroy.link);
 	scene_buffer->opacity = 1;
+	scene_buffer->force_opaque = 0;
 	scene_buffer->color_filter = FX_COLOR_FILTER_NONE;
 
 	scene_buffer_set_buffer(scene_buffer, buffer);
@@ -2259,6 +2260,17 @@ void wlr_scene_buffer_set_opacity(struct wlr_scene_buffer *scene_buffer,
 
 	assert(opacity >= 0 && opacity <= 1);
 	scene_buffer->opacity = opacity;
+	scene_node_update(&scene_buffer->node, NULL);
+}
+
+void wlr_scene_buffer_set_force_opaque(struct wlr_scene_buffer *scene_buffer,
+		float force_opaque) {
+	if (scene_buffer->force_opaque == force_opaque) {
+		return;
+	}
+
+	assert(force_opaque >= 0 && force_opaque <= 1);
+	scene_buffer->force_opaque = force_opaque;
 	scene_node_update(&scene_buffer->node, NULL);
 }
 
@@ -3452,6 +3464,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.transform = transform,
 			.clip = &render_region,
 			.alpha = &scene_buffer->opacity,
+			.force_opaque = &scene_buffer->force_opaque,
 			.filter_mode = scene_buffer->filter_mode,
 			.blend_mode = !data->output->scene->calculate_visibility ||
 					!pixman_region32_empty(&opaque) ?

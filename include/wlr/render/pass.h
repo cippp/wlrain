@@ -99,6 +99,10 @@ struct wlr_render_texture_options {
 	struct wlr_box dst_box;
 	/* Opacity between 0 (transparent) and 1 (opaque), leave NULL for opaque */
 	const float *alpha;
+	/* Lift the texture's own alpha toward opaque: 0 or NULL leaves it alone,
+	 * 1 draws pixels whose alpha is at least 0.5 as opaque. Pixels below 0.5
+	 * keep their alpha, so transparent corners and faint shadows stay see-through */
+	const float *force_opaque;
 	/* Clip region, leave NULL to disable clipping */
 	const pixman_region32_t *clip;
 	/* Transform applied to the source texture */
