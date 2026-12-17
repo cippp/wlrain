@@ -316,15 +316,18 @@ executable(
 	dependencies: wlroots,
 )
 
+blur_properties_exe = executable(
+	'test-blur-properties',
+	'test_blur_properties.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+)
+test('blur_properties', blur_properties_exe, suite: ['property', 'gpu'])
 test(
-	'blur_properties',
-	executable(
-		'test-blur-properties',
-		'test_blur_properties.c',
-		'render_fixture.c',
-		dependencies: wlroots,
-	),
-	suite: ['property', 'gpu'],
+	'blur_properties_vulkan',
+	blur_properties_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
 )
 
 endif

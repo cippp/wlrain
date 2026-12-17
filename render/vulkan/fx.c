@@ -1259,10 +1259,12 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 				clip = &full;
 			}
 
+			float alpha = options->base.alpha != NULL ? *options->base.alpha
+				: 1.0f;
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
 				&options->base.clipped_region, options->base.squircle,
-				&options->base.dst_box, 1.0f, NULL);
+				&options->base.dst_box, alpha, NULL);
 
 			if (options->base.clip == NULL) {
 				pixman_region32_fini(&full);
