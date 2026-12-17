@@ -38,6 +38,19 @@
 
 struct wlr_fx_warp;
 
+/* The edges of the grid that can be held at rest while the box changes size:
+ * the points on a pinned edge are put back on the box's own grid every step,
+ * which is how a resize wobbles only the edge that is being dragged. `0`, the
+ * default, pins nothing and lets the whole grid swing. */
+enum wlr_fx_warp_edge {
+	WLR_FX_WARP_EDGE_LEFT = 1 << 0,
+	WLR_FX_WARP_EDGE_TOP = 1 << 1,
+	WLR_FX_WARP_EDGE_RIGHT = 1 << 2,
+	WLR_FX_WARP_EDGE_BOTTOM = 1 << 3,
+	WLR_FX_WARP_EDGE_ALL = WLR_FX_WARP_EDGE_LEFT | WLR_FX_WARP_EDGE_TOP
+		| WLR_FX_WARP_EDGE_RIGHT | WLR_FX_WARP_EDGE_BOTTOM,
+};
+
 /* A warp at rest over the box (x, y, width, height). NULL on out of memory. */
 struct wlr_fx_warp *wlr_fx_warp_create(int x, int y, int width, int height);
 void wlr_fx_warp_destroy(struct wlr_fx_warp *warp);
@@ -50,8 +63,18 @@ void wlr_fx_warp_set_geometry(struct wlr_fx_warp *warp, int x, int y,
 /* The window was resized while the model is on it: the field is laid out over
  * the new box and the grabbed point stays under the pointer. A model left at the
  * old size describes a box the window no longer has, and the mesh of a node drawn
- * through it is stretched over the part of that box the node covers. */
+ * through it is stretched over the part of that box the node covers.
+ *
+ * While a point is grabbed the points keep their places on the screen: the new
+ * box is the rest the springs pull them to, so the edge that moved trails and
+ * settles like a moved window. Edges in `wlr_fx_warp_set_pinned_edges()` are put
+ * on the new rest at once. Without a grab the grid is simply laid out again. */
 void wlr_fx_warp_resize(struct wlr_fx_warp *warp, int width, int height);
+
+/* Pin the edges that must not bend, as a mask of `enum wlr_fx_warp_edge`. A
+ * resize starts with every edge pinned and unpins one once its side of the box
+ * has moved; a move has none pinned. */
+void wlr_fx_warp_set_pinned_edges(struct wlr_fx_warp *warp, uint32_t edges);
 
 /* The mouse is down on the window at (x, y), in the same coordinates as the
  * geometry: the nearest point becomes the one the pointer drags. */

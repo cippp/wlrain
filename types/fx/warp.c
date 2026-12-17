@@ -103,6 +103,8 @@ struct wlr_fx_warp {
 	double pending;
 	double friction, spring_k;
 	int x, y, width, height;
+	/* Edges whose points are held on the box's grid (see set_pinned_edges) */
+	uint32_t pinned_edges;
 };
 
 static void point_init(struct warp_point *point, double x, double y) {
@@ -157,6 +159,35 @@ static void point_rest(const struct wlr_fx_warp *warp, int index, double *x,
 	double vpad = (double)warp->height / (WARP_GRID - 1);
 	*x = warp->x + (index % WARP_GRID) * hpad;
 	*y = warp->y + (index / WARP_GRID) * vpad;
+}
+
+/* Put the points on a pinned edge back on the rest grid: the box changed size
+ * or the edge was pinned since the last step, and a pinned edge is the side that
+ * does not move while the other one wobbles */
+static void clamp_pinned(struct wlr_fx_warp *warp) {
+	if (warp->pinned_edges == 0) {
+		return;
+	}
+	for (int i = 0; i < WARP_POINTS; i++) {
+		int col = i % WARP_GRID, row = i / WARP_GRID;
+		double rest_x, rest_y;
+		point_rest(warp, i, &rest_x, &rest_y);
+		struct warp_point *point = &warp->points[i];
+		if ((col == 0 && (warp->pinned_edges & WLR_FX_WARP_EDGE_LEFT))
+				|| (col == WARP_GRID - 1
+					&& (warp->pinned_edges & WLR_FX_WARP_EDGE_RIGHT))) {
+			point->x = rest_x;
+			point->velocity_x = 0;
+			point->force_x = 0;
+		}
+		if ((row == 0 && (warp->pinned_edges & WLR_FX_WARP_EDGE_TOP))
+				|| (row == WARP_GRID - 1
+					&& (warp->pinned_edges & WLR_FX_WARP_EDGE_BOTTOM))) {
+			point->y = rest_y;
+			point->velocity_y = 0;
+			point->force_y = 0;
+		}
+	}
 }
 
 static void spring_forces(struct wlr_fx_warp *warp,
@@ -232,6 +263,7 @@ static void step_points(struct wlr_fx_warp *warp) {
 		point->y += point->velocity_y;
 		point->force_x = point->force_y = 0;
 	}
+	clamp_pinned(warp);
 
 	// The end of the way home is the exact place, not "wherever the spring
 	// stopped": half a pixel of an immobile point is half a pixel the whole
@@ -347,6 +379,7 @@ void wlr_fx_warp_set_geometry(struct wlr_fx_warp *warp, int x, int y,
 	warp->y = y;
 	warp->width = width;
 	warp->height = height;
+	warp->pinned_edges = 0;
 	springs_init(warp, width, height);
 	points_layout(warp);
 	reanchor(warp, 0);
@@ -381,24 +414,34 @@ void wlr_fx_warp_grab(struct wlr_fx_warp *warp, double x, double y) {
 	warp->active = true;
 }
 
+void wlr_fx_warp_set_pinned_edges(struct wlr_fx_warp *warp, uint32_t edges) {
+	warp->pinned_edges = edges & WLR_FX_WARP_EDGE_ALL;
+	clamp_pinned(warp);
+}
+
 void wlr_fx_warp_resize(struct wlr_fx_warp *warp, int width, int height) {
 	if (width <= 0 || height <= 0) {
 		return;
 	}
-	bool grabbed = warp->grabbed;
-	if (!grabbed) {
+	if (!warp->grabbed) {
 		wlr_fx_warp_set_geometry(warp, warp->x, warp->y, width, height);
+		return;
+	}
+	if (warp->width == width && warp->height == height) {
 		return;
 	}
 
 	// The field is the window's own pixels, so a window that is resized while it
 	// is being dragged leaves the model describing a box it no longer has — and
 	// a mesh that is 0..1 of the buffer is then stretched over the part of the
-	// old one it covers. The grab is let go for the layout and taken again at
-	// the pointer, which is where it was
-	warp->grabbed = false;
-	wlr_fx_warp_set_geometry(warp, warp->x, warp->y, width, height);
-	wlr_fx_warp_grab(warp, warp->pointer_x, warp->pointer_y);
+	// old one it covers. The points themselves are left where the caller put
+	// them: the caller shifted the model for a box that moved, and the new rest
+	// grid is what the springs pull the points after, so the edge being dragged
+	// trails instead of the model starting again at its box
+	warp->width = width;
+	warp->height = height;
+	springs_init(warp, width, height);
+	warp->active = true;
 }
 
 void wlr_fx_warp_move(struct wlr_fx_warp *warp, double x, double y) {
