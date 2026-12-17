@@ -305,9 +305,78 @@ static bool test_blur_nodes_are_invalidated(void) {
 	return ok;
 }
 
+/* The blur node's alpha fades the blurred backdrop back toward the sharp one:
+ * at 0.5 every pixel is the midpoint of the two pictures. Vulkan drew the
+ * blurred copy at full alpha whatever the node asked for, so a fading blur
+ * stayed fully blurred (wet-wm's drag_fade on Vulkan). */
+static bool test_alpha_mixes_with_the_backdrop(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	const int CELL = 16;
+	for (int cy = 0; cy < SIZE; cy += CELL) {
+		for (int cx = 0; cx < SIZE; cx += CELL) {
+			bool white = ((cx / CELL) + (cy / CELL)) % 2 == 0;
+			struct wlr_scene_rect *cell = wlr_scene_rect_create(&fx.scene->tree,
+				CELL, CELL, white ? WHITE : BLACK);
+			wlr_scene_node_set_position(&cell->node, cx, cy);
+		}
+	}
+
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(blur != NULL);
+
+	wlr_scene_node_set_enabled(&blur->node, false);
+	uint32_t *sharp = render_fixture_frame(&fx);
+	assert(sharp);
+	wlr_scene_node_set_enabled(&blur->node, true);
+	uint32_t *full = render_fixture_frame(&fx);
+	assert(full);
+
+	wlr_scene_blur_set_alpha(blur, 0.5f);
+	uint32_t *half = render_fixture_frame(&fx);
+	assert(half);
+
+	int worst = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			uint32_t a = render_frame_pixel(sharp, SIZE, x, y);
+			uint32_t b = render_frame_pixel(full, SIZE, x, y);
+			uint32_t c = render_frame_pixel(half, SIZE, x, y);
+			int mid_r = ((int)render_frame_red(a) + (int)render_frame_red(b)) / 2;
+			int mid_g = ((int)render_frame_green(a) + (int)render_frame_green(b)) / 2;
+			int mid_b = ((int)render_frame_blue(a) + (int)render_frame_blue(b)) / 2;
+			int d = abs((int)render_frame_red(c) - mid_r);
+			int dg = abs((int)render_frame_green(c) - mid_g);
+			int db = abs((int)render_frame_blue(c) - mid_b);
+			if (dg > d) {
+				d = dg;
+			}
+			if (db > d) {
+				d = db;
+			}
+			if (d > worst) {
+				worst = d;
+			}
+		}
+	}
+
+	printf("blur: at half alpha the pixels drift from the midpoint by %d\n", worst);
+	free(sharp);
+	free(full);
+	free(half);
+	render_fixture_fini(&fx);
+
+	// Rounding differs by a unit between the renderers; a full-alpha draw or
+	// no blend is off by tens.
+	return worst <= 3;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
+	ok = test_alpha_mixes_with_the_backdrop() && ok;
 	ok = test_config_is_clamped() && ok;
 	ok = test_cache_invalidation() && ok;
 	ok = test_blur_nodes_are_invalidated() && ok;
