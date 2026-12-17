@@ -1567,7 +1567,8 @@ static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
  * cannot run here: those are GLSL compiled at runtime and Vulkan has no
  * compiler, so only the built-ins have a path. */
 static void apply_animation_draw(struct wlr_vk_render_pass *pass,
-		struct wlr_output *output, const struct wlr_box *box, float factor,
+		struct wlr_output *output, const struct wlr_box *box,
+		const pixman_region32_t *clip, float factor,
 		float scale_x, float scale_y) {
 	// Where the animation changes nothing the frame is the one it started from:
 	// no copy and no draw, which is also what makes the last frame of an
@@ -1601,14 +1602,24 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		return;
 	}
 
+	// The pixels the slot may rework: the box on the buffer, and where the
+	// node itself is visible when the walk passes a clip (see fx_animation.h)
+	pixman_region32_t region;
+	pixman_region32_init_rect(&region, x1, y1, x2 - x1, y2 - y1);
+	if (clip != NULL) {
+		pixman_region32_intersect(&region, &region, clip);
+	}
+	if (pixman_region32_empty(&region)) {
+		pixman_region32_fini(&region);
+		return;
+	}
+
 	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output, width, height);
 	if (fx == NULL) {
+		pixman_region32_fini(&region);
 		return;
 	}
 	fx->used_this_frame = true;
-
-	pixman_region32_t region;
-	pixman_region32_init_rect(&region, x1, y1, x2 - x1, y2 - y1);
 
 	bool copied = false;
 	if (pass_suspend(pass)) {
@@ -1652,7 +1663,7 @@ struct vulkan_animation_ctx {
 };
 
 static void draw_animation_slot(void *data, const struct fx_slot *slot,
-		const struct wlr_box *box) {
+		const struct wlr_box *box, const pixman_region32_t *clip) {
 	struct vulkan_animation_ctx *ctx = data;
 
 	if (slot->shader != NULL) {
@@ -1678,7 +1689,7 @@ static void draw_animation_slot(void *data, const struct fx_slot *slot,
 		return;
 	}
 
-	apply_animation_draw(ctx->pass, ctx->output, box, factor, scale_x,
+	apply_animation_draw(ctx->pass, ctx->output, box, clip, factor, scale_x,
 		scale_y);
 }
 

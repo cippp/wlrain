@@ -180,6 +180,70 @@ static bool check_squash(struct render_fixture *fx) {
 	return checks_ok;
 }
 
+/* A slot on a node that another node covers: the slot may only rework the
+ * pixels of its own node. The node below is green; a blue rect covers its right
+ * half and sits above it. At half a fade-out the exposed half is half green,
+ * and the covered half must stay the blue the rect drew. Without the visible
+ * clip the pass multiplies the whole box, and the blue is halved too — and a
+ * node with nothing visible left (covered whole) would still darken the node
+ * above it even when its own content is gone. */
+static bool check_clip(struct render_fixture *fx) {
+	static const float BLUE[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(tree, RECT, RECT,
+		GREEN);
+	assert(rect != NULL);
+	wlr_scene_node_set_position(&tree->node, RECT_XY, RECT_XY);
+	struct wlr_scene_rect *cover = wlr_scene_rect_create(&fx->scene->tree,
+		RECT / 2, RECT, BLUE);
+	assert(cover != NULL);
+	wlr_scene_node_set_position(&cover->node, RECT_XY + RECT / 2, RECT_XY);
+
+	const int exposed_x = RECT_XY + 4;
+	const int covered_x = RECT_XY + RECT / 2 + 4;
+	const uint32_t blue = render_pixel(fx, covered_x, INSIDE_Y);
+	if (render_frame_blue(blue) < 200 || render_frame_red(blue) != 0 ||
+			render_frame_green(blue) != 0) {
+		fprintf(stderr, "animation: the covering rect did not render "
+			"(#%06x)\n", blue);
+		checks_ok = false;
+	}
+
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_OUT, 0.5f);
+	const uint32_t faded = render_pixel(fx, exposed_x, INSIDE_Y);
+	if (render_frame_green(faded) < 80 || render_frame_green(faded) > 180 ||
+			render_frame_red(faded) != 0) {
+		fprintf(stderr, "animation: the exposed half at 0.5 is #%06x\n",
+			faded);
+		checks_ok = false;
+	}
+	const uint32_t under = render_pixel(fx, covered_x, INSIDE_Y);
+	if (under != blue) {
+		fprintf(stderr, "animation: the slot changed the covering node's "
+			"pixel from #%06x to #%06x\n", blue, under);
+		checks_ok = false;
+	}
+
+	// A node covered whole draws nothing at all, even with a slot on it
+	wlr_scene_rect_set_size(cover, RECT, RECT);
+	wlr_scene_node_set_position(&cover->node, RECT_XY, RECT_XY);
+	const uint32_t hidden = render_pixel(fx, exposed_x, INSIDE_Y);
+	if (render_frame_blue(hidden) < 200 || render_frame_red(hidden) != 0 ||
+			render_frame_green(hidden) != 0) {
+		fprintf(stderr, "animation: a hidden node's slot changed the node "
+			"above it (#%06x)\n", hidden);
+		checks_ok = false;
+	}
+
+	wlr_scene_node_set_animation_fade(&tree->node,
+		WLR_SCENE_ANIMATION_FADE_OUT, 1.0f);
+	wlr_scene_node_destroy(&cover->node);
+	wlr_scene_node_destroy(&tree->node);
+	return checks_ok;
+}
+
 int main(void) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, SIZE, SIZE)) {
@@ -251,6 +315,10 @@ int main(void) {
 	wlr_scene_node_destroy(&tree->node);
 
 	if (!check_squash(&fx)) {
+		checks_ok = false;
+	}
+
+	if (!check_clip(&fx)) {
 		checks_ok = false;
 	}
 

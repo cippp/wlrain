@@ -3,20 +3,26 @@
 
 #include <stdbool.h>
 
+#include <pixman.h>
 #include <wlr/render/fx_effect.h>
 
 struct fx_slot;
 struct wlr_box;
 struct wlr_scene_node;
 
-/* Draws one animation slot over @box, in framebuffer coordinates */
+/* Draws one animation slot over @box, in framebuffer coordinates. @clip is the
+ * region where the node itself is visible in the frame (the union of its leaves'
+ * visible regions, in the same coordinates): the slot may only rework those
+ * pixels, not the ones a node above it drew there. */
 typedef void (*fx_animation_draw_fn)(void *ctx, const struct fx_slot *slot,
-	const struct wlr_box *box);
+	const struct wlr_box *box, const pixman_region32_t *clip);
 
 /* Calls @draw for every animation slot of @node and its children, with the box
- * the slot covers. The two renderers draw a slot differently, but they have to
- * agree on where it lands: a node's box is its buffer for a buffer node and its
- * bounding box for a tree, in the scene output's coordinates. */
+ * the slot covers and the visible region of the node. The two renderers draw a
+ * slot differently, but they have to agree on where it lands: a node's box is
+ * its buffer for a buffer node and its bounding box for a tree, in the scene
+ * output's coordinates. A node with no visible pixels (one that is disabled or
+ * entirely covered by a node above it) has no slots drawn. */
 void fx_animation_walk(struct wlr_scene_node *node, fx_animation_draw_fn draw,
 	void *ctx);
 
