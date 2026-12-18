@@ -101,7 +101,7 @@ struct wlr_fx_warp {
 	/* The fraction of a tick that is waiting to be run (the clock's interval
 	 * is not the model's) */
 	double pending;
-	double friction, spring_k;
+	double friction, spring_k, move;
 	int x, y, width, height;
 	/* Edges whose points are held on the box's grid (see set_pinned_edges) */
 	uint32_t pinned_edges;
@@ -259,8 +259,8 @@ static void step_points(struct wlr_fx_warp *warp) {
 		point->force_y -= warp->friction * point->velocity_y;
 		point->velocity_x += point->force_x / WARP_MASS;
 		point->velocity_y += point->force_y / WARP_MASS;
-		point->x += point->velocity_x;
-		point->y += point->velocity_y;
+		point->x += point->velocity_x * warp->move;
+		point->y += point->velocity_y * warp->move;
 		point->force_x = point->force_y = 0;
 	}
 	clamp_pinned(warp);
@@ -341,6 +341,7 @@ struct wlr_fx_warp *wlr_fx_warp_create(int x, int y, int width, int height) {
 	warp->anchor = -1;
 	warp->friction = WLR_FX_WARP_FRICTION_DEFAULT;
 	warp->spring_k = WLR_FX_WARP_SPRING_DEFAULT;
+	warp->move = WLR_FX_WARP_MOVE_DEFAULT;
 	warp->width = width > 0 ? width : 1;
 	warp->height = height > 0 ? height : 1;
 	warp->x = x;
@@ -364,6 +365,12 @@ void wlr_fx_warp_set_springs(struct wlr_fx_warp *warp, float friction,
 	if (spring_k >= WLR_FX_WARP_SPRING_MIN) {
 		warp->spring_k = spring_k < WLR_FX_WARP_SPRING_MAX
 			? spring_k : WLR_FX_WARP_SPRING_MAX;
+	}
+}
+
+void wlr_fx_warp_set_move(struct wlr_fx_warp *warp, float move) {
+	if (move >= WLR_FX_WARP_MOVE_MIN) {
+		warp->move = move < WLR_FX_WARP_MOVE_MAX ? move : WLR_FX_WARP_MOVE_MAX;
 	}
 }
 
