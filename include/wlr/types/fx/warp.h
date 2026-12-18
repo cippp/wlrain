@@ -142,5 +142,10 @@ void wlr_fx_warp_set_springs(struct wlr_fx_warp *warp, float friction,
  * how far the points travel for their velocity on each tick; 1 is the
  * model's default, and the home spring is not scaled. */
 void wlr_fx_warp_set_move(struct wlr_fx_warp *warp, float move);
+/* KWin's spatial smoothing: before each integration step the forces and the
+ * velocities are averaged with the 3x3 neighbours, each point keeping its own
+ * value as heavy as its neighbours together. It is off by default — the
+ * springs alone are the original Compiz/Wayfire model. */
+void wlr_fx_warp_set_smoothing(struct wlr_fx_warp *warp, bool smoothing);
 
 #endif

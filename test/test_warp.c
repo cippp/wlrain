@@ -286,6 +286,114 @@ static void test_move_factor(void) {
 	wlr_fx_warp_destroy(fast);
 }
 
+/* The spatial smoothing is the caller's: off by default (the grid the springs
+ * alone make), and when on it averages the forces and the velocities with the
+ * 3x3 neighbours before each step, like KWin's `heightRingLinearMean`. Measured
+ * on the patch's own cells: dragging a corner 120 px in ten frames, the average
+ * difference between the deviations of two neighbouring cells is ~8.2 px with
+ * smoothing against ~9.5 px without. Both settle, though smoothing takes a
+ * little longer (59 ticks against 49); it is not asserted to be faster */
+static double patch_roughness(struct wlr_fx_warp *warp, int width, int height) {
+	double sum = 0;
+	int count = 0;
+	for (int j = 0; j < WLR_FX_WARP_GRID; j++) {
+		for (int i = 0; i < WLR_FX_WARP_GRID; i++) {
+			double u = (double)i / (WLR_FX_WARP_GRID - 1);
+			double v = (double)j / (WLR_FX_WARP_GRID - 1);
+			double x, y;
+			wlr_fx_warp_evaluate(warp, u, v, &x, &y);
+			double dev_x = x - width * u, dev_y = y - height * v;
+			for (int dir = 0; dir < 2; dir++) {
+				double nu = dir ? u : u + 1.0 / (WLR_FX_WARP_GRID - 1);
+				double nv = dir ? v + 1.0 / (WLR_FX_WARP_GRID - 1) : v;
+				if (nu > 1.0 || nv > 1.0) {
+					continue;
+				}
+				double nx, ny;
+				wlr_fx_warp_evaluate(warp, nu, nv, &nx, &ny);
+				sum += hypot((nx - width * nu) - dev_x,
+					(ny - height * nv) - dev_y);
+				count++;
+			}
+		}
+	}
+	return count > 0 ? sum / count : 0;
+}
+
+static double smoothing_drag(bool smooth, int *settle) {
+	struct wlr_fx_warp *warp = wlr_fx_warp_create(0, 0, 300, 200);
+	if (warp == NULL) {
+		return 0;
+	}
+	wlr_fx_warp_set_smoothing(warp, smooth);
+	wlr_fx_warp_grab(warp, 20, 20);
+	double sum = 0;
+	for (int frame = 0; frame < 10; frame++) {
+		wlr_fx_warp_shift(warp, 12, 0);
+		wlr_fx_warp_move(warp, 20, 20);
+		wlr_fx_warp_step(warp, 15);
+		sum += patch_roughness(warp, 300, 200);
+	}
+	wlr_fx_warp_release(warp);
+	int ticks = 0;
+	while (wlr_fx_warp_step(warp, 15) && ticks < 1000) {
+		ticks++;
+	}
+	if (settle != NULL) {
+		*settle = ticks;
+	}
+	// Both settle on the box, within the sub-pixel residual the velocity
+	// threshold leaves (a smoothed corner stops at 0.59 px, not 0.13)
+	double x, y;
+	wlr_fx_warp_evaluate(warp, 0, 0, &x, &y);
+	CHECK(fabs(x) < 1 && fabs(y) < 1, "the settled corner is at %.2f,%.2f",
+		x, y);
+	wlr_fx_warp_evaluate(warp, 1, 1, &x, &y);
+	CHECK(fabs(x - 300) < 1 && fabs(y - 200) < 1,
+		"the settled far corner is at %.2f,%.2f", x, y);
+	wlr_fx_warp_destroy(warp);
+	return sum / 10;
+}
+
+static void test_smoothing(void) {
+	// Default off: a fresh model is the same as one told `false`
+	struct wlr_fx_warp *plain = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	struct wlr_fx_warp *explicit_off = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(plain != NULL && explicit_off != NULL, "a model is NULL");
+	if (plain == NULL || explicit_off == NULL) {
+		wlr_fx_warp_destroy(plain);
+		wlr_fx_warp_destroy(explicit_off);
+		return;
+	}
+	wlr_fx_warp_set_smoothing(explicit_off, false);
+	wlr_fx_warp_grab(plain, 0, 0);
+	wlr_fx_warp_grab(explicit_off, 0, 0);
+	wlr_fx_warp_shift(plain, 12, 0);
+	wlr_fx_warp_shift(explicit_off, 12, 0);
+	wlr_fx_warp_move(plain, 0, 0);
+	wlr_fx_warp_move(explicit_off, 0, 0);
+	wlr_fx_warp_step(plain, 15);
+	wlr_fx_warp_step(explicit_off, 15);
+	double px, py, ox, oy;
+	wlr_fx_warp_evaluate(plain, 0.5, 0.5, &px, &py);
+	wlr_fx_warp_evaluate(explicit_off, 0.5, 0.5, &ox, &oy);
+	CHECK(fabs(px - ox) < 0.001 && fabs(py - oy) < 0.001,
+		"smoothing is not off by default: %.2f,%.2f vs %.2f,%.2f",
+		px, py, ox, oy);
+	wlr_fx_warp_destroy(plain);
+	wlr_fx_warp_destroy(explicit_off);
+
+	int settle_off = 0, settle_on = 0;
+	double off = smoothing_drag(false, &settle_off);
+	double on = smoothing_drag(true, &settle_on);
+	CHECK(off > 0 && on > 0, "the drag gave no roughness");
+	CHECK(on < off * 0.9,
+		"smoothing did not smooth the cells: %.2f on, %.2f off", on, off);
+	CHECK(settle_on > 0 && settle_on < 1000, "smoothing never settled");
+	printf("warp: smoothing changed the drag roughness %.2f -> %.2f "
+		"(settle %d -> %d ticks)\n", off, on, settle_off, settle_on);
+}
+
 /* Letting go is a movement and not a jump: the point the pointer had is the
  * model's ground, and it goes back to the box on a spring of its own. A drag of
  * `warp = 24` px used to be put back in one step — the whole patch jumping by
@@ -541,6 +649,7 @@ int main(void) {
 	test_clock();
 	test_springs();
 	test_move_factor();
+	test_smoothing();
 	test_release_spring();
 	test_mesh_resolution();
 	test_resize_pins();
