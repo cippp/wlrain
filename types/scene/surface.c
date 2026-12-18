@@ -253,6 +253,16 @@ static void scene_surface_update_background_effect(
 			.height = extents->y2 - extents->y1,
 		};
 	}
+	// An animated clip (a minimize slide) cuts the surface to the box it is
+	// drawn in; the blur is part of that picture and is cut the same way
+	if (!wlr_box_empty(&surface->clip) && !wlr_box_empty(&region)) {
+		struct wlr_box clipped;
+		if (wlr_box_intersection(&clipped, &region, &surface->clip)) {
+			region = clipped;
+		} else {
+			region = (struct wlr_box){0};
+		}
+	}
 
 	if (wlr_box_empty(&region)) {
 		// The object is gone, or the client asked for no effect: the node *is*
@@ -579,4 +589,5 @@ void scene_surface_set_clip(struct wlr_scene_surface *surface, struct wlr_box *c
 	}
 
 	surface_reconfigure(surface);
+	scene_surface_update_background_effect(surface);
 }
