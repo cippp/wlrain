@@ -244,6 +244,7 @@ static void test_springs(void) {
 		return;
 	}
 	wlr_fx_warp_set_springs(warp, -1, -1);
+	wlr_fx_warp_set_move(warp, -1);
 	wlr_fx_warp_disturb(warp);
 	int frames = 0;
 	while (wlr_fx_warp_step(warp, 16) && frames < 600) {
@@ -252,6 +253,37 @@ static void test_springs(void) {
 	CHECK(frames < 600, "the default springs never settle");
 	check_point(warp, 0.5, 0.5, WIDTH / 2.0, HEIGHT / 2.0);
 	wlr_fx_warp_destroy(warp);
+}
+
+/* The movement factor scales how far the grid travels for its velocity on a
+ * tick: twice the factor moves the packed grid twice as far in one tick, and
+ * out of range keeps the value it had */
+static void test_move_factor(void) {
+	struct wlr_fx_warp *slow = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	struct wlr_fx_warp *fast = wlr_fx_warp_create(0, 0, WIDTH, HEIGHT);
+	CHECK(slow != NULL && fast != NULL, "a model is NULL");
+	if (slow == NULL || fast == NULL) {
+		wlr_fx_warp_destroy(slow);
+		wlr_fx_warp_destroy(fast);
+		return;
+	}
+	wlr_fx_warp_set_move(slow, 0.5);
+	wlr_fx_warp_set_move(fast, 2.0);
+	wlr_fx_warp_set_move(fast, -1);
+	wlr_fx_warp_disturb(slow);
+	wlr_fx_warp_disturb(fast);
+	wlr_fx_warp_step(slow, 16);
+	wlr_fx_warp_step(fast, 16);
+	double sx, sy, fx, fy;
+	wlr_fx_warp_evaluate(slow, 0.5, 0.5, &sx, &sy);
+	wlr_fx_warp_evaluate(fast, 0.5, 0.5, &fx, &fy);
+	double slow_move = fabs(sx - WIDTH / 2.0) + fabs(sy - HEIGHT / 2.0);
+	double fast_move = fabs(fx - WIDTH / 2.0) + fabs(fy - HEIGHT / 2.0);
+	CHECK(fast_move > slow_move * 1.5,
+		"move 2.0 travelled %.2f, move 0.5 travelled %.2f", fast_move,
+		slow_move);
+	wlr_fx_warp_destroy(slow);
+	wlr_fx_warp_destroy(fast);
 }
 
 /* Letting go is a movement and not a jump: the point the pointer had is the
@@ -508,6 +540,7 @@ int main(void) {
 	test_disturb();
 	test_clock();
 	test_springs();
+	test_move_factor();
 	test_release_spring();
 	test_mesh_resolution();
 	test_resize_pins();

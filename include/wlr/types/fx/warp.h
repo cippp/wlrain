@@ -35,6 +35,11 @@
 #define WLR_FX_WARP_FRICTION_MAX 10.0f
 #define WLR_FX_WARP_SPRING_MIN 0.1f
 #define WLR_FX_WARP_SPRING_MAX 10.0f
+/* How far the points move for their velocity each tick: 1 is the model's
+ * original step, larger is a quicker, bigger follow, smaller is a lazier one */
+#define WLR_FX_WARP_MOVE_DEFAULT 1.0f
+#define WLR_FX_WARP_MOVE_MIN 0.1f
+#define WLR_FX_WARP_MOVE_MAX 4.0f
 
 struct wlr_fx_warp;
 
@@ -133,5 +138,9 @@ void wlr_fx_warp_evaluate_at(const struct wlr_fx_warp *warp, double x, double y,
  * describe. Both are the caller's: they are config, not the model's. */
 void wlr_fx_warp_set_springs(struct wlr_fx_warp *warp, float friction,
 		float spring_k);
+/* The movement factor, in the range the constants above describe. It scales
+ * how far the points travel for their velocity on each tick; 1 is the
+ * model's default, and the home spring is not scaled. */
+void wlr_fx_warp_set_move(struct wlr_fx_warp *warp, float move);
 
 #endif
