@@ -24,7 +24,8 @@ jobs:
             libxkbcommon-dev libinput-dev libudev-dev libseat-dev \
             libdisplay-info-dev libliftoff-dev libegl-dev libgles-dev \
             libgbm-dev libvulkan-dev glslang-tools vulkan-tools hwdata \
-            libffi-dev libexpat1-dev libxml2-dev libpcre2-dev
+            libffi-dev libexpat1-dev libxml2-dev libpcre2-dev \
+            liblcms2-dev
 
       # Both renderers are built in both jobs: the matrix only picks which one
       # the fixture runs (`renderers` is an array option, there is no `vulkan`
