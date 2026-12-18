@@ -50,15 +50,26 @@ jobs:
       # 1.8, pixman 0.42 against 0.46 — so the pinned fallbacks are built
       # instead. A plain `meson setup` refuses to: meson.build sets
       # `wrap_mode=nodownload` (so a build never waits on the network by
-      # surprise), and `--wrap-mode=forcefallback` is the explicit opt-in for CI.
+      # surprise), and `--wrap-mode=default` turns downloads back on for the
+      # forced pins alone. A global `--wrap-mode=forcefallback` would also hide
+      # the system xwayland.pc and then fail looking for an xserver wrap, which
+      # is why the five pinned libraries alone are forced.
+      #
       # `libdrm:intel=disabled` because libdrm's Intel bufmgr includes
       # i915_drm.h, which GCC 14 rejects under -Werror=packed; wlroots' DRM
-      # backend only needs the core (drmMode).
+      # backend only needs the core (drmMode). The other drivers are off for the
+      # same reason the wet-wm CI turns them off: their halves carry warnings
+      # newer compilers reject under -Werror.
       - name: Configure
         run: |
-          meson setup build -Drenderers=gles2,vulkan \
-            -Dlibdrm:intel=disabled \
-            --wrap-mode=forcefallback
+          meson setup build \
+            --wrap-mode=default \
+            --force-fallback-for=wayland,wayland-protocols,libdrm,libxkbcommon,pixman \
+            -Drenderers=gles2,vulkan -Dbackends=libinput -Dsession=enabled \
+            -Dtests=true -Dexamples=false -Dxcb-errors=disabled \
+            -Dlibdrm:intel=disabled -Dlibdrm:radeon=disabled \
+            -Dlibdrm:amdgpu=disabled -Dlibdrm:nouveau=disabled \
+            -Dlibdrm:vmwgfx=disabled -Dlibdrm:tests=false
 
       - name: Build
         run: ninja -C build
