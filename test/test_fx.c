@@ -76,6 +76,17 @@ static void test_corner_radii_presets(void) {
 	assert(fx_corner_radii_is_empty(&zero));
 }
 
+static void test_corner_radii_extend(void) {
+	struct fx_corner_radii corners = corner_radii_new(1, 0, 4, 8);
+	struct fx_corner_radii grown = fx_corner_radii_extend(corners, 5);
+	assert_radii_eq(grown, corner_radii_new(6, 0, 9, 13));
+
+	// A square corner stays square when the frame around it grows.
+	struct fx_corner_radii none = fx_corner_radii_extend(corner_radii_none(), 4);
+	assert_radii_eq(none, corner_radii_none());
+	assert(fx_corner_radii_is_empty(&none));
+}
+
 static void test_corner_radii_scale(void) {
 	struct fx_corner_fradii scaled = fx_corner_radii_scale(sample_radii(), 2.0f);
 	assert(scaled.top_left == 2.0f);
@@ -261,6 +272,7 @@ static void test_blur_data_neutral_parameters(void) {
 int main(void) {
 	test_corner_radius_clamp();
 	test_corner_radii_presets();
+	test_corner_radii_extend();
 	test_corner_radii_scale();
 	test_corner_radii_transform_upright();
 	test_corner_radii_transform_flip_and_180();
