@@ -2680,6 +2680,44 @@ void wlr_scene_node_for_each_buffer(struct wlr_scene_node *node,
 	scene_node_for_each_scene_buffer(node, 0, 0, user_iterator, user_data);
 }
 
+struct scene_corner_source {
+	struct fx_corner_radii radii;
+	struct wlr_box box;
+};
+
+static void set_scene_buffer_corner_radii(struct wlr_scene_buffer *buffer,
+		int sx, int sy, void *data) {
+	const struct scene_corner_source *source = data;
+	int width = buffer->dst_width > 0 ? buffer->dst_width
+		: buffer->buffer != NULL ? buffer->buffer->width : 0;
+	int height = buffer->dst_height > 0 ? buffer->dst_height
+		: buffer->buffer != NULL ? buffer->buffer->height : 0;
+	if (width <= 0 || height <= 0) {
+		wlr_scene_buffer_set_corner_radii(buffer, source->radii);
+		return;
+	}
+	const struct wlr_box *box = &source->box;
+	bool left = sx <= box->x;
+	bool right = sx + width >= box->x + box->width;
+	bool top = sy <= box->y;
+	bool bottom = sy + height >= box->y + box->height;
+	wlr_scene_buffer_set_corner_radii(buffer, corner_radii_new(
+		top && left ? source->radii.top_left : 0,
+		top && right ? source->radii.top_right : 0,
+		bottom && right ? source->radii.bottom_right : 0,
+		bottom && left ? source->radii.bottom_left : 0));
+}
+
+void wlr_scene_tree_set_corner_radii(struct wlr_scene_tree *tree,
+		struct wlr_box box, struct fx_corner_radii radii) {
+	struct scene_corner_source source = { .radii = radii, .box = box };
+	// The walk starts at the tree's parent; cancel the tree's own offset so
+	// `box` is in the tree's coordinates.
+	scene_node_for_each_scene_buffer(&tree->node,
+		-tree->node.x, -tree->node.y, set_scene_buffer_corner_radii,
+		&source);
+}
+
 struct node_at_data {
 	double lx, ly;
 	double rx, ry;
