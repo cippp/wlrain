@@ -1175,6 +1175,14 @@ void wlr_scene_buffer_set_corner_radius(struct wlr_scene_buffer *scene_buffer,
 	int radii);
 void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 	struct fx_corner_radii corner_radii);
+/**
+ * Give each buffer in the tree the corner radii of `box` that it reaches: a
+ * buffer takes a corner's radius only when it touches both edges of that
+ * corner. A buffer that ends inside the box keeps square corners. `box` is in
+ * the tree's own coordinates; a buffer with no size gets all four radii.
+ */
+void wlr_scene_tree_set_corner_radii(struct wlr_scene_tree *tree,
+	struct wlr_box box, struct fx_corner_radii radii);
 
 /**
  * Bend the buffer's colour before it is blended: the saturation, brightness and

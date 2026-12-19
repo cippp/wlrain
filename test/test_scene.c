@@ -539,6 +539,54 @@ static void test_node_at_accepts_input(void) {
 	wlr_scene_node_destroy(&scene->tree.node);
 }
 
+static struct wlr_scene_buffer *create_buffer(struct wlr_scene_tree *tree,
+		int x, int y, int width, int height) {
+	struct wlr_scene_buffer *buffer = wlr_scene_buffer_create(tree, NULL);
+	assert(buffer != NULL);
+	wlr_scene_node_set_position(&buffer->node, x, y);
+	wlr_scene_buffer_set_dest_size(buffer, width, height);
+	return buffer;
+}
+
+static void assert_buffer_corners(struct wlr_scene_buffer *buffer,
+		struct fx_corner_radii expected) {
+	assert(fx_corner_radii_eq(buffer->corners, expected));
+}
+
+static void test_tree_corner_radii(void) {
+	struct wlr_scene *scene = wlr_scene_create();
+	assert(scene);
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&scene->tree);
+	assert(tree);
+	// A nonzero tree offset must not move the box the radii are measured from.
+	wlr_scene_node_set_position(&tree->node, 10, 20);
+
+	struct wlr_scene_buffer *full = create_buffer(tree, 0, 0, 100, 100);
+	struct wlr_scene_buffer *inside = create_buffer(tree, 10, 10, 50, 50);
+	struct wlr_scene_buffer *top_strip = create_buffer(tree, 0, 0, 100, 10);
+	struct wlr_scene_buffer *left_strip = create_buffer(tree, 0, 0, 10, 100);
+	struct wlr_scene_buffer *bottom_right = create_buffer(tree, 50, 50, 50, 50);
+	struct wlr_scene_buffer *subsurface = create_buffer(tree, 10, 0, 50, 10);
+	struct wlr_scene_buffer *empty = wlr_scene_buffer_create(tree, NULL);
+	assert(empty);
+	wlr_scene_node_set_position(&empty->node, 20, 20);
+
+	wlr_scene_tree_set_corner_radii(tree,
+		(struct wlr_box){ 0, 0, 100, 100 }, corner_radii_all(8));
+
+	assert_buffer_corners(full, corner_radii_all(8));
+	assert_buffer_corners(inside, corner_radii_none());
+	assert_buffer_corners(top_strip, corner_radii_new(8, 8, 0, 0));
+	assert_buffer_corners(left_strip, corner_radii_new(8, 0, 0, 8));
+	assert_buffer_corners(bottom_right, corner_radii_new(0, 0, 8, 0));
+	// A subsurface that touches only the top edge is not at a corner.
+	assert_buffer_corners(subsurface, corner_radii_none());
+	// A buffer with no size still gets the window's radii.
+	assert_buffer_corners(empty, corner_radii_all(8));
+
+	wlr_scene_node_destroy(&scene->tree.node);
+}
+
 int main(void) {
 #ifdef NDEBUG
 	fprintf(stderr, "NDEBUG must be disabled for tests\n");
@@ -562,6 +610,7 @@ int main(void) {
 	test_nodes_in_box_disabled();
 	test_nodes_in_box_early_exit();
 	test_node_at_accepts_input();
+	test_tree_corner_radii();
 
 	return 0;
 }
