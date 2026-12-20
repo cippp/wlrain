@@ -43,6 +43,7 @@ static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
 // Defined below, with the warp's mesh: the node's bounding box needs it before
 static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
 static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow);
+static struct wlr_box scene_shadow_bounds(const struct wlr_scene_shadow *shadow);
 static struct wlr_box scene_buffer_warp_bounds(
 	struct wlr_scene_buffer *scene_buffer);
 static struct wlr_box scene_warp_box_bounds(struct wlr_fx_warp *warp,
@@ -249,11 +250,7 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 		break;
 	case WLR_SCENE_NODE_SHADOW:;
 		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
-		if (scene_shadow->warp != NULL &&
-				wlr_fx_warp_is_active(scene_shadow->warp)) {
-			struct wlr_box warp_box = scene_shadow_warp_bounds(scene_shadow);
-			wlr_box_bounds(box, box, &warp_box);
-		}
+		*box = scene_shadow_bounds(scene_shadow);
 		break;
 	default:
 		break;
@@ -1814,6 +1811,33 @@ void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int h
 	scene_node_update(&shadow->node, NULL);
 }
 
+void wlr_scene_shadow_set_offset(struct wlr_scene_shadow *shadow, int dx, int dy) {
+	if (shadow->offset_x == dx && shadow->offset_y == dy) {
+		return;
+	}
+
+	struct wlr_box old = scene_shadow_bounds(shadow);
+	shadow->offset_x = dx;
+	shadow->offset_y = dy;
+	struct wlr_box now = scene_shadow_bounds(shadow);
+
+	int lx = 0, ly = 0;
+	if (wlr_scene_node_coords(&shadow->node, &lx, &ly)) {
+		pixman_region32_t damage;
+		pixman_region32_init(&damage);
+		pixman_region32_union_rect(&damage, &damage, old.x + lx, old.y + ly,
+			old.width, old.height);
+		pixman_region32_union_rect(&damage, &damage, now.x + lx, now.y + ly,
+			now.width, now.height);
+		scene_node_invalidate_bounding_box(&shadow->node);
+		// scene_node_update() takes ownership of the region and finishes it
+		scene_node_update(&shadow->node, &damage);
+	} else {
+		scene_node_invalidate_bounding_box(&shadow->node);
+		scene_node_update(&shadow->node, NULL);
+	}
+}
+
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius) {
 	wlr_scene_shadow_set_corner_radii(shadow, corner_radii_all(corner_radius));
 }
@@ -3153,8 +3177,26 @@ static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
 // same place in the model, same grid. What it draws is the shadow of the shape
 // the grid makes (see wlr_render_pass_add_box_shadow()).
 static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow) {
-	return scene_warp_box_bounds(shadow->warp, shadow->warp_x, shadow->warp_y,
-		shadow->width, shadow->height, NULL);
+	struct wlr_box box = scene_warp_box_bounds(shadow->warp, shadow->warp_x,
+		shadow->warp_y, shadow->width, shadow->height, NULL);
+	box.x += shadow->offset_x;
+	box.y += shadow->offset_y;
+	return box;
+}
+
+static struct wlr_box scene_shadow_bounds(const struct wlr_scene_shadow *shadow) {
+	struct wlr_box box = {
+		.x = shadow->offset_x,
+		.y = shadow->offset_y,
+		.width = shadow->width,
+		.height = shadow->height,
+	};
+	if (shadow->warp != NULL && wlr_fx_warp_is_active(shadow->warp)) {
+		struct wlr_box warp_box = scene_shadow_warp_bounds(
+			(struct wlr_scene_shadow *)shadow);
+		wlr_box_bounds(&box, &box, &warp_box);
+	}
+	return box;
 }
 
 static bool scene_shadow_warp_mesh(struct wlr_scene_shadow *shadow,
@@ -3282,6 +3324,11 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 	if (scene_node_get_own_box(node, &own_box)) {
 		dst_box.width = own_box.width;
 		dst_box.height = own_box.height;
+	}
+	if (node->type == WLR_SCENE_NODE_SHADOW) {
+		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
+		dst_box.x += scene_shadow->offset_x;
+		dst_box.y += scene_shadow->offset_y;
 	}
 	transform_output_box(&dst_box, data);
 

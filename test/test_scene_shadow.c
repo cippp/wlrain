@@ -160,6 +160,94 @@ static void check_squircle(void) {
 	render_fixture_fini(&fx);
 }
 
+/* A shadow offset moves the silhouette and the box, keeps the cutout at the
+ * window, and damages both the old and the new position. */
+static void check_offset(void) {
+	struct render_fixture fx;
+	if (!render_fixture_init(&fx, 160, 160)) {
+		return;
+	}
+	wlr_scene_rect_create(&fx.scene->tree, 160, 160,
+		(const float[4]){0.0f, 1.0f, 0.0f, 1.0f});
+	struct wlr_scene_shadow *shadow = wlr_scene_shadow_create(&fx.scene->tree,
+		48, 48, 0, 8.0f, (const float[4]){0.0f, 0.0f, 0.0f, 1.0f});
+	assert(shadow != NULL);
+	wlr_scene_node_set_position(&shadow->node, 40, 40);
+	/* The 32x32 window is the node inset by sigma: the shadow is cut out there */
+	wlr_scene_shadow_set_clipped_region(shadow, (struct clipped_region){
+		.area = { .x = 8, .y = 8, .width = 32, .height = 32 },
+	});
+
+	uint32_t *before = render_fixture_frame(&fx);
+	assert(before != NULL);
+	if (render_frame_green(render_frame_pixel(before, 160, 46, 64)) >
+			SHADOW_MAX) {
+		fprintf(stderr, "scene_shadow: offset: no shadow before the move\n");
+		checks_ok = false;
+	}
+	if (render_frame_green(render_frame_pixel(before, 160, 96, 88)) <
+			WALLPAPER_MIN) {
+		fprintf(stderr, "scene_shadow: offset: shadow already at the new "
+			"position before the move\n");
+		checks_ok = false;
+	}
+
+	/* 0, 0 is the default and must draw the same frame */
+	wlr_scene_shadow_set_offset(shadow, 0, 0);
+	uint32_t *zero = render_fixture_frame(&fx);
+	assert(zero != NULL);
+	if (memcmp(before, zero, 160 * 160 * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "scene_shadow: offset 0, 0 changed the frame\n");
+		checks_ok = false;
+	}
+	free(zero);
+	free(before);
+
+	wlr_scene_shadow_set_offset(shadow, 24, 24);
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	if (!render_fixture_frame_damage(&fx, &damage)) {
+		fprintf(stderr, "scene_shadow: offset: frame did not commit\n");
+		checks_ok = false;
+	} else {
+		if (!pixman_region32_contains_point(&damage, 46, 64, NULL)) {
+			fprintf(stderr, "scene_shadow: offset: the old position was "
+				"not damaged\n");
+			checks_ok = false;
+		}
+		if (!pixman_region32_contains_point(&damage, 96, 88, NULL)) {
+			fprintf(stderr, "scene_shadow: offset: the new position was "
+				"not damaged\n");
+			checks_ok = false;
+		}
+	}
+	pixman_region32_fini(&damage);
+
+	uint32_t *after = render_fixture_frame(&fx);
+	assert(after != NULL);
+	if (render_frame_green(render_frame_pixel(after, 160, 46, 64)) <
+			WALLPAPER_MIN) {
+		fprintf(stderr, "scene_shadow: offset: the shadow stayed at the "
+			"old position\n");
+		checks_ok = false;
+	}
+	if (render_frame_green(render_frame_pixel(after, 160, 96, 88)) >
+			SHADOW_MAX) {
+		fprintf(stderr, "scene_shadow: offset: the shadow did not move to "
+			"the new position\n");
+		checks_ok = false;
+	}
+	/* Inside the window cutout, under the moved silhouette: still cut out */
+	if (render_frame_green(render_frame_pixel(after, 160, 76, 76)) <
+			WALLPAPER_MIN) {
+		fprintf(stderr, "scene_shadow: offset: the cutout moved with the "
+			"shadow\n");
+		checks_ok = false;
+	}
+	free(after);
+	render_fixture_fini(&fx);
+}
+
 int main(void) {
 	struct render_fixture fx;
 	if (!render_fixture_init(&fx, SIZE, SIZE)) {
@@ -187,6 +275,7 @@ int main(void) {
 	render_fixture_fini(&fx);
 
 	check_squircle();
+	check_offset();
 
 	if (!checks_ok) {
 		fprintf(stderr, "scene_shadow: FAILED\n");
@@ -194,6 +283,7 @@ int main(void) {
 	}
 
 	printf("scene_shadow: a corner radius moves the shadow to that corner only,"
-		" and the corner follows the squircle exponent\n");
+		" the corner follows the squircle exponent, and offsets move the shadow"
+		" but not the cutout\n");
 	return 0;
 }

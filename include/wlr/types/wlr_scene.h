@@ -274,6 +274,9 @@ struct wlr_scene_optimized_blur {
 struct wlr_scene_shadow {
 	struct wlr_scene_node node;
 	int width, height;
+	// How far the shadow is moved from its box, in scene pixels (0, 0 = the
+	// old centered shadow); the clipped region stays where it is
+	int offset_x, offset_y;
 
 	// Per-corner radii in logical pixels, 0 = square corner
 	struct fx_corner_radii corners;
@@ -921,6 +924,10 @@ struct wlr_scene_shadow *wlr_scene_shadow_create(struct wlr_scene_tree *parent,
 	const float color[static 4]);
 struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node);
 void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int height);
+/* Move the shadow by (dx, dy) in scene pixels, like a compositor's drop-shadow
+ * offset: the silhouette, the blur and the box move, the cutout stays at the
+ * window. 0, 0 is the default and the same frame as before the call. */
+void wlr_scene_shadow_set_offset(struct wlr_scene_shadow *shadow, int dx, int dy);
 /* The same radius on all four corners, or one per corner: a shadow drawn under
  * a window with a single rounded corner needs the radii of that corner, or it
  * rounds a corner the window has square. */
