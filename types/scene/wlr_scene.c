@@ -2742,6 +2742,250 @@ void wlr_scene_tree_set_corner_radii(struct wlr_scene_tree *tree,
 		&source);
 }
 
+/* The warp of a whole tree, kept as an addon on the tree's node. The nodes one
+ * call bound are the ones the next call has to hand back when they left the
+ * subtree — a walk only reaches what is in it now — and a node that kept the
+ * model across calls is one the refresh damages without the walk. Per-node
+ * state goes in node->addons; this one belongs to the tree the walk starts
+ * from, so it is an addon of its own on that node. */
+struct scene_tree_warp_binding {
+	struct wlr_scene_node *node;
+	struct wl_listener destroy;
+	bool seen;
+	struct wl_list link;
+};
+
+struct scene_tree_warp {
+	struct wlr_addon addon;
+	struct wl_list bindings;
+};
+
+static void scene_tree_warp_binding_drop(struct scene_tree_warp_binding *binding) {
+	wl_list_remove(&binding->destroy.link);
+	wl_list_remove(&binding->link);
+	free(binding);
+}
+
+static void scene_tree_warp_handle_node_destroy(struct wl_listener *listener,
+		void *data) {
+	struct scene_tree_warp_binding *binding =
+		wl_container_of(listener, binding, destroy);
+	// The node is going away with its warp, so there is nothing to unbind;
+	// only the record goes, or the refresh would read a freed node
+	wl_list_remove(&binding->destroy.link);
+	wl_list_init(&binding->destroy.link);
+	wl_list_remove(&binding->link);
+	free(binding);
+}
+
+static void scene_tree_warp_destroy(struct wlr_addon *addon) {
+	struct scene_tree_warp *state = wl_container_of(addon, state, addon);
+	struct scene_tree_warp_binding *binding, *tmp;
+	wl_list_for_each_safe(binding, tmp, &state->bindings, link) {
+		// The tree is being destroyed and its nodes with it; only records go
+		wl_list_remove(&binding->destroy.link);
+		wl_list_remove(&binding->link);
+		free(binding);
+	}
+	free(state);
+}
+
+static const struct wlr_addon_interface scene_tree_warp_impl = {
+	.name = "wlr_scene_tree_warp",
+	.destroy = scene_tree_warp_destroy,
+};
+
+static struct scene_tree_warp *scene_tree_warp_state(
+		struct wlr_scene_tree *tree) {
+	struct wlr_addon *addon =
+		wlr_addon_find(&tree->node.addons, tree, &scene_tree_warp_impl);
+	if (addon != NULL) {
+		struct scene_tree_warp *existing =
+			wl_container_of(addon, existing, addon);
+		return existing;
+	}
+	struct scene_tree_warp *state = calloc(1, sizeof(*state));
+	if (state == NULL) {
+		return NULL;
+	}
+	wl_list_init(&state->bindings);
+	wlr_addon_init(&state->addon, &tree->node.addons, tree,
+		&scene_tree_warp_impl);
+	return state;
+}
+
+static void scene_tree_warp_bind(struct wlr_scene_node *node,
+		struct scene_tree_warp *state, struct wlr_fx_warp *warp,
+		int rel_x, int rel_y) {
+	struct scene_tree_warp_binding *binding = NULL;
+	struct scene_tree_warp_binding *b;
+	wl_list_for_each(b, &state->bindings, link) {
+		if (b->node == node) {
+			binding = b;
+			break;
+		}
+	}
+	if (binding == NULL) {
+		binding = calloc(1, sizeof(*binding));
+		if (binding == NULL) {
+			return;
+		}
+		binding->node = node;
+		binding->destroy.notify = scene_tree_warp_handle_node_destroy;
+		wl_signal_add(&node->events.destroy, &binding->destroy);
+		wl_list_insert(state->bindings.prev, &binding->link);
+	}
+	binding->seen = true;
+
+	// The setters damage the old and the new shape themselves, so the walk
+	// owes no damage of its own
+	switch (node->type) {
+	case WLR_SCENE_NODE_BUFFER:
+		wlr_scene_buffer_set_warp_at(wlr_scene_buffer_from_node(node),
+			warp, rel_x, rel_y);
+		break;
+	case WLR_SCENE_NODE_RECT:
+		wlr_scene_rect_set_warp(wlr_scene_rect_from_node(node),
+			warp, rel_x, rel_y);
+		break;
+	case WLR_SCENE_NODE_SHADOW:
+		wlr_scene_shadow_set_warp(wlr_scene_shadow_from_node(node),
+			warp, rel_x, rel_y);
+		break;
+	default:
+		break;
+	}
+}
+
+static void scene_tree_warp_unbind(struct scene_tree_warp_binding *binding) {
+	struct wlr_scene_node *node = binding->node;
+	// A NULL model draws the node as its box again, and damages the shape the
+	// patch covered on the way out; a node that was destroyed never gets here
+	switch (node->type) {
+	case WLR_SCENE_NODE_BUFFER:
+		wlr_scene_buffer_set_warp(wlr_scene_buffer_from_node(node), NULL);
+		break;
+	case WLR_SCENE_NODE_RECT:
+		wlr_scene_rect_set_warp(wlr_scene_rect_from_node(node), NULL, 0, 0);
+		break;
+	case WLR_SCENE_NODE_SHADOW:
+		wlr_scene_shadow_set_warp(wlr_scene_shadow_from_node(node), NULL, 0, 0);
+		break;
+	default:
+		break;
+	}
+}
+
+static void scene_tree_warp_walk(struct wlr_scene_node *node, int lx, int ly,
+		struct scene_tree_warp *state, struct wlr_fx_warp *warp,
+		int x, int y) {
+	// A disabled node is not drawn and not bound: the model on it would be
+	// one nobody sees, and the next call hands it back (a node that comes
+	// back is bound again by that call)
+	if (!node->enabled) {
+		return;
+	}
+	lx += node->x;
+	ly += node->y;
+
+	switch (node->type) {
+	case WLR_SCENE_NODE_TREE:;
+		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+		struct wlr_scene_node *child;
+		wl_list_for_each(child, &tree->children, link) {
+			scene_tree_warp_walk(child, lx, ly, state, warp, x, y);
+		}
+		return;
+	case WLR_SCENE_NODE_BUFFER:
+	case WLR_SCENE_NODE_RECT:
+	case WLR_SCENE_NODE_SHADOW:
+		scene_tree_warp_bind(node, state, warp, lx - x, ly - y);
+		return;
+	default:
+		return;
+	}
+}
+
+void wlr_scene_tree_set_warp(struct wlr_scene_tree *tree,
+		struct wlr_fx_warp *warp, int x, int y) {
+	if (warp == NULL) {
+		// Every node the tree ever bound goes back to its box, including the
+		// ones that left the subtree since: the walk cannot reach those,
+		// which is what the state is for. A destroyed node never gets here
+		struct scene_tree_warp *old = scene_tree_warp_state(tree);
+		if (old == NULL) {
+			return;
+		}
+		struct scene_tree_warp_binding *binding, *tmp;
+		wl_list_for_each_safe(binding, tmp, &old->bindings, link) {
+			scene_tree_warp_unbind(binding);
+			scene_tree_warp_binding_drop(binding);
+		}
+		wlr_addon_finish(&old->addon);
+		free(old);
+		return;
+	}
+
+	struct scene_tree_warp *state = scene_tree_warp_state(tree);
+	if (state == NULL) {
+		wlr_log(WLR_ERROR, "wlr_scene_tree_set_warp: no state for the tree");
+		return;
+	}
+
+	struct scene_tree_warp_binding *binding;
+	wl_list_for_each(binding, &state->bindings, link) {
+		binding->seen = false;
+	}
+	// The walk's coordinates are the tree's own: a node at the tree's origin
+	// sits at (0,0), and `x` and `y` are the model's origin in that space
+	scene_tree_warp_walk(&tree->node, -tree->node.x, -tree->node.y,
+		state, warp, x, y);
+
+	// A node the walk did not reach has left the subtree since the last call
+	// (hidden, rebuilt, taken out): it goes back to its box now, while the
+	// model is still alive to damage the shape it was drawn as
+	struct scene_tree_warp_binding *tmp;
+	wl_list_for_each_safe(binding, tmp, &state->bindings, link) {
+		if (binding->seen) {
+			continue;
+		}
+		scene_tree_warp_unbind(binding);
+		scene_tree_warp_binding_drop(binding);
+	}
+}
+
+void wlr_scene_tree_warp_refresh(struct wlr_scene_tree *tree) {
+	// The model has been stepped in place: every node on it damages the shape
+	// the last frame drew and the shape the field draws now. This is the walk
+	// the compositor owed per frame; the refreshes damage the hull themselves
+	struct wlr_addon *addon =
+		wlr_addon_find(&tree->node.addons, tree, &scene_tree_warp_impl);
+	if (addon == NULL) {
+		return;
+	}
+	struct scene_tree_warp *state = wl_container_of(addon, state, addon);
+	struct scene_tree_warp_binding *binding;
+	wl_list_for_each(binding, &state->bindings, link) {
+		switch (binding->node->type) {
+		case WLR_SCENE_NODE_BUFFER:
+			wlr_scene_buffer_warp_refresh(
+				wlr_scene_buffer_from_node(binding->node));
+			break;
+		case WLR_SCENE_NODE_RECT:
+			wlr_scene_rect_warp_refresh(
+				wlr_scene_rect_from_node(binding->node));
+			break;
+		case WLR_SCENE_NODE_SHADOW:
+			wlr_scene_shadow_warp_refresh(
+				wlr_scene_shadow_from_node(binding->node));
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+
 struct node_at_data {
 	double lx, ly;
 	double rx, ry;

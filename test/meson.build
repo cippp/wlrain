@@ -465,6 +465,25 @@ test(
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
 
+# The walk's half: a whole tree bound to one model, the state that hands back
+# the nodes that left, and the unbind that renders the scene as it was
+warp_tree_exe = executable(
+	'test-warp-tree',
+	'test_warp_tree.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('warp_tree', warp_tree_exe, suite: 'gpu')
+
+test(
+	'warp_tree_vulkan',
+	warp_tree_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
+
 # The rects' half: a window's frame is a rounded rect with the window cut out of
 # it, and it is drawn through the same model as the window, so the two keep the
 # same seam while the window moves
