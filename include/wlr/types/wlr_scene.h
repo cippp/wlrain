@@ -1192,6 +1192,41 @@ void wlr_scene_tree_set_corner_radii(struct wlr_scene_tree *tree,
 	struct wlr_box box, struct fx_corner_radii radii);
 
 /**
+ * Bind every buffer, rect and shadow in the tree to one warp model: a buffer
+ * is drawn through the field of the part of the patch its box covers
+ * (wlr_scene_buffer_set_warp_at()), a rect and a shadow bend through the same
+ * field (wlr_scene_rect_set_warp(), wlr_scene_shadow_set_warp()). One model is
+ * enough for all of them — the window, its frame and its bar bend together
+ * instead of the frame standing still while the window moves inside it.
+ *
+ * `x` and `y` are the model's origin in the tree's own coordinates, the space
+ * the tree's children are placed in: a node's place in the model is its
+ * position against that origin, which is what makes one model fit nodes that
+ * sit anywhere in the tree.
+ *
+ * The binding is kept on the tree: the nodes one call bound are the ones the
+ * next call hands back when they left the subtree (hidden, rebuilt, taken
+ * out), and a destroyed node only drops its record. A NULL model unbinds
+ * everything the tree ever bound, nodes past the subtree included, and damages
+ * the shapes they were drawn as. The setters damage the old and the new shape
+ * themselves; the walk owes no damage of its own. A tree that is destroyed
+ * drops its binding with its nodes.
+ *
+ * The caller owns the model: it sets its geometry, grabs and releases its
+ * points and steps it once per frame (see struct wlr_fx_warp). After every
+ * step, wlr_scene_tree_warp_refresh() damages the shapes the tree drew.
+ */
+void wlr_scene_tree_set_warp(struct wlr_scene_tree *tree,
+	struct wlr_fx_warp *warp, int x, int y);
+
+/**
+ * The model a wlr_scene_tree_set_warp() bound has been stepped in place:
+ * damage, for every node the tree still binds, the shape the last frame drew
+ * and the shape the field draws now. A tree with no binding does nothing.
+ */
+void wlr_scene_tree_warp_refresh(struct wlr_scene_tree *tree);
+
+/**
  * Bend the buffer's colour before it is blended: the saturation, brightness and
  * contrast of struct fx_color_filter. All three at 1 (FX_COLOR_FILTER_NONE)
  * draw the buffer untouched, which is the default.
