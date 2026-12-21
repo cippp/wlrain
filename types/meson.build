@@ -11,6 +11,7 @@ wlr_files += files(
 	'fx/clipped_region.c',
 	'fx/gradient.c',
 	'fx/warp.c',
+	'fx/spring.c',
 	'output/cursor.c',
 	'output/output.c',
 	'output/render.c',
