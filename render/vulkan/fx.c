@@ -856,6 +856,8 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		(struct blur_data *)blur_data);
 
 #ifdef TRACY_ENABLE
+	TRACY_ZONE_BEGIN(blur_ctx, "run_blur_chain");
+	TRACY_ZONE_COLOR(blur_ctx, 0xff00ff);
 	// GPU side of the chain, the Vulkan equivalent of the zones
 	// render/gles2/pass.c records: the timestamps go into this pass' command
 	// buffer and Tracy gets them once the submit has finished
@@ -889,6 +891,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 #ifdef TRACY_ENABLE
 			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
 			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+			TRACY_ZONE_END(blur_ctx);
 #endif
 			pixman_region32_fini(&scaled);
 			return NULL;
@@ -950,6 +953,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 #ifdef TRACY_ENABLE
 			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
 			wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+			TRACY_ZONE_END(blur_ctx);
 #endif
 			pixman_region32_fini(&scaled);
 			return NULL;
@@ -965,6 +969,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 
 #ifdef TRACY_ENABLE
 	wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+	TRACY_ZONE_END(blur_ctx);
 #endif
 
 	return current;
@@ -1165,6 +1170,10 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 	if (pixman_region32_not_empty(&plan.damage) && pass_suspend(pass)) {
 		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+#ifdef TRACY_ENABLE
+		bool draw_zone_reserved = false;
+		struct tracy_gpu_zone_context draw_zone;
+#endif
 
 		// The optimized blur is a cached blurred backdrop: at full strength
 		// just sample it; at a partial strength re-blur its clean source, so
@@ -1246,6 +1255,16 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 				&plan.damage);
 		}
 
+#ifdef TRACY_ENABLE
+		if (result != NULL) {
+			// The draw back happens inside the resumed render pass, whose queries
+			// can only be reset here, while the pass is still suspended
+			wlr_vk_tracy_gpu_zone_reserve(&draw_zone, pass->renderer, pass,
+				plan.sample_cache ? "blur_cache_sample" : "blur_draw");
+			draw_zone_reserved = true;
+		}
+#endif
+
 		pass_resume(pass);
 
 		if (result != NULL) {
@@ -1261,10 +1280,22 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 
 			float alpha = options->base.alpha != NULL ? *options->base.alpha
 				: 1.0f;
+#ifdef TRACY_ENABLE
+			TRACY_ZONE_BEGIN(draw_ctx, "blur_draw");
+			if (draw_zone_reserved) {
+				wlr_vk_tracy_gpu_zone_start(&draw_zone, pass);
+			}
+#endif
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
 				&options->base.clipped_region, options->base.squircle,
 				&options->base.dst_box, alpha, NULL);
+#ifdef TRACY_ENABLE
+			if (draw_zone_reserved) {
+				wlr_vk_tracy_gpu_zone_end_reserved(&draw_zone, pass);
+			}
+			TRACY_ZONE_END(draw_ctx);
+#endif
 
 			if (options->base.clip == NULL) {
 				pixman_region32_fini(&full);

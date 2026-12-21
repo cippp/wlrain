@@ -129,6 +129,81 @@ void wlr_vk_tracy_gpu_zone_end(struct tracy_gpu_zone_context *zone,
 	___tracy_emit_gpu_zone_end(end_data);
 }
 
+/* The inside-a-render-pass variant: the two queries are picked and reset here,
+ * while the render pass is closed (vkCmdResetQueryPool is only legal outside a
+ * render pass), and start() / end_reserved() write the timestamps inside the
+ * pass that follows. */
+void wlr_vk_tracy_gpu_zone_reserve(struct tracy_gpu_zone_context *zone,
+		struct wlr_vk_renderer *renderer, struct wlr_vk_render_pass *pass,
+		const char *name) {
+	zone->active = false;
+	zone->data = NULL;
+	zone->reserved = false;
+	zone->reserved_query = 0;
+
+	struct wlr_vk_tracy_data *data = renderer->tracy;
+	if (data == NULL || !tracy_vk_zones_enabled() ||
+			tracy_vk_ring_free(data) < 2) {
+		return;
+	}
+
+	const unsigned int first = data->head;
+	const unsigned int second = (data->head + 1) % TRACY_VK_QUERY_QUEUE_LEN;
+	data->head = (data->head + 2) % TRACY_VK_QUERY_QUEUE_LEN;
+
+	VkCommandBuffer cb = pass->command_buffer->vk;
+	vkCmdResetQueryPool(cb, data->pool, first, 1);
+	vkCmdResetQueryPool(cb, data->pool, second, 1);
+
+	const uint64_t srcloc = ___tracy_alloc_srcloc_name(__LINE__, __FILE__,
+		strlen(__FILE__), __func__, strlen(__func__), name, strlen(name), 0);
+	const struct ___tracy_gpu_zone_begin_data begin_data = {
+		.context = data->context_id,
+		.queryId = (uint16_t)first,
+		.srcloc = srcloc,
+	};
+	___tracy_emit_gpu_zone_begin_alloc(begin_data);
+
+	zone->active = true;
+	zone->data = data;
+	zone->reserved = true;
+	zone->reserved_query = first;
+}
+
+void wlr_vk_tracy_gpu_zone_start(struct tracy_gpu_zone_context *zone,
+		struct wlr_vk_render_pass *pass) {
+	if (zone == NULL || !zone->active || !zone->reserved) {
+		return;
+	}
+	struct wlr_vk_tracy_data *data = zone->data;
+	vkCmdWriteTimestamp(pass->command_buffer->vk,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, data->pool,
+		zone->reserved_query);
+}
+
+void wlr_vk_tracy_gpu_zone_end_reserved(struct tracy_gpu_zone_context *zone,
+		struct wlr_vk_render_pass *pass) {
+	if (zone == NULL || !zone->active || !zone->reserved) {
+		return;
+	}
+	struct wlr_vk_tracy_data *data = zone->data;
+	const unsigned int second =
+		(zone->reserved_query + 1) % TRACY_VK_QUERY_QUEUE_LEN;
+
+	vkCmdWriteTimestamp(pass->command_buffer->vk,
+		VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, data->pool, second);
+	const struct ___tracy_gpu_zone_end_data end_data = {
+		.context = data->context_id,
+		.queryId = (uint16_t)second,
+	};
+	___tracy_emit_gpu_zone_end(end_data);
+
+	zone->active = false;
+	zone->data = NULL;
+	zone->reserved = false;
+	zone->reserved_query = 0;
+}
+
 /* Called before every submission: hands Tracy the timestamps the GPU has
  * already finished. Nothing is waited for - the availability bit of the query
  * is checked instead, and a query that is still in flight keeps the walk at the

@@ -49,6 +49,12 @@ struct wlr_gles2_renderer;
 struct tracy_gpu_zone_context {
 	bool active;
 	void *data;
+#ifdef TRACY_ENABLE
+	/* Set by wlr_vk_tracy_gpu_zone_reserve(): the query the begin wrote and
+	 * the one the end will write, when the zone lives inside a render pass */
+	bool reserved;
+	unsigned int reserved_query;
+#endif
 };
 
 struct tracy_gpu_context {
@@ -82,6 +88,17 @@ void wlr_vk_tracy_gpu_zone_begin(struct tracy_gpu_zone_context *zone,
 	const char *name);
 void wlr_vk_tracy_gpu_zone_end(struct tracy_gpu_zone_context *zone,
 	struct wlr_vk_render_pass *pass);
+/* A zone whose draw happens inside an already open render pass. The queries
+ * must be reset outside a render pass, so reserve() is called while the pass
+ * is suspended (it resets the two queries and announces the zone), then
+ * start() and end_reserved() record the timestamps inside the pass. */
+void wlr_vk_tracy_gpu_zone_reserve(struct tracy_gpu_zone_context *zone,
+	struct wlr_vk_renderer *renderer, struct wlr_vk_render_pass *pass,
+	const char *name);
+void wlr_vk_tracy_gpu_zone_start(struct tracy_gpu_zone_context *zone,
+	struct wlr_vk_render_pass *pass);
+void wlr_vk_tracy_gpu_zone_end_reserved(struct tracy_gpu_zone_context *zone,
+	struct wlr_vk_render_pass *pass);
 
 #else /* TRACY_ENABLE */
 
@@ -112,6 +129,13 @@ static inline void wlr_vk_tracy_gpu_zone_begin(
 		struct tracy_gpu_zone_context *zone, struct wlr_vk_renderer *renderer,
 		struct wlr_vk_render_pass *pass, const char *name) { }
 static inline void wlr_vk_tracy_gpu_zone_end(
+		struct tracy_gpu_zone_context *zone, struct wlr_vk_render_pass *pass) { }
+static inline void wlr_vk_tracy_gpu_zone_reserve(
+		struct tracy_gpu_zone_context *zone, struct wlr_vk_renderer *renderer,
+		struct wlr_vk_render_pass *pass, const char *name) { }
+static inline void wlr_vk_tracy_gpu_zone_start(
+		struct tracy_gpu_zone_context *zone, struct wlr_vk_render_pass *pass) { }
+static inline void wlr_vk_tracy_gpu_zone_end_reserved(
 		struct tracy_gpu_zone_context *zone, struct wlr_vk_render_pass *pass) { }
 
 #endif /* TRACY_ENABLE */
