@@ -6,6 +6,10 @@
 		blur_data_*;
 		clipped_region_*;
 		is_scene_blur_enabled;
+		# A compositor with its own zones (wet -Dtracy=true) calls the Tracy
+		# C API that is linked into the library; it exists only in profiling
+		# builds, so the wildcard names nothing in the others
+		___tracy_*;
 	local:
 		*;
 };
