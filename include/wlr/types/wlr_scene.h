@@ -637,6 +637,27 @@ struct wlr_scene_node *wlr_scene_node_at(struct wlr_scene_node *node,
 	double lx, double ly, double *nx, double *ny);
 
 /**
+ * Copy the visible part of a scene-graph subtree into `parent` as a new tree
+ * of nodes and return its root. Disabled nodes and node types with no draw
+ * state of their own are skipped: trees, rects and buffers are copied, blur
+ * and shadow nodes are not.
+ *
+ * The copy keeps how the nodes are drawn: the rect's colour, corners, clipped
+ * region, vignette, gradient and warp, and the buffer's destination size,
+ * opaque region, opacity, force-opaque flag, filter, transfer function,
+ * primaries, colour encoding and range, source box, transform, corners, colour
+ * filter, warp with its position in the model and buffer reference. Every
+ * copied node gets `data` as its `node.data`. When `node` shares `parent` with
+ * the copy, the copy is placed above `node`.
+ *
+ * The warp model is not owned: the caller keeps it alive while the copy is
+ * drawn. The copy takes its own reference on the buffers, so a buffer outlives
+ * the nodes it was copied from.
+ */
+struct wlr_scene_node *wlr_scene_node_snapshot(struct wlr_scene_node *node,
+	struct wlr_scene_tree *parent, void *data);
+
+/**
  * Create a new scene-graph.
  *
  * The graph is also a struct wlr_scene_node. Associated resources can be
