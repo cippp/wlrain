@@ -38,6 +38,19 @@ test(
 	),
 )
 
+# The spring behind the box animation: pure arithmetic, stepped with the
+# intervals the test passes it. No scene, no renderer.
+test(
+	'spring',
+	executable(
+		'test-spring',
+		'test_spring.c',
+		link_with: lib_wlr_internal,
+		dependencies: wlr_deps,
+		include_directories: wlr_inc,
+	),
+)
+
 # The rectangle a shadow may skip: the interior of the client's rounded rect,
 # which the shader cuts out. Pure arithmetic, no renderer.
 test(
