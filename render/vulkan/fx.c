@@ -1168,8 +1168,9 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 	fx->used_this_frame = true;
 	fx_blur_plan_set_cache(&plan, fx->optimized_valid);
 
-	if (pixman_region32_not_empty(&plan.damage) && pass_suspend(pass)) {
-		VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+	if (pixman_region32_not_empty(&plan.damage)) {
+		struct wlr_vk_fx_target *result = NULL;
+		bool suspended = false;
 #ifdef TRACY_ENABLE
 		bool draw_zone_reserved = false;
 		struct tracy_gpu_zone_context draw_zone;
@@ -1244,28 +1245,38 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		// it: umbrella/test/blur_cache_ab.py runs without a border, and
 		// blur_cache_backdrop.py takes the chain's picture from a window with
 		// none).
-		struct wlr_vk_fx_target *result = NULL;
 		if (plan.sample_cache) {
+			// The cached backdrop is drawn straight into the pass' own target:
+			// no chain runs, so there is nothing to put offscreen and no reason
+			// to end and reopen the render pass. Suspending here used to cost a
+			// blend-image layout change and a LOAD of the whole blend image per
+			// blur node, every frame, for no offscreen work at all.
 			result = &fx->optimized_blur;
-		} else if (plan.use_cache) {
-			result = run_chain(fx, pass, fx->optimized_no_blur.ds,
-				&plan.blur_data, &plan.damage);
-		} else if (blend_ds != VK_NULL_HANDLE) {
-			result = run_chain(fx, pass, blend_ds, &plan.blur_data,
-				&plan.damage);
+		} else if (pass_suspend(pass)) {
+			suspended = true;
+			VkDescriptorSet blend_ds = blend_sampled_set(fx, buffer);
+			if (plan.use_cache) {
+				result = run_chain(fx, pass, fx->optimized_no_blur.ds,
+					&plan.blur_data, &plan.damage);
+			} else if (blend_ds != VK_NULL_HANDLE) {
+				result = run_chain(fx, pass, blend_ds, &plan.blur_data,
+					&plan.damage);
+			}
 		}
 
 #ifdef TRACY_ENABLE
-		if (result != NULL) {
+		if (suspended && result != NULL) {
 			// The draw back happens inside the resumed render pass, whose queries
 			// can only be reset here, while the pass is still suspended
 			wlr_vk_tracy_gpu_zone_reserve(&draw_zone, pass->renderer, pass,
-				plan.sample_cache ? "blur_cache_sample" : "blur_draw");
+				"blur_draw");
 			draw_zone_reserved = true;
 		}
 #endif
 
-		pass_resume(pass);
+		if (suspended) {
+			pass_resume(pass);
+		}
 
 		if (result != NULL) {
 			// The blurred copy of the buffer, rounded and cut like the node it
