@@ -66,8 +66,9 @@ void wlr_fx_spring_init(struct wlr_fx_spring *spring, double value);
  * target wakes up with its velocity — what it had, which is none. */
 void wlr_fx_spring_set_target(struct wlr_fx_spring *spring, double target);
 
-/* The feel. A stiffness below 1 and a negative damping are clamped: the
- * first is a spring that does not pull, the second one that gains energy. */
+/* The feel. A stiffness below 1, a negative damping or none at all fall back
+ * to the defaults: the first is a spring that does not pull, the second gains
+ * energy, and an undamped one rings forever. */
 void wlr_fx_spring_set_constants(struct wlr_fx_spring *spring,
 	double stiffness, double damping);
 

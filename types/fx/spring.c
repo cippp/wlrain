@@ -39,8 +39,9 @@ void wlr_fx_spring_set_constants(struct wlr_fx_spring *spring,
 		double stiffness, double damping) {
 	// Nonsense in, the model's feel out: a spring that does not pull or one
 	// that gains energy never settles, and an animation that never settles
-	// is a window stuck mid-air
-	if (!(stiffness >= 1.0) || !(damping >= 0.0)) {
+	// is a window stuck mid-air. A damping of 0 is undamped: it rings forever
+	// and never passes the settle check
+	if (!(stiffness >= 1.0) || !(damping > 0.0)) {
 		stiffness = WLR_FX_SPRING_STIFFNESS_DEFAULT;
 		damping = WLR_FX_SPRING_DAMPING_DEFAULT;
 	}

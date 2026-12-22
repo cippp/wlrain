@@ -138,6 +138,20 @@ int main(int argc, char *argv[]) {
 	expect("the clamped spring stays finite and arrives",
 		isfinite(v) && fabs(v - 100.0) < 1.0 && !wlr_fx_spring_active(&h));
 
+	/* Damping 0 is undamped: it rings forever, so it is not a spring the
+	 * caller can ask for either; the defaults settle it. */
+	struct wlr_fx_spring i;
+	wlr_fx_spring_init(&i, 0.0);
+	wlr_fx_spring_set_constants(&i, 170.0, 0.0);
+	expect("a damping of 0 falls back to the default",
+		i.damping == WLR_FX_SPRING_DAMPING_DEFAULT);
+	wlr_fx_spring_set_target(&i, 100.0);
+	for (int steps = 0; steps < 500; steps++) {
+		wlr_fx_spring_step(&i, 16.0);
+	}
+	expect("the undamped spring settles on its target",
+		wlr_fx_spring_value(&i) == 100.0 && !wlr_fx_spring_active(&i));
+
 	if (!checks_ok) {
 		return 1;
 	}
