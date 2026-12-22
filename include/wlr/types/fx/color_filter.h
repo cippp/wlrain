@@ -13,6 +13,9 @@
  * The alpha is not touched: a filter changes what a window looks like, not what
  * is visible through it. The result is clamped to the cube before it is
  * premultiplied, because a contrast above 1 pushes colours past white.
+ *
+ * A negative contrast reflects the colours around the middle grey, so -1 is
+ * the inverse (1 - colour) and composes with the other two knobs.
  */
 
 #ifndef WLR_TYPES_FX_COLOR_FILTER_H
@@ -25,8 +28,8 @@ struct fx_color_filter {
 	float saturation;
 	/* A multiplier on the colour, 1 (the default) is untouched, 0 is black. */
 	float brightness;
-	/* Around the middle grey: 1 (the default) is untouched, 0 is a flat 0.5
-	 * and above 1 spreads the colours apart. */
+	/* Around the middle grey: 1 (the default) is untouched, 0 is a flat 0.5,
+	 * above 1 spreads the colours apart and -1 is the inverse (1 - colour). */
 	float contrast;
 };
 
