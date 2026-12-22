@@ -171,6 +171,14 @@ int main(int argc, char **argv) {
 	expect_color("contrast 0", frame, 128, 128, 128);
 	free(frame);
 
+	// Contrast -1: the inverse, around the middle grey
+	struct fx_color_filter inverted = { .saturation = 1.0f,
+		.brightness = 1.0f, .contrast = -1.0f };
+	frame = render(&fixture, texture, &inverted);
+	expect_color("contrast -1", frame, byte(1.0f - BASE_R),
+		byte(1.0f - BASE_G), byte(1.0f - BASE_B));
+	free(frame);
+
 	// The three together, in the order they are applied: contrast moves the
 	// channels away from 0.5, brightness scales them, and the saturation takes
 	// the luma of the result
