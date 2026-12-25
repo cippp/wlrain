@@ -250,6 +250,13 @@ struct wlr_scene_blur {
 	// The scene's list of blur nodes: a parameter change has to damage every
 	// one of them, and finding them by walking the tree costs the tree
 	struct wl_list link; // wlr_scene.blur_nodes
+
+	// The warp it is drawn through, if any (see wlr_scene_blur_set_warp()),
+	// where the blur sits in that warp's space, and the bounds it covered on
+	// the last frame, for the refresh's damage
+	struct wlr_fx_warp *warp;
+	int warp_x, warp_y;
+	struct wlr_box warp_damage;
 };
 
 /**
@@ -894,6 +901,26 @@ void wlr_scene_blur_set_transparency_mask_source(struct wlr_scene_blur *blur,
 	struct wlr_scene_buffer *source);
 struct wlr_scene_buffer *wlr_scene_blur_get_transparency_mask_source(
 	struct wlr_scene_blur *blur);
+
+/**
+ * Draw the blurred backdrop through `warp` instead of as its box: the blur
+ * reads its source from the box as it was and is drawn through the patch's
+ * triangles, so it bends with the window instead of staying square under it.
+ * `x` and `y` are where the blur's top-left sits in the warp's space, the same
+ * coordinates the window's other nodes are given. Pass NULL to draw the plain
+ * box again.
+ *
+ * The model may be re-evaluated in place: call wlr_scene_blur_warp_refresh()
+ * after changing it, like a warped rect.
+ */
+void wlr_scene_blur_set_warp(struct wlr_scene_blur *blur,
+	struct wlr_fx_warp *warp, int x, int y);
+
+/**
+ * Re-read the warp after its model has moved: damages where the blur was and
+ * where it is now. Does nothing for a blur without a warp.
+ */
+void wlr_scene_blur_warp_refresh(struct wlr_scene_blur *blur);
 
 /**
  * Set the blur parameters used by every blur node of the scene. With 0 passes
