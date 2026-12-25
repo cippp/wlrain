@@ -1241,14 +1241,27 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 			if (blur_texture != NULL) {
 				struct wlr_render_texture_options tex_options = options->base;
 				tex_options.texture = blur_texture;
-				tex_options.dst_box = (struct wlr_box) {
-					.x = 0, .y = 0,
-					.width = current->width, .height = current->height,
-				};
-				tex_options.src_box = (struct wlr_fbox) {
-					.x = 0, .y = 0,
-					.width = current->width, .height = current->height,
-				};
+				if (!wlr_fx_mesh_is_empty(options->base.mesh)) {
+					// Through the warp's triangles, the node's box is the
+					// destination and the same region of the blurred frame
+					// is the source: its uv is 0..1 of that box, which
+					// the texture matrix maps to the box's pixels
+					struct wlr_box dst = options->base.dst_box;
+					tex_options.dst_box = dst;
+					tex_options.src_box = (struct wlr_fbox) {
+						.x = dst.x, .y = dst.y,
+						.width = dst.width, .height = dst.height,
+					};
+				} else {
+					tex_options.dst_box = (struct wlr_box) {
+						.x = 0, .y = 0,
+						.width = current->width, .height = current->height,
+					};
+					tex_options.src_box = (struct wlr_fbox) {
+						.x = 0, .y = 0,
+						.width = current->width, .height = current->height,
+					};
+				}
 				tex_options.transform = WL_OUTPUT_TRANSFORM_NORMAL;
 				tex_options.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
 

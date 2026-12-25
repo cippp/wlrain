@@ -992,13 +992,33 @@ struct image_uv {
  * over itself with a smaller alpha, and with the blend mode NONE that is the
  * frame multiplied by the factor. @uv is how the built-in squash samples the box
  * larger than it is. */
+// The uv matrix of a mesh drawn from the full target: the mesh's uv is 0..1 of
+// the destination box, and the target holds the box at `box` in its pixels.
+// Encoded the way mesh_texture_matrix() in pass.c encodes the texture's matrix
+// (see shaders/mesh.vert).
+static void image_mesh_uv_matrix(float out[6], int width, int height,
+		const struct wlr_box *box) {
+	float m[9];
+	wlr_matrix_identity(m);
+	wlr_matrix_translate(m, (float)box->x / width, (float)box->y / height);
+	wlr_matrix_scale(m, (float)box->width / width,
+		(float)box->height / height);
+	out[0] = m[0];
+	out[1] = m[1];
+	out[2] = m[3];
+	out[3] = m[4];
+	out[4] = m[2];
+	out[5] = m[5];
+}
+
 static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 		VkDescriptorSet source_ds, const pixman_region32_t *clip,
 		enum wlr_render_blend_mode blend_mode,
 		const struct fx_corner_fradii *corners,
 		const struct clipped_fregion *clipped_region, float squircle,
 		const struct wlr_box *fx_box, float alpha,
-		const struct image_uv *uv) {
+		const struct image_uv *uv,
+		const struct wlr_fx_mesh *mesh, const struct wlr_box *mesh_box) {
 	struct wlr_vk_renderer *renderer = pass->renderer;
 	VkCommandBuffer cb = pass->command_buffer->vk;
 	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
@@ -1008,6 +1028,7 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 	bool use_fx = corners != NULL &&
 		(!fx_corner_fradii_is_empty(corners) ||
 			clipped_fregion_is_valid(clipped_region));
+	bool use_mesh = !wlr_fx_mesh_is_empty(mesh);
 
 	struct wlr_vk_pipeline *pipe = setup_get_or_create_pipeline(pass->render_setup,
 		&(struct wlr_vk_pipeline_key) {
@@ -1018,6 +1039,7 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 			.blend_mode = use_fx ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : blend_mode,
 			.texture_transform = WLR_VK_TEXTURE_TRANSFORM_IDENTITY,
 			.fx = use_fx,
+			.mesh = use_mesh,
 		});
 	if (pipe == NULL) {
 		pass->failed = true;
@@ -1032,19 +1054,45 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 	if (rects_len == 0) {
 		return;
 	}
+	for (int i = 0; i < rects_len; i++) {
+		if (pass->two_pass) {
+			rect_union_add(&pass->updated_region, &rects[i]);
+		}
+	}
 
-	const size_t instance_floats = use_fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
-	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
-		rects_len * instance_floats * sizeof(float), 16);
+	struct wlr_vk_buffer_span span;
+	if (use_mesh) {
+		VkDeviceSize stage_size = mesh->len * 4 * sizeof(float) +
+			(use_fx ? (VkDeviceSize)WLR_VK_FX_INSTANCE_FLOATS * sizeof(float) : 0);
+		span = vulkan_get_stage_span(renderer, stage_size, 16);
+	} else {
+		const size_t instance_floats = use_fx ? WLR_VK_FX_INSTANCE_FLOATS : 4;
+		span = vulkan_get_stage_span(renderer,
+			rects_len * instance_floats * sizeof(float), 16);
+	}
 	if (span.buffer == NULL) {
 		pass->failed = true;
 		return;
 	}
 
 	float *data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
-	for (int i = 0; i < rects_len; i++) {
+	if (use_mesh) {
+		for (size_t i = 0; i < mesh->len; i++) {
+			const struct wlr_fx_mesh_vertex *v = &mesh->vertices[i];
+			data[i * 4 + 0] = v->x;
+			data[i * 4 + 1] = v->y;
+			data[i * 4 + 2] = v->u;
+			data[i * 4 + 3] = v->v;
+		}
+		if (use_fx) {
+			float *inst = data + mesh->len * 4;
+			vulkan_fill_fx_instance(inst, fx_box, corners, clipped_region);
+			vulkan_fill_fx_squircle(inst + 16, squircle);
+			vulkan_fill_fx_color_filter(inst + 16, NULL);
+		}
+	} else for (int i = 0; i < rects_len; i++) {
 		const pixman_box32_t *rect = &rects[i];
-		float *inst = data + i * instance_floats;
+		float *inst = data + i * (use_fx ? WLR_VK_FX_INSTANCE_FLOATS : 4);
 		inst[0] = (float)rect->x1 / width;
 		inst[1] = (float)rect->y1 / height;
 		inst[2] = (float)(rect->x2 - rect->x1) / width;
@@ -1058,25 +1106,40 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 			// to black, which is what a rounded blur drew here before
 			vulkan_fill_fx_color_filter(inst + 20, NULL);
 		}
-		if (pass->two_pass) {
-			rect_union_add(&pass->updated_region, rect);
-		}
 	}
-
-	float proj[6];
-	full_buffer_matrix(pass, proj);
 
 	struct wlr_vk_vert_pcr_data vert = {
 		.uv_off = { 0, 0 },
 		.uv_size = { 1, 1 },
 	};
-	if (uv != NULL) {
-		vert.uv_off[0] = uv->offset_x;
-		vert.uv_off[1] = uv->offset_y;
-		vert.uv_size[0] = uv->size_x;
-		vert.uv_size[1] = uv->size_y;
+	if (use_mesh) {
+		float proj[9], matrix[9];
+		wlr_matrix_identity(proj);
+		wlr_matrix_project_box(matrix, mesh_box,
+			WL_OUTPUT_TRANSFORM_NORMAL, proj);
+		wlr_matrix_multiply(matrix, pass->projection, matrix);
+		for (int i = 0; i < 6; i++) {
+			vert.proj_packed[i] = matrix[i];
+		}
+		float uv_matrix[6];
+		image_mesh_uv_matrix(uv_matrix, width, height, mesh_box);
+		vert.uv_off[0] = uv_matrix[0];
+		vert.uv_off[1] = uv_matrix[1];
+		vert.uv_size[0] = uv_matrix[2];
+		vert.uv_size[1] = uv_matrix[3];
+		vert.padding[0] = uv_matrix[4];
+		vert.padding[1] = uv_matrix[5];
+	} else {
+		float proj[6];
+		full_buffer_matrix(pass, proj);
+		if (uv != NULL) {
+			vert.uv_off[0] = uv->offset_x;
+			vert.uv_off[1] = uv->offset_y;
+			vert.uv_size[0] = uv->size_x;
+			vert.uv_size[1] = uv->size_y;
+		}
+		memcpy(vert.proj_packed, proj, sizeof(vert.proj_packed));
 	}
-	memcpy(vert.proj_packed, proj, sizeof(vert.proj_packed));
 
 	// The image is drawn one to one and is already in the pass' color space
 	struct wlr_vk_frag_texture_pcr_data frag = {
@@ -1094,9 +1157,24 @@ static void draw_image_in_pass(struct wlr_vk_render_pass *pass,
 	vkCmdPushConstants(cb, pipe->layout->vk, VK_SHADER_STAGE_FRAGMENT_BIT,
 		sizeof(vert), sizeof(frag), &frag);
 
-	VkDeviceSize offset = span.offset;
-	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
-	vkCmdDraw(cb, 4, rects_len, 0, 0);
+	if (use_mesh) {
+		if (use_fx) {
+			VkDeviceSize offsets[2] = {
+				span.offset,
+				span.offset + mesh->len * 4 * sizeof(float),
+			};
+			vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offsets[0]);
+			vkCmdBindVertexBuffers(cb, 1, 1, &span.buffer->buffer, &offsets[1]);
+		} else {
+			VkDeviceSize offset = span.offset;
+			vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
+		}
+		vkCmdDraw(cb, (uint32_t)mesh->len, 1, 0, 0);
+	} else {
+		VkDeviceSize offset = span.offset;
+		vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
+		vkCmdDraw(cb, 4, rects_len, 0, 0);
+	}
 }
 
 /* Copies a region of the pass' target into one of the offscreen images */
@@ -1300,7 +1378,8 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 			draw_image_in_pass(pass, result->ds, clip,
 				WLR_RENDER_BLEND_MODE_PREMULTIPLIED, &options->base.corners,
 				&options->base.clipped_region, options->base.squircle,
-				&options->base.dst_box, alpha, NULL);
+				&options->base.dst_box, alpha, NULL,
+				options->base.mesh, &options->base.dst_box);
 #ifdef TRACY_ENABLE
 			if (draw_zone_reserved) {
 				wlr_vk_tracy_gpu_zone_end_reserved(&draw_zone, pass);
@@ -1416,7 +1495,7 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	// the region had before the redraw
 	fx->used_this_frame = true;
 	draw_image_in_pass(pass, fx->saved.ds, region, WLR_RENDER_BLEND_MODE_NONE,
-		NULL, NULL, 2.0f, NULL, 1.0f, NULL);
+		NULL, NULL, 2.0f, NULL, 1.0f, NULL, NULL, NULL);
 }
 
 /* ---- per-output state ---- */
@@ -1695,7 +1774,7 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 
 		draw_image_in_pass(pass, fx->anim.ds, &region,
 			WLR_RENDER_BLEND_MODE_NONE, NULL, NULL, 2.0f, NULL, factor,
-			scaled ? &uv : NULL);
+			scaled ? &uv : NULL, NULL, NULL);
 	}
 
 	pixman_region32_fini(&region);

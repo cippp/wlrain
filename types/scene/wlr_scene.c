@@ -42,6 +42,7 @@ static bool rect_fill_is_opaque(const struct wlr_scene_rect *rect);
 
 // Defined below, with the warp's mesh: the node's bounding box needs it before
 static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect);
+static struct wlr_box scene_blur_warp_bounds(struct wlr_scene_blur *scene_blur);
 static struct wlr_box scene_shadow_warp_bounds(struct wlr_scene_shadow *shadow);
 static struct wlr_box scene_shadow_bounds(const struct wlr_scene_shadow *shadow);
 static struct wlr_box scene_buffer_warp_bounds(
@@ -245,6 +246,13 @@ static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
 		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
 		if (scene_rect->warp != NULL && wlr_fx_warp_is_active(scene_rect->warp)) {
 			struct wlr_box warp_box = scene_rect_warp_bounds(scene_rect);
+			wlr_box_bounds(box, box, &warp_box);
+		}
+		break;
+	case WLR_SCENE_NODE_BLUR:;
+		struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
+		if (scene_blur->warp != NULL && wlr_fx_warp_is_active(scene_blur->warp)) {
+			struct wlr_box warp_box = scene_blur_warp_bounds(scene_blur);
 			wlr_box_bounds(box, box, &warp_box);
 		}
 		break;
@@ -2581,6 +2589,63 @@ void wlr_scene_rect_warp_refresh(struct wlr_scene_rect *scene_rect) {
 	scene_rect->warp_damage = box;
 }
 
+void wlr_scene_blur_set_warp(struct wlr_scene_blur *blur,
+		struct wlr_fx_warp *warp, int x, int y) {
+	if (blur->warp == warp && (warp == NULL ||
+			(blur->warp_x == x && blur->warp_y == y))) {
+		return;
+	}
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	int dx = 0, dy = 0;
+	if (blur->warp != NULL && wlr_scene_node_coords(&blur->node, &dx, &dy)) {
+		struct wlr_box old = scene_blur_warp_bounds(blur);
+		pixman_region32_union_rect(&damage, &damage, old.x + dx, old.y + dy,
+			old.width, old.height);
+	}
+
+	blur->warp = warp;
+	blur->warp_x = warp != NULL ? x : 0;
+	blur->warp_y = warp != NULL ? y : 0;
+	blur->warp_damage = warp != NULL ? scene_blur_warp_bounds(blur) :
+		(struct wlr_box){0};
+	if (warp != NULL) {
+		struct wlr_box now = blur->warp_damage;
+		pixman_region32_union_rect(&damage, &damage, now.x + dx, now.y + dy,
+			now.width, now.height);
+	}
+	scene_node_invalidate_bounding_box(&blur->node);
+	scene_node_update(&blur->node, &damage);
+}
+
+void wlr_scene_blur_warp_refresh(struct wlr_scene_blur *blur) {
+	if (blur->warp == NULL) {
+		return;
+	}
+
+	struct wlr_box box = scene_blur_warp_bounds(blur);
+	int x, y;
+	if (!wlr_scene_node_coords(&blur->node, &x, &y)) {
+		blur->warp_damage = box;
+		return;
+	}
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	struct wlr_box old = blur->warp_damage;
+	old.x += x;
+	old.y += y;
+	pixman_region32_union_rect(&damage, &damage, old.x, old.y, old.width, old.height);
+	pixman_region32_union_rect(&damage, &damage, box.x + x, box.y + y,
+		box.width, box.height);
+
+	scene_node_invalidate_bounding_box(&blur->node);
+	scene_node_update(&blur->node, &damage);
+
+	blur->warp_damage = box;
+}
+
 void wlr_scene_buffer_set_color_filter(struct wlr_scene_buffer *scene_buffer,
 		const struct fx_color_filter *filter) {
 	struct fx_color_filter value = filter != NULL ? *filter : FX_COLOR_FILTER_NONE;
@@ -2931,6 +2996,10 @@ static void scene_tree_warp_bind(struct wlr_scene_node *node,
 		wlr_scene_rect_set_warp(wlr_scene_rect_from_node(node),
 			warp, rel_x, rel_y);
 		break;
+	case WLR_SCENE_NODE_BLUR:
+		wlr_scene_blur_set_warp(wlr_scene_blur_from_node(node),
+			warp, rel_x, rel_y);
+		break;
 	case WLR_SCENE_NODE_SHADOW:
 		wlr_scene_shadow_set_warp(wlr_scene_shadow_from_node(node),
 			warp, rel_x, rel_y);
@@ -2950,6 +3019,9 @@ static void scene_tree_warp_unbind(struct scene_tree_warp_binding *binding) {
 		break;
 	case WLR_SCENE_NODE_RECT:
 		wlr_scene_rect_set_warp(wlr_scene_rect_from_node(node), NULL, 0, 0);
+		break;
+	case WLR_SCENE_NODE_BLUR:
+		wlr_scene_blur_set_warp(wlr_scene_blur_from_node(node), NULL, 0, 0);
 		break;
 	case WLR_SCENE_NODE_SHADOW:
 		wlr_scene_shadow_set_warp(wlr_scene_shadow_from_node(node), NULL, 0, 0);
@@ -2981,6 +3053,7 @@ static void scene_tree_warp_walk(struct wlr_scene_node *node, int lx, int ly,
 		return;
 	case WLR_SCENE_NODE_BUFFER:
 	case WLR_SCENE_NODE_RECT:
+	case WLR_SCENE_NODE_BLUR:
 	case WLR_SCENE_NODE_SHADOW:
 		scene_tree_warp_bind(node, state, warp, lx - x, ly - y);
 		return;
@@ -3374,6 +3447,12 @@ static struct wlr_box scene_rect_warp_bounds(struct wlr_scene_rect *scene_rect) 
 		&scene_rect->clipped_region.area);
 }
 
+static struct wlr_box scene_blur_warp_bounds(struct wlr_scene_blur *scene_blur) {
+	return scene_warp_box_bounds(scene_blur->warp, scene_blur->warp_x,
+		scene_blur->warp_y, scene_blur->width, scene_blur->height,
+		&scene_blur->clipped_region.area);
+}
+
 /* A normalized point of the node's own box, mapped into the box the output
  * transform puts it at on the buffer: the same mapping `wlr_box_transform()`
  * gives the node's box, applied to a point. The mesh is built in scene
@@ -3498,6 +3577,14 @@ static bool scene_rect_warp_mesh(struct wlr_scene_rect *scene_rect,
 	return scene_warp_box_mesh(scene_rect->warp, scene_rect->warp_x,
 		scene_rect->warp_y, scene_rect->width, scene_rect->height,
 		&scene_rect->clipped_region.area, transform, verts, mesh);
+}
+
+static bool scene_blur_warp_mesh(struct wlr_scene_blur *scene_blur,
+		enum wl_output_transform transform,
+		struct wlr_fx_mesh_vertex *verts, struct wlr_fx_mesh *mesh) {
+	return scene_warp_box_mesh(scene_blur->warp, scene_blur->warp_x,
+		scene_blur->warp_y, scene_blur->width, scene_blur->height,
+		&scene_blur->clipped_region.area, transform, verts, mesh);
 }
 
 // A warped shadow is built and damaged exactly like a warped rect: same box,
@@ -3741,6 +3828,17 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			.blur_strength = scene_blur->strength,
 			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer,
 		};
+		/* A warped blur is drawn through the patch's triangles: its source is
+		 * still the box the window has now, but the picture of the blurred
+		 * backdrop bends with the window instead of staying a square under a
+		 * window that bent out of it. */
+		struct wlr_fx_mesh_vertex blur_warp_vertices[WARP_MESH_MAX_VERTICES];
+		struct wlr_fx_mesh blur_warp_mesh = {0};
+		if (scene_blur->warp != NULL &&
+				scene_blur_warp_mesh(scene_blur, data->transform,
+					blur_warp_vertices, &blur_warp_mesh)) {
+			blur_options.base.mesh = &blur_warp_mesh;
+		}
 		wlr_render_pass_add_blur(data->render_pass, &blur_options,
 			data->output->output);
 		break;
