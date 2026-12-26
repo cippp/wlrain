@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -84,21 +85,32 @@ static bool atomic_commit(drmModeAtomicReq *req, struct wlr_drm_backend *drm,
 		struct wlr_drm_page_flip *page_flip, uint32_t flags) {
 	int ret = drmModeAtomicCommit(drm->fd, req, flags, page_flip);
 	if (ret != 0) {
+		const int err = errno;
 		// A test commit is a real question to the kernel, and the answer is
 		// the one a resume that cannot enable an output turns on: at DEBUG
 		// it was dropped from the log the session keeps, so the swapchain's
 		// `failed test` said nothing about the object the card refused.
+		errno = err;
 		if (state->connectors_len == 1) {
 			struct wlr_drm_connector *conn = state->connectors[0].connector;
 			wlr_drm_conn_log_errno(conn, WLR_ERROR, "Atomic commit failed");
 		} else {
 			wlr_log_errno(WLR_ERROR, "Atomic commit failed");
 		}
-		char *flags_str = atomic_commit_flags_str(flags);
-		wlr_log(WLR_ERROR, "(Atomic commit flags: %s)",
-			flags_str ? flags_str : "<error>");
-		free(flags_str);
-		atomic_req_log_dump(drm, WLR_ERROR);
+		// EBUSY means the CRTC still has a page flip in flight; the values
+		// in this request are not the question, and dumping all of them
+		// on every failed frame flooded the owner's log with thousands of
+		// lines during a stuck-flip streak. Keep the full request for the
+		// errors that name a property the kernel refused, and leave EBUSY
+		// to the one line above (and to the compositor's own retry and
+		// restart, which sees it as a failed commit).
+		if (err != EBUSY) {
+			char *flags_str = atomic_commit_flags_str(flags);
+			wlr_log(WLR_ERROR, "(Atomic commit flags: %s)",
+				flags_str ? flags_str : "<error>");
+			free(flags_str);
+			atomic_req_log_dump(drm, WLR_ERROR);
+		}
 		atomic_req_log_len = 0;
 		return false;
 	}
