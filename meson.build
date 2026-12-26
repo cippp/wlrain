@@ -234,6 +234,6 @@ pkgconfig.generate(
 	name: versioned_name,
 	description: 'wlroots 0.21 with the fork visual effects',
 	subdirs: versioned_name,
-	url: 'https://github.com/cippp/dwl2-wlroots',
+	url: 'https://github.com/cippp/wlrain',
 	variables: wlr_vars,
 )
