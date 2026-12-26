@@ -1,17 +1,18 @@
-# AGENTS.md — wlroots fork: the effects
+# AGENTS.md — wlrain: the wlroots fork with effects
 
-Fork of wlroots that implements the effects (blur, shadow, corner radius) directly
-in the scene and the GLES2 renderer. Full architecture: `../docs/architecture.md`.
-Reasons for the choices: `../docs/design-decisions/`.
+Fork of wlroots that implements the effects (blur, shadow, corner radius, squircle,
+glow, vignette, colour filter, warp, animations) directly in the scene graph and
+both renderers (GLES2 and Vulkan). See `README.md` for build and test commands and
+`docs/architecture.md` for the fork's own summary.
 
 ## Base
 
 - upstream: `master`, commit `efb9f030` (0.20.0-rc4-219); meson version
-  `0.21.0-dev` → `versioned_name` = `wlroots-0.21` (pc `wlroots-0.21`,
-  `libwlroots-0.21.so`, `meson-uninstalled/wlroots-0.21-uninstalled.pc`).
-  dwl links `wlroots-0.21`.
+  `0.21.0-dev` → `versioned_name` = `wlrain-0.21` (pc `wlrain-0.21`,
+  `libwlrain-0.21.so`, `meson-uninstalled/wlrain-0.21-uninstalled.pc`).
+  dwl links `wlrain-0.21`.
 - branches: `main` = clean upstream, `cippp` = all changes.
-- implementation reference: `../scenefx-git` (scenefx 0.5.0, MIT), read-only.
+- implementation reference: scenefx 0.5.0 (MIT), read only, outside this repository.
 
 ## What is specific to this fork
 
@@ -21,8 +22,8 @@ Reasons for the choices: `../docs/design-decisions/`.
   `wlr_scene_rect_set_corner_radii`, the types in `include/wlr/types/fx/`, and
   the animation calls in `wlr_scene.h` (`wlr_scene_node_set_animation_fade()`,
   `..._set_animation_move()`). The names started as scenefx's; compatibility is
-  no longer a constraint (`../docs/design-decisions/scenefx-compatible-api.md`),
-  and additions are how an effect stays here instead of in the WM.
+  no longer a constraint, and additions are how an effect stays here instead of
+  in the WM.
 - Each effect **stops completely** at 0 (empty radii / sigma ≤ 0 / radius == 0
   or num_passes == 0) → the upstream path (`quad`/`tex_rgba`, with no extra steps).
 - Non-GLES renderers (Vulkan, pixman) implement the effects as well now; the
@@ -39,8 +40,7 @@ Reasons for the choices: `../docs/design-decisions/`.
 5. `scene`: damage extended only on the sampling ring — done.
 6. `OPTIMIZED_BLUR` and blur on layer surfaces — done, on both renderers.
 
-One commit per effect, independent (see
-`../docs/design-decisions/one-commit-per-effect.md`).
+One commit per effect, independent.
 
 ## Commands
 
