@@ -1,93 +1,62 @@
-# wlroots
+# wlrain
 
-> This tree is **wlrain**, the fork of wlroots that carries the optional effects
-> (blur, shadow, corner radius, animations) used by `wet-wm` and `dwl`. The
-> library keeps the wlroots name — `libwlroots-0.21`, pkg-config `wlroots`,
-> headers under `wlr/` — so a compositor links it unchanged: `wlrain` names the
-> tree, not a new API. Upstream is `gitlab.freedesktop.org/wlroots/wlroots`.
+**wlrain** is a fork of [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
+0.21. It adds optional visual effects to the scene graph and to both renderers
+(GLES2 and Vulkan): blur, shadow, corner radius, squircle, glow, vignette,
+colour filter, warp and scene animations. It has no scenefx dependency.
 
-Pluggable, composable, unopinionated modules for building a [Wayland]
-compositor; or about 60,000 lines of code you were going to write anyway.
+The headers stay under `wlr/` and the API is wlroots' own, with additions. The
+library and its pkg-config name are the fork's own, so a build cannot mistake
+it for upstream: `libwlrain-0.21.so.0` (file `libwlrain-0.21.so.0.3.0`),
+pkg-config `wlrain-0.21`, headers installed under `wlrain-0.21/wlr/`. A
+compositor asks pkg-config for `wlrain-0.21`.
 
-- wlroots provides backends that abstract the underlying display and input
-  hardware, including KMS/DRM, libinput, Wayland, X11, and headless backends,
-  plus any custom backends you choose to write, which can all be created or
-  destroyed at runtime and used in concert with each other.
-- wlroots provides unopinionated, mostly standalone implementations of many
-  Wayland interfaces, both from wayland.xml and various protocol extensions.
-  We also promote the standardization of portable extensions across
-  many compositors.
-- wlroots provides several powerful, standalone, and optional tools that
-  implement components common to many compositors, such as the arrangement of
-  outputs in physical space.
-- wlroots provides an Xwayland abstraction that allows you to have excellent
-  Xwayland support without worrying about writing your own X11 window manager
-  on top of writing your compositor.
-- wlroots provides a renderer abstraction that simple compositors can use to
-  avoid writing GL code directly, but which steps out of the way when your
-  needs demand custom rendering code.
+## Branches and patches
 
-wlroots implements a huge variety of Wayland compositor features and implements
-them *right*, so you can focus on the features that make your compositor
-unique. By using wlroots, you get high performance, excellent hardware
-compatibility, broad support for many wayland interfaces, and comfortable
-development tools - or any subset of these features you like, because all of
-them work independently of one another and freely compose with anything you want
-to implement yourself.
+- `main` — clean upstream.
+- `cippp` — the work branch. One commit per effect, each independent, so each
+  can be reverted alone and the fork stays comparable with upstream.
+- `git format-patch main..cippp` exports the series. The fork is rebased onto
+  upstream, so commit hashes are not stable identifiers; pin a branch, a tag or
+  the patch series.
+- Each effect is off at `0` (`blur_passes = 0`, `shadow = 0`,
+  `corner_radius = 0`; animations are off by default). With all effects off,
+  the render path takes no extra pass and behaves like upstream.
 
-Check out our [wiki] to get started with wlroots. Join our IRC channel:
-[#wlroots on Libera Chat].
+## Build and test
 
-A variety of [wrapper libraries] are available for using it with your favorite
-programming language.
+Dependencies are wlroots' own. Install the development packages for: meson,
+ninja, wayland (>= 1.24), wayland-protocols, libdrm, libxkbcommon (>= 1.8),
+pixman (>= 0.46), libinput, libudev, libseat, libdisplay-info, libliftoff,
+hwdata, lcms2, EGL/GLESv2, the Vulkan loader with glslang, and libxcb for
+XWayland support.
 
-## Building
+```sh
+meson setup build -Dexamples=true -Dtests=true
+ninja -C build
+meson test -C build
+```
 
-Install dependencies:
+Tests that create a renderer are tagged `gpu`; on a machine without a device
+run `meson test -C build --suite wlroots --no-suite gpu`. To install:
 
-* meson
-* wayland
-* wayland-protocols
-* EGL and GLESv2 (optional, for the GLES2 renderer)
-* Vulkan loader, headers and glslang (optional, for the Vulkan renderer)
-* libdrm
-* GBM (optional, for the GBM allocator)
-* libinput (optional, for the libinput backend)
-* xkbcommon
-* udev (optional, for the session)
-* pixman
-* [libseat] (optional, for the session)
-* [hwdata] (optional, for the DRM backend)
-* [libdisplay-info] (optional, for the DRM backend)
-* [libliftoff] (optional, for the DRM backend)
+```sh
+sudo ninja -C build install
+```
 
-If you choose to enable X11 support:
+Another tree can also build against the uninstalled files of a wlrain build
+directory:
 
-* xwayland (build-time only, optional at runtime)
-* libxcb
-* libxcb-render-util
-* libxcb-wm
-* libxcb-errors (optional, for improved error reporting)
+```sh
+PKG_CONFIG_PATH=$PWD/wlrain/build/meson-uninstalled \
+	meson setup ../wet-wm/build ../wet-wm
+```
 
-Run these commands:
+Used by [`wet-wm`](https://github.com/cippp/wet-wm) and
+[`dwl-wlrain`](https://github.com/cippp/dwl-wlrain).
 
-    meson setup build/
-    ninja -C build/
+## Licence
 
-Install like so:
-
-    sudo ninja -C build/ install
-
-## Contributing
-
-See [CONTRIBUTING.md].
-
-[Wayland]: https://wayland.freedesktop.org/
-[wiki]: https://gitlab.freedesktop.org/wlroots/wlroots/-/wikis/Getting-started
-[#wlroots on Libera Chat]: https://web.libera.chat/gamja/?channels=#wlroots
-[wrapper libraries]: https://gitlab.freedesktop.org/wlroots/wlroots/-/wikis/Projects-which-use-wlroots#wrapper-libraries
-[libseat]: https://git.sr.ht/~kennylevinsen/seatd
-[hwdata]: https://github.com/vcrhonek/hwdata
-[libdisplay-info]: https://gitlab.freedesktop.org/emersion/libdisplay-info
-[libliftoff]: https://gitlab.freedesktop.org/emersion/libliftoff
-[CONTRIBUTING.md]: https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/master/CONTRIBUTING.md
+MIT; upstream copyrights are preserved, and scenefx- and Compiz/Wayfire-derived
+parts are noted in the source. See [`LICENSE`](LICENSE). Upstream's contributing
+guide is [CONTRIBUTING.md](https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/master/CONTRIBUTING.md).
