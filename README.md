@@ -55,6 +55,16 @@ PKG_CONFIG_PATH=$PWD/wlrain/build/meson-uninstalled \
 Used by [`wet-wm`](https://github.com/cippp/wet-wm) and
 [`dwl-wlrain`](https://github.com/cippp/dwl-wlrain).
 
+## Vibe coding
+
+This is a **vibe coding** project: most of the code and documentation were
+written with [DeepSeek](https://www.deepseek.com) in
+[Freebuff](https://freebuff.com), after many discussions with
+[Lumo](https://lumo.proton.me), and with ideas and shaders from
+[scenefx](https://github.com/wlrfx/scenefx). The human maintainer set the
+direction and tested the result; correctness rests on the test suites, pixel
+checks and benchmarks, not on the authorship.
+
 ## Licence
 
 MIT; upstream copyrights are preserved, and scenefx- and Compiz/Wayfire-derived
