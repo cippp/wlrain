@@ -125,7 +125,7 @@ static bool atomic_add(drmModeAtomicReq *req, uint32_t id, uint32_t prop, uint64
 		return false;
 	}
 	if (atomic_req_log_len < ATOMIC_REQ_LOG_MAX) {
-		atomic_req_log[atomic_req_log_len++] = (typeof(atomic_req_log[0])){
+		atomic_req_log[atomic_req_log_len++] = (__typeof__(atomic_req_log[0])){
 			.obj = id,
 			.prop = prop,
 			.value = val,
