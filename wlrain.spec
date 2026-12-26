@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        wlroots 0.21 with the fork's visual effects
 
 License:        MIT
-URL:            https://github.com/cippp/dwl2-wlroots
+URL:            https://github.com/cippp/wlrain
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  gcc
