@@ -12,6 +12,20 @@ test(
 	executable('test-box', 'test_box.c', dependencies: wlroots),
 )
 
+# The GLES2 programs compiled and linked by the real GL implementation, on a
+# headless backend with llvmpipe: no DRM node, so it runs in CI. Not tagged
+# gpu on purpose — it is the shader link check, not a pixel test.
+if features.get('gles2-renderer')
+	test(
+		'shader_programs',
+		executable(
+			'test-shader-programs',
+			'test_shader_programs.c',
+			dependencies: wlroots,
+		),
+	)
+endif
+
 if features.get('vulkan-renderer')
 	test(
 		'vulkan_stage_buffer',

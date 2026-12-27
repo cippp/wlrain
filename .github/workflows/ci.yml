@@ -74,19 +74,26 @@ jobs:
       - name: Build
         run: ninja -C build
 
+      # Every GLES2 program compiled and linked by the real GL implementation
+      # (llvmpipe via EGL without a DRM node). The build-time glslang checks
+      # see one shader at a time; this catches a vertex/fragment mismatch and
+      # fails with "a shader did not compile or link".
+      - name: GLES2 shader programs
+        run: meson test -C build shader_programs --print-errorlogs
+
       # The fixture picks the renderer from WLR_TEST_RENDERER. A hosted runner
-      # has no DRM node, so the tests tagged 'gpu' — the four whose fixture
+      # has no DRM node, so the tests tagged 'gpu' — the ones whose fixture
       # creates a renderer — cannot run here; they run on a machine with a
-      # device, where a plain `meson test` takes all fifteen. What is left is
-      # device-free: 11 of the 15 run, of which 8 pass and 3 report SKIP on
-      # their own — `scanout`, `fx_effect` and `effects` check whether the
-      # fixture got a renderer and return the skip code when it did not. The
-      # tagged four assert instead, which is why they are excluded here and
-      # named in the summary rather than being made to skip too. The suite
-      # filter also keeps the fallback subprojects' own tests out of the run.
+      # device, where a plain `meson test` takes all of them. The rest run
+      # here: `scanout`, `fx_effect` and `effects` report SKIP on their own
+      # when the fixture got no renderer, and the others are device-free
+      # (including `shader_programs`, which needs no fixture). The suite name
+      # is the project's (`wlrain`, not the upstream `wlroots`: `--suite
+      # wlroots` matches nothing and meson exits 0), and it keeps the fallback
+      # subprojects' own tests out of the run.
       - name: Tests (${{ matrix.renderer }})
         env:
           WLR_TEST_RENDERER: ${{ matrix.renderer }}
         run: |
-          meson test -C build --suite wlroots --no-suite gpu \
+          meson test -C build --suite wlrain --no-suite gpu \
             --print-errorlogs
