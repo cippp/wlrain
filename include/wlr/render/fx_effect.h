@@ -37,7 +37,7 @@ struct wlr_fx_effect_shader;
 
 /* Composition slots. Slots 0..2 are persistent window effects and never count as
  * running animations. */
-#define FX_ANIMATION_SLOTS 13
+#define FX_ANIMATION_SLOTS 12
 #define FX_SLOT_WINDOW 0
 #define FX_SLOT_OVERLAY 1
 #define FX_SLOT_BORDER_EFFECT 2
@@ -50,7 +50,6 @@ struct wlr_fx_effect_shader;
 #define FX_SLOT_SCRATCHPAD 9
 #define FX_SLOT_LAYERS 10
 #define FX_SLOT_WORKSPACES 11
-#define FX_SLOT_OVERVIEW 12
 
 static inline bool fx_slot_persistent(unsigned slot) { return slot <= FX_SLOT_BORDER_EFFECT; }
 static inline bool fx_slot_in_place(unsigned slot) { return slot <= FX_SLOT_OVERLAY; }

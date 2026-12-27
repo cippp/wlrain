@@ -7,7 +7,7 @@ both renderers (GLES2 and Vulkan). See `README.md` for build and test commands a
 
 ## Base
 
-- upstream: `master`, commit `efb9f030` (0.20.0-rc4-219); meson version
+- upstream: `master`, commit `9c05a3a16` (0.20.0-rc4-266, rebased 2026-12-27); meson version
   `0.21.0-dev` → `versioned_name` = `wlrain-0.21` (pc `wlrain-0.21`,
   `libwlrain-0.21.so`, `meson-uninstalled/wlrain-0.21-uninstalled.pc`).
   dwl links `wlrain-0.21`.
