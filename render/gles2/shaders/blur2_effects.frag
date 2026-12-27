@@ -35,6 +35,8 @@ uniform float brightness;
 uniform float contrast;
 uniform float saturation;
 uniform float noise;
+uniform vec3 tint;
+uniform float tint_amount;
 
 vec4 sample_tex(vec2 p) {
 	return texture2D(tex, clamp(p, uv_min, uv_max));
@@ -94,6 +96,9 @@ void main() {
 
 	// Do *not* transpose the combined matrix when multiplying
 	color = brightnessMatrix() * contrastMatrix() * saturationMatrix() * color;
+	// The tint is premultiplied like the colour it is laid over, so a blur
+	// over a transparent backdrop keeps its alpha; the noise stays on top of it
+	color.rgb = mix(color.rgb, tint * color.a, tint_amount);
 	color.xyz += noiseAmount(v_texcoord);
 
 	gl_FragColor = color;

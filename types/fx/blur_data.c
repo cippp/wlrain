@@ -26,7 +26,8 @@ bool blur_data_should_parameters_blur_effects(struct blur_data *blur_data) {
 	return blur_data->brightness != 1.0f
 		|| blur_data->saturation != 1.0f
 		|| blur_data->contrast != 1.0f
-		|| blur_data->noise > 0.0f;
+		|| blur_data->noise > 0.0f
+		|| blur_data->tint_amount > 0.0f;
 }
 
 void blur_data_clamp(struct blur_data *blur_data) {
@@ -41,6 +42,20 @@ void blur_data_clamp(struct blur_data *blur_data) {
 		blur_data->radius = 0.0f;
 	} else if (blur_data->radius > BLUR_MAX_RADIUS) {
 		blur_data->radius = BLUR_MAX_RADIUS;
+	}
+
+	/* The tint is a colour in display values and an amount, both 0..1 */
+	for (int i = 0; i < 3; i++) {
+		if (!(blur_data->tint[i] > 0.0f)) {
+			blur_data->tint[i] = 0.0f;
+		} else if (blur_data->tint[i] > 1.0f) {
+			blur_data->tint[i] = 1.0f;
+		}
+	}
+	if (!(blur_data->tint_amount > 0.0f)) {
+		blur_data->tint_amount = 0.0f;
+	} else if (blur_data->tint_amount > 1.0f) {
+		blur_data->tint_amount = 1.0f;
 	}
 }
 
@@ -67,6 +82,7 @@ static void adjust_post_effects(struct blur_data *blur_data, float strength) {
 	blur_data->contrast = lerp(1.0, blur_data->contrast, strength);
 	blur_data->noise = lerp(0.0, blur_data->noise, strength);
 	blur_data->saturation = lerp(1.0, blur_data->saturation, strength);
+	blur_data->tint_amount = lerp(0.0, blur_data->tint_amount, strength);
 }
 
 struct blur_data blur_data_apply_strength(struct blur_data *ref_blur_data, float strength) {

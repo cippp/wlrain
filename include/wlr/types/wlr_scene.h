@@ -944,6 +944,15 @@ void wlr_scene_set_corner_squircle(struct wlr_scene *scene, float squircle);
 void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius,
 	float noise, float brightness, float contrast, float saturation);
 
+/**
+ * Set the colour laid over the blurred backdrop (display values 0..1) and how
+ * much of it (0..1). 0 is off and changes nothing. `wlr_scene_set_blur_data()`
+ * resets the tint to off, the way it resets the other post-processing
+ * parameters; the individual setters keep it.
+ */
+void wlr_scene_set_blur_tint(struct wlr_scene *scene, float r, float g, float b,
+	float amount);
+
 void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes);
 void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius);
 void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise);

@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <wlr/types/wlr_scene.h>
 
@@ -190,6 +191,74 @@ static bool test_detailed_field_keeps_its_mean(void) {
 		return false;
 	}
 	return true;
+}
+
+/* The tint lays a colour over the blurred backdrop: amount 0 is the frame
+ * without it, byte for byte; amount 0.5 pulls a white field halfway to the
+ * tint and leaves a black field the same mix, so the two backdrops stay
+ * different under the same tint. */
+static bool test_tint(void) {
+	static const float WHITE[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	static const float BLACK[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(&fx.scene->tree,
+		SIZE, SIZE, WHITE);
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE, SIZE);
+	assert(rect != NULL && blur != NULL);
+
+	uint32_t *plain = render_fixture_frame(&fx);
+	assert(plain);
+
+	// A colour with amount 0 is off: the frame is the untinted one
+	wlr_scene_set_blur_tint(fx.scene, 1.0f, 0.0f, 0.0f, 0.0f);
+	uint32_t *zero = render_fixture_frame(&fx);
+	assert(zero);
+	bool ok = memcmp(plain, zero, SIZE * SIZE * sizeof(uint32_t)) == 0;
+	if (!ok) {
+		fprintf(stderr, "a tint of amount 0 changed the frame\n");
+	}
+
+	// Halfway to red over white: (255, 128, 128); over black: (128, 0, 0)
+	wlr_scene_set_blur_tint(fx.scene, 1.0f, 0.0f, 0.0f, 0.5f);
+	uint32_t *white_tinted = render_fixture_frame(&fx);
+	assert(white_tinted);
+	uint32_t wp = render_frame_pixel(white_tinted, SIZE, SIZE / 2, SIZE / 2);
+
+	wlr_scene_rect_set_color(rect, BLACK);
+	uint32_t *black_tinted = render_fixture_frame(&fx);
+	assert(black_tinted);
+	uint32_t bp = render_frame_pixel(black_tinted, SIZE, SIZE / 2, SIZE / 2);
+
+	int wr = render_frame_red(wp), wg = render_frame_green(wp),
+		wb = render_frame_blue(wp);
+	int br = render_frame_red(bp), bg = render_frame_green(bp),
+		bb = render_frame_blue(bp);
+	printf("blur: tint red 0.5 gives (%d,%d,%d) over white and (%d,%d,%d) "
+		"over black\n", wr, wg, wb, br, bg, bb);
+
+	if (abs(wr - 255) > 3 || abs(wg - 128) > 3 || abs(wb - 128) > 3) {
+		fprintf(stderr, "the tint over white is not halfway to red\n");
+		ok = false;
+	}
+	if (abs(br - 128) > 3 || bg > 3 || bb > 3) {
+		fprintf(stderr, "the tint over black is not halfway to red\n");
+		ok = false;
+	}
+	if (wr - br < 20) {
+		fprintf(stderr, "the two backdrops ended up the same colour\n");
+		ok = false;
+	}
+
+	free(plain);
+	free(zero);
+	free(white_tinted);
+	free(black_tinted);
+	render_fixture_fini(&fx);
+	return ok;
 }
 
 /* A config is not trusted: the passes are draws and the chain's size is
@@ -380,6 +449,7 @@ int main(void) {
 	ok = test_config_is_clamped() && ok;
 	ok = test_cache_invalidation() && ok;
 	ok = test_blur_nodes_are_invalidated() && ok;
+	ok = test_tint() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");

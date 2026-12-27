@@ -28,6 +28,7 @@ layout(push_constant) uniform UBO {
 	layout(offset = 84) float contrast;
 	layout(offset = 88) float saturation;
 	layout(offset = 92) float noise;
+	layout(offset = 96) vec4 tint;
 #endif
 } data;
 
@@ -95,6 +96,9 @@ void main() {
 	// (see blur_effects.frag, which is no longer a pass of its own)
 	value = brightness_matrix() * contrast_matrix() * saturation_matrix() *
 		value;
+	// The tint is premultiplied like the colour it is laid over, so a blur
+	// over a transparent backdrop keeps its alpha; the noise stays on top of it
+	value.rgb = mix(value.rgb, data.tint.rgb * value.a, data.tint.a);
 	value.xyz += noise_amount(uv_in);
 #endif
 #ifndef KEEP_DISPLAY

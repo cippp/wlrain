@@ -1694,14 +1694,7 @@ void wlr_scene_set_blur_num_passes(struct wlr_scene *scene, int num_passes) {
 	num_passes = requested.num_passes;
 
 	if (blur_data->num_passes != num_passes) {
-		*blur_data = (struct blur_data) {
-			.num_passes = num_passes,
-			.radius = blur_data->radius,
-			.noise = blur_data->noise,
-			.brightness = blur_data->brightness,
-			.contrast = blur_data->contrast,
-			.saturation = blur_data->saturation,
-		};
+		blur_data->num_passes = num_passes;
 		invalidate_blur_nodes(scene);
 	}
 }
@@ -1713,14 +1706,7 @@ void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
 	radius = (int)requested.radius;
 
 	if (blur_data->radius != radius) {
-		*blur_data = (struct blur_data) {
-			.num_passes = blur_data->num_passes,
-			.radius = radius,
-			.noise = blur_data->noise,
-			.brightness = blur_data->brightness,
-			.contrast = blur_data->contrast,
-			.saturation = blur_data->saturation,
-		};
+		blur_data->radius = radius;
 		invalidate_blur_nodes(scene);
 	}
 }
@@ -1728,14 +1714,7 @@ void wlr_scene_set_blur_radius(struct wlr_scene *scene, int radius) {
 void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise) {
 	struct blur_data *blur_data = &scene->blur_data;
 	if (blur_data->noise != noise) {
-		*blur_data = (struct blur_data) {
-			.num_passes = blur_data->num_passes,
-			.radius = blur_data->radius,
-			.noise = noise,
-			.brightness = blur_data->brightness,
-			.contrast = blur_data->contrast,
-			.saturation = blur_data->saturation,
-		};
+		blur_data->noise = noise;
 		invalidate_blur_nodes(scene);
 	}
 }
@@ -1743,14 +1722,7 @@ void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise) {
 void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness) {
 	struct blur_data *blur_data = &scene->blur_data;
 	if (blur_data->brightness != brightness) {
-		*blur_data = (struct blur_data) {
-			.num_passes = blur_data->num_passes,
-			.radius = blur_data->radius,
-			.noise = blur_data->noise,
-			.brightness = brightness,
-			.contrast = blur_data->contrast,
-			.saturation = blur_data->saturation,
-		};
+		blur_data->brightness = brightness;
 		invalidate_blur_nodes(scene);
 	}
 }
@@ -1758,14 +1730,7 @@ void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness) {
 void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
 	struct blur_data *blur_data = &scene->blur_data;
 	if (blur_data->contrast != contrast) {
-		*blur_data = (struct blur_data) {
-			.num_passes = blur_data->num_passes,
-			.radius = blur_data->radius,
-			.noise = blur_data->noise,
-			.brightness = blur_data->brightness,
-			.contrast = contrast,
-			.saturation = blur_data->saturation,
-		};
+		blur_data->contrast = contrast;
 		invalidate_blur_nodes(scene);
 	}
 }
@@ -1773,16 +1738,32 @@ void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
 void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation) {
 	struct blur_data *blur_data = &scene->blur_data;
 	if (blur_data->saturation != saturation) {
-		*blur_data = (struct blur_data) {
-			.num_passes = blur_data->num_passes,
-			.radius = blur_data->radius,
-			.noise = blur_data->noise,
-			.brightness = blur_data->brightness,
-			.contrast = blur_data->contrast,
-			.saturation = saturation,
-		};
+		blur_data->saturation = saturation;
 		invalidate_blur_nodes(scene);
 	}
+}
+
+void wlr_scene_set_blur_tint(struct wlr_scene *scene, float r, float g, float b,
+		float amount) {
+	struct blur_data *blur_data = &scene->blur_data;
+	struct blur_data requested = {
+		.tint = { r, g, b },
+		.tint_amount = amount,
+	};
+	blur_data_clamp(&requested);
+
+	if (blur_data->tint[0] == requested.tint[0] &&
+			blur_data->tint[1] == requested.tint[1] &&
+			blur_data->tint[2] == requested.tint[2] &&
+			blur_data->tint_amount == requested.tint_amount) {
+		return;
+	}
+
+	blur_data->tint[0] = requested.tint[0];
+	blur_data->tint[1] = requested.tint[1];
+	blur_data->tint[2] = requested.tint[2];
+	blur_data->tint_amount = requested.tint_amount;
+	invalidate_blur_nodes(scene);
 }
 
 struct wlr_scene_optimized_blur *wlr_scene_optimized_blur_from_node(
@@ -2018,12 +1999,16 @@ void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius
 
 	if (blur_data->num_passes == num_passes && blur_data->radius == radius &&
 			blur_data->noise == noise && blur_data->brightness == brightness &&
-			blur_data->contrast == contrast && blur_data->saturation == saturation) {
+			blur_data->contrast == contrast &&
+			blur_data->saturation == saturation &&
+			blur_data->tint_amount == 0.0f) {
 		return;
 	}
 
 	// The pixels a blur node samples change with the parameters, so everything
-	// that is drawn by one has to be drawn again
+	// that is drawn by one has to be drawn again. The tint is not one of these
+	// parameters and is reset to off, like the standalone setter can turn it on
+	// again
 	*blur_data = (struct blur_data) {
 		.num_passes = num_passes,
 		.radius = radius,

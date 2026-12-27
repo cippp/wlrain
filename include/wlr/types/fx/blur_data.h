@@ -16,6 +16,12 @@ struct blur_data {
 	float brightness;
 	float contrast;
 	float saturation;
+	/* A colour laid over the blurred backdrop, in the same display values the
+	 * chain works in, 0..1, and how much of it: 0 (the default) is off and
+	 * changes nothing. The tint goes after the matrices above and before the
+	 * noise, so the grain stays on top of the tint. */
+	float tint[3];
+	float tint_amount;
 };
 
 /* The chain doubles its footprint on every pass: its size is

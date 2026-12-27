@@ -267,6 +267,37 @@ static void test_blur_data_neutral_parameters(void) {
 	data.noise = 0.0f;
 	// Nothing to apply after the blur passes: the extra shader work is skipped
 	assert(!blur_data_should_parameters_blur_effects(&data));
+
+	// A tint is a parameter the tail applies, even when the rest is neutral
+	data.tint_amount = 0.3f;
+	assert(blur_data_should_parameters_blur_effects(&data));
+}
+
+static void test_blur_data_tint(void) {
+	struct blur_data data = blur_data_get_default();
+	data.tint[0] = 0.25f;
+	data.tint[1] = 0.5f;
+	data.tint[2] = 0.75f;
+	data.tint_amount = 0.8f;
+
+	// Home in on the reference look: the tint fades to nothing like the rest
+	struct blur_data half = blur_data_apply_strength(&data, 0.5f);
+	assert(half.tint[0] == 0.25f && half.tint[1] == 0.5f &&
+		half.tint[2] == 0.75f);
+	assert(half.tint_amount > 0.0f && half.tint_amount < 0.8f);
+
+	struct blur_data none = blur_data_apply_strength(&data, 0.0f);
+	assert(none.tint_amount == 0.0f);
+
+	// A config is not trusted: both the colour and the amount are 0..1, and
+	// a NaN lands on off
+	struct blur_data out = { .tint = { -1.0f, 5.0f, NAN }, .tint_amount = 9.0f };
+	blur_data_clamp(&out);
+	assert(out.tint[0] == 0.0f && out.tint[1] == 1.0f && out.tint[2] == 0.0f);
+	assert(out.tint_amount == 1.0f);
+	struct blur_data nan = { .tint_amount = NAN };
+	blur_data_clamp(&nan);
+	assert(nan.tint_amount == 0.0f);
 }
 
 int main(void) {
@@ -284,5 +315,6 @@ int main(void) {
 	test_blur_data_clamps_the_chain();
 	test_blur_data_strength_without_radius();
 	test_blur_data_neutral_parameters();
+	test_blur_data_tint();
 	return 0;
 }
