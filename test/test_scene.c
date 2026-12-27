@@ -55,6 +55,14 @@ static void test_scene_node_snapshot(void) {
 	wlr_scene_rect_set_clipped_region(rect, clip);
 	struct fx_vignette vignette = {.strength = 0.7f, .inner = 0.2f, .outer = 0.9f};
 	wlr_scene_rect_set_vignette(rect, vignette);
+	// The grain setters clamp: negative and NaN are off, above 1 is 1
+	wlr_scene_rect_set_grain(rect, 4.0f);
+	assert(rect->grain == 1.0f);
+	wlr_scene_rect_set_grain(rect, -1.0f);
+	assert(rect->grain == 0.0f);
+	wlr_scene_rect_set_grain(rect, 0.0f / 0.0f);
+	assert(rect->grain == 0.0f);
+	wlr_scene_rect_set_grain(rect, 0.4f);
 	float stops[8] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f};
 	struct fx_gradient gradient = {
 		.kind = FX_GRADIENT_LINEAR,
@@ -159,6 +167,7 @@ static void test_scene_node_snapshot(void) {
 	assert(copy_rect->vignette.strength == vignette.strength);
 	assert(copy_rect->vignette.inner == vignette.inner);
 	assert(copy_rect->vignette.outer == vignette.outer);
+	assert(copy_rect->grain == 0.4f);
 	assert(copy_rect->has_gradient);
 	assert(fx_gradient_compare_equal(&copy_rect->gradient, &gradient));
 	assert(copy_rect->gradient.colors_size == 2);

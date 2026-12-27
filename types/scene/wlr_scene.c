@@ -456,6 +456,7 @@ struct wlr_scene_node *wlr_scene_node_snapshot(struct wlr_scene_node *node,
 		wlr_scene_rect_set_corner_radii(rect, source->corners);
 		wlr_scene_rect_set_clipped_region(rect, source->clipped_region);
 		wlr_scene_rect_set_vignette(rect, source->vignette);
+		wlr_scene_rect_set_grain(rect, source->grain);
 		if (source->has_gradient) {
 			wlr_scene_rect_set_gradient(rect, &source->gradient);
 		}
@@ -1566,6 +1567,24 @@ void wlr_scene_rect_set_vignette(struct wlr_scene_rect *rect,
 	}
 
 	rect->vignette = vignette;
+	scene_node_update(&rect->node, NULL);
+}
+
+void wlr_scene_rect_set_grain(struct wlr_scene_rect *rect, float grain) {
+	if (isnan(grain)) {
+		grain = 0.0f;
+	}
+	if (grain < 0.0f) {
+		grain = 0.0f;
+	}
+	if (grain > 1.0f) {
+		grain = 1.0f;
+	}
+	if (rect->grain == grain) {
+		return;
+	}
+
+	rect->grain = grain;
 	scene_node_update(&rect->node, NULL);
 }
 
@@ -3765,13 +3784,15 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		 * filled rectangle). */
 		if (!fx_corner_radii_is_empty(&scene_rect->corners) ||
 				!wlr_box_empty(&scene_rect->clipped_region.area) ||
-				!fx_vignette_is_empty(scene_rect->vignette)) {
+				!fx_vignette_is_empty(scene_rect->vignette) ||
+				scene_rect->grain > 0.0f) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(scene_rect->corners,
 				scene_rect->clipped_region, data, entry->x, entry->y);
 			rect_options.corners = fx.corners;
 			rect_options.clipped_region = fx.clipped_region;
 			rect_options.squircle = fx.squircle;
 			rect_options.vignette = scene_rect->vignette;
+			rect_options.grain = scene_rect->grain;
 		}
 
 		/* A warped rect is drawn through the patch's triangles: the frame of a

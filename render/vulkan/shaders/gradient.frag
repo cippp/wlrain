@@ -42,6 +42,18 @@ layout(location = 15) flat in vec4 fx_clip_radii;
 
 layout(location = 0) out vec4 out_color;
 
+layout(push_constant) uniform UBO {
+	// Film grain, as in quad.frag: 0 (the default) leaves the colour alone
+	layout(offset = 64) float grain;
+} data;
+
+float grain_amount(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+	p3 += dot(p3, p3.yzx + 33.33);
+	float hash = fract((p3.x + p3.y) * p3.z);
+	return (mod(hash, 1.0) - 0.5) * data.grain;
+}
+
 vec4 gradient_color_from_factor(vec4 colors[8], int count, float factor,
 		bool blend) {
 	if (count <= 1) {
@@ -181,4 +193,7 @@ void main() {
 		srgb_to_linear(color.b)
 	);
 	out_color = vec4(rgb, color.a) * quad_alpha * clip_alpha;
+	if (data.grain > 0.0) {
+		out_color.rgb += grain_amount(frag_pos) * out_color.a;
+	}
 }

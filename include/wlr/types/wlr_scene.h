@@ -203,6 +203,9 @@ struct wlr_scene_rect {
 	// Darkened towards the edges of the rect's box, 0 strength = off (see
 	// wlr_scene_rect_set_vignette())
 	struct fx_vignette vignette;
+	// Film grain over the rect's colour: 0 (the default) is off and leaves
+	// the colour alone (see wlr_scene_rect_set_grain())
+	float grain;
 
 	// The gradient, drawn instead of `color` when `has_gradient` is set: the
 	// last call wins between wlr_scene_rect_set_color() and
@@ -816,6 +819,15 @@ void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corn
  */
 void wlr_scene_rect_set_vignette(struct wlr_scene_rect *rect,
 	struct fx_vignette vignette);
+
+/**
+ * Add film grain to the rectangle's colour: a static per-pixel noise of up to
+ * ±grain/2, in display values. 0 (the default) is off and the draw is byte for
+ * byte the one without it; the value is clamped to 0..1 (a NaN lands on 0).
+ * The grain is the rect's own: it is not a blur parameter and does not enter
+ * the blur chain.
+ */
+void wlr_scene_rect_set_grain(struct wlr_scene_rect *rect, float grain);
 
 /**
  * Set a node-relative hole to cut out of the rectangle when rendering, e.g.

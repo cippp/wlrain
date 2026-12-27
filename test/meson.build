@@ -554,6 +554,23 @@ test(
 	env: ['WLR_TEST_RENDERER=vulkan'],
 )
 
+grain_exe = executable(
+	'test-grain',
+	'test_grain.c',
+	'render_fixture.c',
+	dependencies: wlroots,
+	include_directories: wlr_inc,
+)
+
+test('grain', grain_exe, suite: 'gpu')
+
+test(
+	'grain_vulkan',
+	grain_exe,
+	suite: 'gpu',
+	env: ['WLR_TEST_RENDERER=vulkan'],
+)
+
 # A texture's colour bent before it is blended: saturation, brightness and
 # contrast, with all three at 1 as the identity. Both renderers, and the Vulkan
 # entry skips itself (77) where that renderer is not there.

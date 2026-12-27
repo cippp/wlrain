@@ -89,6 +89,9 @@ struct wlr_gles2_fx_corners_locations {
 	GLint squircle;
 	// Vignette: (strength, inner, outer), see struct fx_vignette
 	GLint vignette;
+	// Film grain, see wlr_scene_rect_set_grain(). -1 in the programs that do
+	// not carry it, which glUniform1f ignores.
+	GLint grain;
 	// The texture's colour filter: (saturation, brightness, contrast), see
 	// struct fx_color_filter. -1 in the rect programs, which do not filter.
 	GLint color_filter;
@@ -421,6 +424,8 @@ struct wlr_gles2_fx_options {
 	float squircle;
 	// Darken the draw towards the edges of its box, see struct fx_vignette
 	struct fx_vignette vignette;
+	// Film grain over the colour, 0 = off (see wlr_render_rect_options.grain)
+	float grain;
 	// The texture's colour bent before it is blended, see struct fx_color_filter
 	struct fx_color_filter color_filter;
 	// empty it is the drawn box. Needed when the drawn box is bigger than the

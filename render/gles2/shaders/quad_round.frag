@@ -39,6 +39,11 @@ uniform float radius_bottom_right;
 // centre (see fx_vignette). Strength 0 is off.
 uniform vec3 vignette;
 
+// Film grain: 0 (the default) is off and leaves the colour alone. The noise is
+// a static per-pixel hash of the output position, the same function the blur
+// tail uses for its noise.
+uniform float grain;
+
 // True when the rect is drawn through a mesh (a warp): the triangles carry the
 // point they came from in their uv, and every shape here — the corners, the
 // cutout, the vignette, the gradient — is measured in the box as it was, not in
@@ -52,6 +57,13 @@ uniform float clip_radius_top_left;
 uniform float clip_radius_top_right;
 uniform float clip_radius_bottom_left;
 uniform float clip_radius_bottom_right;
+
+float grain_amount(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+	p3 += dot(p3, p3.yzx + 33.33);
+	float hash = fract((p3.x + p3.y) * p3.z);
+	return (mod(hash, 1.0) - 0.5) * grain;
+}
 
 float corner_alpha(vec2 size, vec2 position, bool is_cutout,
 		float radius_tl, float radius_tr, float radius_bl, float radius_br,
@@ -108,4 +120,9 @@ void main() {
 	}
 
 	gl_FragColor = fill * quad_corner_alpha * clip_corner_alpha;
+	// The grain is premultiplied like the colour it is added to, and masked by
+	// the corner/clip alpha, so a transparent draw stays transparent.
+	if (grain > 0.0) {
+		gl_FragColor.rgb += grain_amount(frag_pos) * gl_FragColor.a;
+	}
 }

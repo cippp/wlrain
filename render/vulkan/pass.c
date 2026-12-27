@@ -637,7 +637,7 @@ static bool fx_is_active(const struct fx_corner_fradii *corners,
 /* A rect's fx pipeline also carries the vignette, which no corner needs. */
 static bool rect_fx_is_active(const struct wlr_render_rect_options *options) {
 	return fx_is_active(&options->corners, &options->clipped_region) ||
-		!fx_vignette_is_empty(options->vignette);
+		!fx_vignette_is_empty(options->vignette) || options->grain > 0.0f;
 }
 
 /* The fx parameters that follow the instance rectangle (see common.vert): the
@@ -961,6 +961,11 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 			vkCmdPushConstants(cb, pipe->layout->vk,
 				VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert_pcr_data),
 				sizeof(float) * 4, draw_color);
+			// Film grain, after the colour in the fragment range (shaders/quad.frag,
+			// shaders/gradient.frag); 0 leaves the draw as it was
+			vkCmdPushConstants(cb, pipe->layout->vk,
+				VK_SHADER_STAGE_FRAGMENT_BIT, 64, sizeof(float),
+				&options->grain);
 
 			VkBuffer buffers[2] = {
 				mesh_span.buffer->buffer, inst_span.buffer->buffer,
@@ -1043,6 +1048,9 @@ static void render_pass_add_rect_blurred(struct wlr_vk_render_pass *pass,
 		vkCmdPushConstants(cb, pipe->layout->vk,
 			VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert_pcr_data), sizeof(float) * 4,
 			draw_color);
+		vkCmdPushConstants(cb, pipe->layout->vk,
+			VK_SHADER_STAGE_FRAGMENT_BIT, 64, sizeof(float),
+			&options->grain);
 
 		VkDeviceSize vb_offset = span.offset;
 		vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &vb_offset);

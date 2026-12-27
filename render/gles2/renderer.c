@@ -661,6 +661,7 @@ static void get_fx_corners_locations(struct wlr_gles2_fx_corners_locations *locs
 	locs->clip_radius_bottom_right = glGetUniformLocation(prog, "clip_radius_bottom_right");
 	locs->squircle = glGetUniformLocation(prog, "squircle");
 	locs->vignette = glGetUniformLocation(prog, "vignette");
+	locs->grain = glGetUniformLocation(prog, "grain");
 	locs->color_filter = glGetUniformLocation(prog, "color_filter");
 }
 

@@ -8,6 +8,9 @@
 layout(location = 0) out vec4 out_color;
 layout(push_constant) uniform UBO {
 	layout(offset = 48) vec4 color;
+	// Film grain: 0 (the default) is off and leaves the colour alone. It sits
+	// where the texture push constant block has spare room (offsets 64..112).
+	layout(offset = 64) float grain;
 } data;
 
 #ifdef FX
@@ -26,6 +29,13 @@ layout(location = 5) flat in vec4 fx_params;
 // this triangle's vertex came from
 layout(location = 0) in vec2 uv;
 #endif
+
+float grain_amount(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 1689.1984);
+	p3 += dot(p3, p3.yzx + 33.33);
+	float hash = fract((p3.x + p3.y) * p3.z);
+	return (mod(hash, 1.0) - 0.5) * data.grain;
+}
 
 void main() {
 	vec4 color = data.color;
@@ -79,6 +89,12 @@ void main() {
 				? smoothstep(fx_params.z, fx_params.w, length(q))
 				: step(fx_params.z, length(q));
 			color *= fx_params.y * t;
+		}
+
+		// The grain is premultiplied like the colour it is added to, and
+		// masked by the corner/clip alpha.
+		if (data.grain > 0.0) {
+			color.rgb += grain_amount(frag_pos) * color.a;
 		}
 	}
 #endif
