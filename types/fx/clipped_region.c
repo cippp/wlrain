@@ -10,6 +10,23 @@
 
 #include "types/fx.h"
 
+struct fx_corner_radii fx_layer_corner_radii(struct wlr_box box,
+		struct wlr_box output_box, struct fx_corner_radii radii) {
+	if (box.width <= 0 || box.height <= 0 ||
+			output_box.width <= 0 || output_box.height <= 0) {
+		return corner_radii_none();
+	}
+	bool top = box.y > output_box.y;
+	bool left = box.x > output_box.x;
+	bool right = box.x + box.width < output_box.x + output_box.width;
+	bool bottom = box.y + box.height < output_box.y + output_box.height;
+	return corner_radii_new(
+		top && left ? radii.top_left : 0,
+		top && right ? radii.top_right : 0,
+		bottom && right ? radii.bottom_right : 0,
+		bottom && left ? radii.bottom_left : 0);
+}
+
 struct fx_corner_radii fx_corner_radii_extend(struct fx_corner_radii corners, int extend) {
 	return (struct fx_corner_radii) {
 		.top_left =  corners.top_left == 0 ? 0 : (corners.top_left + extend),

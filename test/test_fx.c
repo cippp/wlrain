@@ -87,6 +87,58 @@ static void test_corner_radii_extend(void) {
 	assert(fx_corner_radii_is_empty(&none));
 }
 
+static void test_layer_corner_radii(void) {
+	struct wlr_box output = { .x = 0, .y = 0, .width = 1920, .height = 1080 };
+	struct fx_corner_radii radii = corner_radii_all(12);
+
+	// Inside the output: every corner is rounded
+	struct fx_corner_radii inside = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 100, .y = 100, .width = 200, .height = 100 },
+		output, radii);
+	assert_radii_eq(inside, radii);
+
+	// Stuck to the top and left edges: those corners stay square
+	struct fx_corner_radii edge = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 0, .y = 0, .width = 200, .height = 40 },
+		output, radii);
+	assert_radii_eq(edge, corner_radii_new(0, 0, 12, 0));
+
+	// Covering the whole output (the wallpaper): no rounding at all
+	struct fx_corner_radii full = fx_layer_corner_radii(output, output, radii);
+	assert(fx_corner_radii_is_empty(&full));
+
+	// Overhanging the top and left edges counts as touching them too
+	struct fx_corner_radii over = fx_layer_corner_radii(
+		(struct wlr_box){ .x = -10, .y = -10, .width = 200, .height = 100 },
+		output, radii);
+	assert_radii_eq(over, corner_radii_new(0, 0, 12, 0));
+
+	// A second output starts at x = 1920: its edge is the one that counts
+	struct wlr_box output2 = { .x = 1920, .y = 0, .width = 1920, .height = 1080 };
+	struct fx_corner_radii on_second = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 1920, .y = 0, .width = 1920, .height = 40 },
+		output2, radii);
+	assert(fx_corner_radii_is_empty(&on_second));
+	struct fx_corner_radii lower = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 2000, .y = 100, .width = 200, .height = 100 },
+		output2, radii);
+	assert_radii_eq(lower, radii);
+
+	// An empty box or output is no radii; so are zero radii
+	struct fx_corner_radii empty = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 100, .y = 100, .width = 0, .height = 100 },
+		output, radii);
+	assert(fx_corner_radii_is_empty(&empty));
+	empty = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 100, .y = 100, .width = 100, .height = 100 },
+		(struct wlr_box){0}, radii);
+	assert(fx_corner_radii_is_empty(&empty));
+	struct fx_corner_radii none = fx_layer_corner_radii(
+		(struct wlr_box){ .x = 100, .y = 100, .width = 100, .height = 100 },
+		output, corner_radii_none());
+	assert(fx_corner_radii_is_empty(&none));
+}
+
 static void test_corner_radii_scale(void) {
 	struct fx_corner_fradii scaled = fx_corner_radii_scale(sample_radii(), 2.0f);
 	assert(scaled.top_left == 2.0f);
@@ -304,6 +356,7 @@ int main(void) {
 	test_corner_radius_clamp();
 	test_corner_radii_presets();
 	test_corner_radii_extend();
+	test_layer_corner_radii();
 	test_corner_radii_scale();
 	test_corner_radii_transform_upright();
 	test_corner_radii_transform_flip_and_180();

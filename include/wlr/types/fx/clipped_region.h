@@ -90,6 +90,18 @@ corner_radii_func(bottom, 0, 0, radius, radius)
 corner_radii_func(left, radius, 0, 0, radius)
 corner_radii_func(right, 0, radius, radius, 0)
 
+/**
+ * Corner radii of a box that sits on an output, e.g. a layer surface: the
+ * corners that do not touch the output's edge keep their radius, the ones
+ * that do get none. Rounding a corner at the edge of the screen cuts a notch
+ * of the backdrop into it, and a box covering the whole output (the
+ * wallpaper) would then keep no rounding at all. A corner that reaches or
+ * overhangs the edge counts as touching it. An empty box or output returns no
+ * radii.
+ */
+struct fx_corner_radii fx_layer_corner_radii(struct wlr_box box,
+	struct wlr_box output_box, struct fx_corner_radii radii);
+
 struct fx_corner_radii fx_corner_radii_extend(struct fx_corner_radii corners, int extend);
 
 void fx_corner_radii_transform(enum wl_output_transform transform,
