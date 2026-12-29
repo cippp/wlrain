@@ -223,6 +223,10 @@ struct wlr_scene_rect {
 	struct wlr_fx_warp *warp;
 	int warp_x, warp_y;
 	struct wlr_box warp_damage;
+
+	// Per-node corner exponent, 0 = the scene's (see
+	// wlr_scene_rect_set_squircle())
+	float squircle;
 };
 
 /**
@@ -265,6 +269,10 @@ struct wlr_scene_blur {
 	struct wlr_fx_warp *warp;
 	int warp_x, warp_y;
 	struct wlr_box warp_damage;
+
+	// Per-node corner exponent, 0 = the scene's (see
+	// wlr_scene_blur_set_squircle())
+	float squircle;
 };
 
 /**
@@ -313,6 +321,10 @@ struct wlr_scene_shadow {
 	// The hull of the deformed grid, kept from one frame to the next so a move
 	// damages where the shadow was as well as where it is
 	struct wlr_box warp_damage;
+
+	// Per-node corner exponent, 0 = the scene's (see
+	// wlr_scene_shadow_set_squircle())
+	float squircle;
 };
 
 struct wlr_scene_outputs_update_event {
@@ -411,6 +423,10 @@ struct wlr_scene_buffer {
 	// 0,0 for a buffer that is the whole of the model (see
 	// wlr_scene_buffer_set_warp_at())
 	int warp_x, warp_y;
+
+	// Per-node corner exponent, 0 = the scene's (see
+	// wlr_scene_buffer_set_squircle())
+	float squircle;
 };
 
 /**
@@ -818,6 +834,15 @@ void wlr_scene_rect_set_corner_radius(struct wlr_scene_rect *rect, int corner_ra
 void wlr_scene_rect_set_corner_radii(struct wlr_scene_rect *rect, struct fx_corner_radii);
 
 /**
+ * The corner exponent of this node alone (see wlr_scene_set_corner_squircle()):
+ * 2 is a circle, larger is a superellipse, and 0 follows the scene's exponent
+ * again. Other values below 2 are taken as 2 and values above 12 as 12. Only
+ * matters when the node has non-zero corner radii. The same setter exists on
+ * `wlr_scene_buffer`, `wlr_scene_shadow` and `wlr_scene_blur`.
+ */
+void wlr_scene_rect_set_squircle(struct wlr_scene_rect *rect, float squircle);
+
+/**
  * Darken the rectangle towards the edges of its box, e.g. a fullscreen rect
  * used as a vignette over everything below it. FX_VIGNETTE_NONE turns it off,
  * which is the default and leaves the color alone.
@@ -886,6 +911,9 @@ void wlr_scene_blur_set_size(struct wlr_scene_blur *blur, int width, int height)
 void wlr_scene_blur_set_corner_radius(struct wlr_scene_blur *blur, int corner_radius);
 void wlr_scene_blur_set_corner_radii(struct wlr_scene_blur *blur,
 	struct fx_corner_radii corners);
+
+/** Per-node corner exponent; 0 follows the scene's (like the rect's). */
+void wlr_scene_blur_set_squircle(struct wlr_scene_blur *blur, float squircle);
 
 /**
  * Set a node-relative hole to cut out of the blur when rendering, e.g. to keep
@@ -1022,6 +1050,8 @@ void wlr_scene_shadow_set_offset(struct wlr_scene_shadow *shadow, int dx, int dy
 void wlr_scene_shadow_set_corner_radius(struct wlr_scene_shadow *shadow, int corner_radius);
 void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow,
 	struct fx_corner_radii corners);
+/** Per-node corner exponent; 0 follows the scene's (like the rect's). */
+void wlr_scene_shadow_set_squircle(struct wlr_scene_shadow *shadow, float squircle);
 void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma);
 /* Turn the node's ring into a glow: a light outside the window that starts
  * at the edge and fades out at `range` pixels, with a falloff raised to
@@ -1270,6 +1300,9 @@ void wlr_scene_buffer_set_corner_radius(struct wlr_scene_buffer *scene_buffer,
 	int radii);
 void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 	struct fx_corner_radii corner_radii);
+/** Per-node corner exponent; 0 follows the scene's (like the rect's). */
+void wlr_scene_buffer_set_squircle(struct wlr_scene_buffer *scene_buffer,
+	float squircle);
 /**
  * Give each buffer in the tree the corner radii of `box` that it reaches: a
  * buffer takes a corner's radius only when it touches both edges of that

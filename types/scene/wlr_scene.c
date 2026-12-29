@@ -1547,6 +1547,38 @@ void wlr_scene_rect_set_gradient(struct wlr_scene_rect *rect,
 	scene_node_update(&rect->node, NULL);
 }
 
+// Below 2 is a circle; above ~12 the shape is a square with the corners cut,
+// which is what a radius already looks like.
+static float squircle_clamp(float squircle) {
+	if (!(squircle >= 2.0f)) {
+		return 2.0f;
+	}
+	return squircle > 12.0f ? 12.0f : squircle;
+}
+
+// A node's exponent, or the scene's when the node has none (0).
+static float scene_squircle_for(const struct wlr_scene *scene,
+		float node_squircle) {
+	return node_squircle > 0.0f ? node_squircle : scene->corner_squircle;
+}
+
+static void scene_node_set_squircle(struct wlr_scene_node *node,
+		float *field, float squircle) {
+	// 0 follows the scene's exponent again; everything else is clamped like
+	// the scene's (negative and NaN become 2, a circle)
+	squircle = squircle == 0.0f ? 0.0f : squircle_clamp(squircle);
+	if (*field == squircle) {
+		return;
+	}
+
+	*field = squircle;
+	scene_node_update(node, NULL);
+}
+
+void wlr_scene_rect_set_squircle(struct wlr_scene_rect *rect, float squircle) {
+	scene_node_set_squircle(&rect->node, &rect->squircle, squircle);
+}
+
 void wlr_scene_rect_set_corner_radius(struct wlr_scene_rect *rect, int corner_radius) {
 	wlr_scene_rect_set_corner_radii(rect, corner_radii_all(corner_radius));
 }
@@ -1651,6 +1683,10 @@ void wlr_scene_blur_set_corner_radii(struct wlr_scene_blur *blur,
 
 	blur->corners = corners;
 	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_squircle(struct wlr_scene_blur *blur, float squircle) {
+	scene_node_set_squircle(&blur->node, &blur->squircle, squircle);
 }
 
 void wlr_scene_blur_set_clipped_region(struct wlr_scene_blur *blur,
@@ -1989,6 +2025,10 @@ void wlr_scene_shadow_set_corner_radii(struct wlr_scene_shadow *shadow,
 	scene_node_update(&shadow->node, NULL);
 }
 
+void wlr_scene_shadow_set_squircle(struct wlr_scene_shadow *shadow, float squircle) {
+	scene_node_set_squircle(&shadow->node, &shadow->squircle, squircle);
+}
+
 void wlr_scene_shadow_set_blur_sigma(struct wlr_scene_shadow *shadow, float blur_sigma) {
 	if (shadow->blur_sigma == blur_sigma) {
 		return;
@@ -2029,13 +2069,7 @@ void wlr_scene_shadow_set_clipped_region(struct wlr_scene_shadow *shadow,
 }
 
 void wlr_scene_set_corner_squircle(struct wlr_scene *scene, float squircle) {
-	// Below 2 is a circle; above ~12 the shape is a square with the corners
-	// cut, which is what a radius already looks like
-	if (!(squircle >= 2.0f)) {
-		squircle = 2.0f;
-	} else if (squircle > 12.0f) {
-		squircle = 12.0f;
-	}
+	squircle = squircle_clamp(squircle);
 	if (scene->corner_squircle == squircle) {
 		return;
 	}
@@ -2502,6 +2536,12 @@ void wlr_scene_buffer_set_corner_radii(struct wlr_scene_buffer *scene_buffer,
 
 	scene_buffer->corners = corner_radii;
 	scene_node_update(&scene_buffer->node, NULL);
+}
+
+void wlr_scene_buffer_set_squircle(struct wlr_scene_buffer *scene_buffer,
+		float squircle) {
+	scene_node_set_squircle(&scene_buffer->node, &scene_buffer->squircle,
+		squircle);
 }
 
 void wlr_scene_buffer_set_warp(struct wlr_scene_buffer *scene_buffer,
@@ -3267,7 +3307,7 @@ static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum
 // node_x/node_y are the node position in scene coordinates.
 static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii,
 		struct clipped_region clipped_region, const struct render_data *data,
-		int node_x, int node_y) {
+		int node_x, int node_y, float squircle) {
 	// The radii are named in scene coordinates, the shader needs them on the box
 	// in buffer coordinates. fx_corner_radii_transform() rotates the corners in
 	// the opposite direction to wlr_box_transform() (which is why scenefx passes
@@ -3287,10 +3327,10 @@ static struct wlr_gles2_fx_options scene_fx_options(struct fx_corner_radii radii
 			.corners = {0},
 			.area = {0},
 		},
-		/* The scene's one exponent for every rounded corner it draws:
-		 * 0 (the default) is a circle, which is what the mask was before
+		/* The node's own exponent when it has one, the scene's otherwise;
+		 * 2 (the default) is a circle, which is what the mask was before
 		 * the exponent existed. */
-		.squircle = data->output->scene->corner_squircle,
+		.squircle = scene_squircle_for(data->output->scene, squircle),
 		/* A colour filter is the texture's own option, not the path's */
 		.color_filter = FX_COLOR_FILTER_NONE,
 	};
@@ -3833,7 +3873,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				!fx_vignette_is_empty(scene_rect->vignette) ||
 				scene_rect->grain > 0.0f) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(scene_rect->corners,
-				scene_rect->clipped_region, data, entry->x, entry->y);
+				scene_rect->clipped_region, data, entry->x, entry->y,
+				scene_rect->squircle);
 			rect_options.corners = fx.corners;
 			rect_options.clipped_region = fx.clipped_region;
 			rect_options.squircle = fx.squircle;
@@ -3859,7 +3900,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		/* The renderers without a blur draw nothing for this node, which is
 		 * what they did before the entry point existed. */
 		struct wlr_gles2_fx_options blur_fx = scene_fx_options(scene_blur->corners,
-			scene_blur->clipped_region, data, entry->x, entry->y);
+			scene_blur->clipped_region, data, entry->x, entry->y,
+			scene_blur->squircle);
 
 		struct wlr_blur_options blur_options = {
 			.base = (struct wlr_render_texture_options) {
@@ -3954,7 +3996,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		if (glow || scene_shadow->blur_sigma > 0.0f) {
 			struct wlr_gles2_fx_options shadow_fx = scene_fx_options(
 				shadow_corners, scene_shadow->clipped_region, data,
-				entry->x, entry->y);
+				entry->x, entry->y, scene_shadow->squircle);
 
 			/* The cutout is already in output coordinates, like the box the
 			 * shadow is drawn over (scene_fx_options() translated it). */
@@ -4046,7 +4088,7 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 		if (!fx_corner_radii_is_empty(&scene_buffer->corners)) {
 			struct wlr_gles2_fx_options fx = scene_fx_options(
 				scene_buffer->corners, clipped_region_get_default(),
-				data, entry->x, entry->y);
+				data, entry->x, entry->y, scene_buffer->squircle);
 			tex_options.corners = fx.corners;
 			tex_options.squircle = fx.squircle;
 		}
