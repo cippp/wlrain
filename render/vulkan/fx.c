@@ -43,6 +43,10 @@
 #include "util/matrix.h"
 
 #define FX_FORMAT VK_FORMAT_R16G16B16A16_SFLOAT
+/* The chain of a display-space pass stays 8-bit, like the GLES2 targets: what
+ * it holds are display values, with no color transform to keep. The pass with
+ * a color transform keeps FX_FORMAT. */
+#define FX_FORMAT_DISPLAY VK_FORMAT_R8G8B8A8_UNORM
 
 static const struct wlr_addon_interface fx_addon_impl;
 
@@ -96,6 +100,11 @@ struct wlr_vk_fx {
 	 * instead of guessed */
 	size_t allocated_bytes;
 
+	/* The format the offscreen images, render pass and pipelines were made
+	 * for: true is the 8-bit display-space chain, false is the 16F chain */
+	bool display_space;
+	bool resources_created;
+
 	VkRenderPass render_pass;
 	struct wlr_vk_pipeline_layout *layout;
 	VkPipeline pipe_down;
@@ -110,8 +119,10 @@ struct wlr_vk_fx {
 	VkPipeline pipe_up_effects_display;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
-};static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
+};
+static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
 		struct wlr_output *output, int width, int height);
+static bool fx_ensure_format(struct wlr_vk_fx *fx, bool display_space);
 
 /* struct wlr_vk_frag_blur_pcr_data: the parameters of a chain step, in the
  * texture pipeline's fragment push constant range (48 bytes into it, where the
@@ -217,6 +228,10 @@ static void destroy_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target
 	*target = (struct wlr_vk_fx_target){0};
 }
 
+static VkFormat fx_format(const struct wlr_vk_fx *fx) {
+	return fx->display_space ? FX_FORMAT_DISPLAY : FX_FORMAT;
+}
+
 static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target) {
 	struct wlr_vk_renderer *renderer = fx->renderer;
 	VkDevice dev = renderer->dev->dev;
@@ -227,7 +242,7 @@ static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target)
 	VkImageCreateInfo image_info = {
 		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
 		.imageType = VK_IMAGE_TYPE_2D,
-		.format = FX_FORMAT,
+		.format = fx_format(fx),
 		.mipLevels = 1,
 		.arrayLayers = 1,
 		.samples = VK_SAMPLE_COUNT_1_BIT,
@@ -279,7 +294,7 @@ static bool create_target(struct wlr_vk_fx *fx, struct wlr_vk_fx_target *target)
 		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 		.image = target->image,
 		.viewType = VK_IMAGE_VIEW_TYPE_2D,
-		.format = FX_FORMAT,
+		.format = fx_format(fx),
 		.subresourceRange = (VkImageSubresourceRange) {
 			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
 			.levelCount = 1,
@@ -447,7 +462,7 @@ static bool create_render_pass(struct wlr_vk_fx *fx) {
 	VkDevice dev = fx->renderer->dev->dev;
 
 	VkAttachmentDescription attachment = {
-		.format = FX_FORMAT,
+		.format = fx_format(fx),
 		.samples = VK_SAMPLE_COUNT_1_BIT,
 		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
 		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -1250,6 +1265,10 @@ void vulkan_fx_add_blur(struct wlr_vk_render_pass *pass,
 		fx_blur_plan_finish(&plan);
 		return;
 	}
+	if (!fx_ensure_format(fx, pass->display_space)) {
+		fx_blur_plan_finish(&plan);
+		return;
+	}
 	fx->used_this_frame = true;
 	fx_blur_plan_set_cache(&plan, fx->optimized_valid);
 
@@ -1413,6 +1432,9 @@ bool vulkan_fx_add_optimized_blur(struct wlr_vk_render_pass *pass,
 	if (fx == NULL) {
 		return false;
 	}
+	if (!fx_ensure_format(fx, pass->display_space)) {
+		return false;
+	}
 	fx->used_this_frame = true;
 
 	struct fx_blur_cache_plan plan;
@@ -1468,6 +1490,9 @@ void vulkan_fx_save_region(struct wlr_vk_render_pass *pass,
 	if (fx == NULL) {
 		return;
 	}
+	if (!fx_ensure_format(fx, pass->display_space)) {
+		return;
+	}
 
 	if (pass_suspend(pass)) {
 		fx->used_this_frame = true;
@@ -1492,6 +1517,9 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 	if (fx == NULL) {
 		return;
 	}
+	if (!fx_ensure_format(fx, pass->display_space)) {
+		return;
+	}
 
 	// Nothing was saved, so there is nothing to put back
 	if (fx->saved.image == VK_NULL_HANDLE) {
@@ -1507,15 +1535,29 @@ void vulkan_fx_restore_region(struct wlr_vk_render_pass *pass,
 
 /* ---- per-output state ---- */
 
-static bool fx_setup(struct wlr_vk_fx *fx) {
-	fx->layout = get_or_create_pipeline_layout(fx->renderer,
-		&(struct wlr_vk_pipeline_layout_key) {
-			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
-		});
-	if (fx->layout == NULL) {
-		return false;
-	}
+/* The render pass and every pipeline built against it: they carry the format,
+ * so they are made again when the pass' display_space changes. */
+static void destroy_fx_resources(struct wlr_vk_fx *fx) {
+	VkDevice dev = fx->renderer->dev->dev;
 
+	if (fx->render_pass != VK_NULL_HANDLE) {
+		vkDestroyRenderPass(dev, fx->render_pass, NULL);
+		fx->render_pass = VK_NULL_HANDLE;
+	}
+	VkPipeline *pipelines[] = {
+		&fx->pipe_down, &fx->pipe_up, &fx->pipe_down_encoded,
+		&fx->pipe_up_decode, &fx->pipe_up_decode_effects,
+		&fx->pipe_up_effects_display, &fx->pipe_copy,
+	};
+	for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++) {
+		if (*pipelines[i] != VK_NULL_HANDLE) {
+			vkDestroyPipeline(dev, *pipelines[i], NULL);
+			*pipelines[i] = VK_NULL_HANDLE;
+		}
+	}
+}
+
+static bool create_fx_resources(struct wlr_vk_fx *fx) {
 	if (!create_render_pass(fx)) {
 		return false;
 	}
@@ -1530,13 +1572,6 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 		fx->renderer->blur_up_decode_effects_module, NULL);
 	fx->pipe_up_effects_display = create_fx_pipeline(fx,
 		fx->renderer->blur_up_effects_display_module, NULL);
-	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
-			fx->pipe_down_encoded == VK_NULL_HANDLE ||
-			fx->pipe_up_decode == VK_NULL_HANDLE ||
-			fx->pipe_up_decode_effects == VK_NULL_HANDLE ||
-			fx->pipe_up_effects_display == VK_NULL_HANDLE) {
-		return false;
-	}
 
 	// The same pipelines' state, with the plain texture shader: it copies a
 	// region from one image to another (save/restore and the blur cache)
@@ -1555,11 +1590,69 @@ static bool fx_setup(struct wlr_vk_fx *fx) {
 
 	fx->pipe_copy = create_fx_pipeline(fx, fx->renderer->tex_frag_module,
 		&specialization);
-	if (fx->pipe_copy == VK_NULL_HANDLE) {
+
+	if (fx->pipe_down == VK_NULL_HANDLE || fx->pipe_up == VK_NULL_HANDLE ||
+			fx->pipe_down_encoded == VK_NULL_HANDLE ||
+			fx->pipe_up_decode == VK_NULL_HANDLE ||
+			fx->pipe_up_decode_effects == VK_NULL_HANDLE ||
+			fx->pipe_up_effects_display == VK_NULL_HANDLE ||
+			fx->pipe_copy == VK_NULL_HANDLE) {
+		destroy_fx_resources(fx);
 		return false;
 	}
 
-	// The images are allocated on first use, see ensure_target()
+	return true;
+}
+
+/* The offscreen images carry the pass' format, so a change of display_space
+ * rebuilds the images, the render pass and the pipelines. The wait is the rule
+ * fx_release_targets() and fx_destroy() follow: the previous frames may still
+ * refer to what is destroyed. */
+static bool fx_ensure_format(struct wlr_vk_fx *fx, bool display_space) {
+	if (fx->resources_created && fx->display_space == display_space) {
+		return true;
+	}
+
+	if (fx->resources_created) {
+		VkResult res = vkDeviceWaitIdle(fx->renderer->dev->dev);
+		if (res != VK_SUCCESS) {
+			wlr_vk_error("vkDeviceWaitIdle", res);
+		}
+
+		for (size_t i = 0; i < sizeof(fx->chain) / sizeof(fx->chain[0]); i++) {
+			destroy_target(fx, &fx->chain[i]);
+		}
+		destroy_target(fx, &fx->saved);
+		destroy_target(fx, &fx->anim);
+		destroy_target(fx, &fx->optimized_blur);
+		destroy_target(fx, &fx->optimized_no_blur);
+		fx->optimized_valid = false;
+		fx->allocated_bytes = 0;
+		fx_update_stats(fx);
+
+		destroy_fx_resources(fx);
+		fx->resources_created = false;
+	}
+
+	fx->display_space = display_space;
+	if (!create_fx_resources(fx)) {
+		return false;
+	}
+	fx->resources_created = true;
+	return true;
+}
+
+static bool fx_setup(struct wlr_vk_fx *fx) {
+	fx->layout = get_or_create_pipeline_layout(fx->renderer,
+		&(struct wlr_vk_pipeline_layout_key) {
+			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+		});
+	if (fx->layout == NULL) {
+		return false;
+	}
+
+	// The format-dependent resources and the images are made on first use,
+	// see fx_ensure_format() and ensure_target()
 	return true;
 }
 
@@ -1587,30 +1680,7 @@ static void fx_destroy(struct wlr_vk_fx *fx) {
 	destroy_target(fx, &fx->optimized_blur);
 	destroy_target(fx, &fx->optimized_no_blur);
 
-	if (fx->render_pass != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(dev, fx->render_pass, NULL);
-	}
-	if (fx->pipe_down != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_down, NULL);
-	}
-	if (fx->pipe_up != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_up, NULL);
-	}
-	if (fx->pipe_down_encoded != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_down_encoded, NULL);
-	}
-	if (fx->pipe_up_decode != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_up_decode, NULL);
-	}
-	if (fx->pipe_up_decode_effects != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_up_decode_effects, NULL);
-	}
-	if (fx->pipe_up_effects_display != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_up_effects_display, NULL);
-	}
-	if (fx->pipe_copy != VK_NULL_HANDLE) {
-		vkDestroyPipeline(dev, fx->pipe_copy, NULL);
-	}
+	destroy_fx_resources(fx);
 
 	wl_list_remove(&fx->output_frame.link);
 	wlr_addon_finish(&fx->addon);
@@ -1745,7 +1815,7 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 	}
 
 	struct wlr_vk_fx *fx = fx_try_get(pass->renderer, output, width, height);
-	if (fx == NULL) {
+	if (fx == NULL || !fx_ensure_format(fx, pass->display_space)) {
 		pixman_region32_fini(&region);
 		return;
 	}
