@@ -1282,7 +1282,17 @@ static void render_pass_add_blur(struct wlr_render_pass *wlr_pass,
 					.color_filter = FX_COLOR_FILTER_NONE,
 					.clip_box = options->base.dst_box,
 				};
+#ifdef TRACY_ENABLE
+				// The GPU side of the draw back, the same zone the Vulkan
+				// path records around its blur_draw
+				struct tracy_gpu_zone_context draw_zone;
+				wlr_gles2_tracy_gpu_zone_begin(&draw_zone, renderer,
+					"blur_draw");
+#endif
 				wlr_gles2_render_pass_add_fx_texture(wlr_pass, &tex_options, &fx);
+#ifdef TRACY_ENABLE
+				wlr_gles2_tracy_gpu_zone_end(&draw_zone);
+#endif
 				wlr_texture_destroy(blur_texture);
 			}
 		}
