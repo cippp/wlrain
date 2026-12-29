@@ -256,6 +256,13 @@ struct wlr_scene_blur {
 	struct blur_data blur_data;
 	bool has_blur_data;
 
+	// Adaptive shading per node: 0 (the default) is off; adaptive_min (dark
+	// backdrop) and adaptive_max (bright one) are the brightness factors
+	// (see wlr_scene_blur_set_adaptive())
+	float adaptive;
+	float adaptive_min;
+	float adaptive_max;
+
 	bool should_only_blur_bottom_layer;
 	struct wlr_scene_buffer *transparency_mask_source;
 
@@ -943,6 +950,20 @@ void wlr_scene_blur_set_blur_data(struct wlr_scene_blur *blur, int num_passes,
 
 /** Drop the node's own parameters and use the scene's again. */
 void wlr_scene_blur_reset_blur_data(struct wlr_scene_blur *blur);
+
+/**
+ * Adaptive shading of this node's blurred backdrop: `amount` (0..1) mixes the
+ * brightness factor picked from the backdrop's luma between `adaptive_min`
+ * (dark backdrop) and `adaptive_max` (bright one, default 0.72). 0 (the
+ * default) is off and leaves the frame byte for byte as before. The luma is
+ * read from the blur chain's own result in the shader; no GPU-to-CPU readback.
+ * A node with adaptive shading does not sample the optimized-blur cache.
+ */
+void wlr_scene_blur_set_adaptive(struct wlr_scene_blur *blur, float amount);
+
+/** Set the two brightness factors (0..2; default 1.0 for dark, 0.72 for bright). */
+void wlr_scene_blur_set_adaptive_range(struct wlr_scene_blur *blur,
+	float min, float max);
 
 /**
  * When set, the blur only samples the bottom layer (the backdrop) instead of

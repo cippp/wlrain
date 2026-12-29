@@ -1648,6 +1648,8 @@ struct wlr_scene_blur *wlr_scene_blur_create(struct wlr_scene_tree *parent,
 	scene_blur->height = height;
 	scene_blur->alpha = 1.0f;
 	scene_blur->strength = 1.0f;
+	scene_blur->adaptive_min = 1.0f;
+	scene_blur->adaptive_max = 0.72f;
 	scene_blur->corners = corner_radii_none();
 	scene_blur->clipped_region = clipped_region_get_default();
 
@@ -1751,6 +1753,47 @@ void wlr_scene_blur_reset_blur_data(struct wlr_scene_blur *blur) {
 
 	blur->has_blur_data = false;
 	blur->blur_data = (struct blur_data){0};
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_adaptive(struct wlr_scene_blur *blur, float amount) {
+	if (!(amount > 0.0f)) {
+		amount = 0.0f;
+	} else if (amount > 1.0f) {
+		amount = 1.0f;
+	}
+	if (blur->adaptive == amount) {
+		return;
+	}
+
+	blur->adaptive = amount;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_set_adaptive_range(struct wlr_scene_blur *blur,
+		float min, float max) {
+	if (!(min == min)) {
+		min = 1.0f;
+	}
+	if (!(max == max)) {
+		max = 1.0f;
+	}
+	if (min < 0.0f) {
+		min = 0.0f;
+	} else if (min > 2.0f) {
+		min = 2.0f;
+	}
+	if (max < 0.0f) {
+		max = 0.0f;
+	} else if (max > 2.0f) {
+		max = 2.0f;
+	}
+	if (blur->adaptive_min == min && blur->adaptive_max == max) {
+		return;
+	}
+
+	blur->adaptive_min = min;
+	blur->adaptive_max = max;
 	scene_node_update(&blur->node, NULL);
 }
 
@@ -1936,11 +1979,25 @@ static void invalidate_blur_nodes(struct wlr_scene *scene) {
 }
 
 // The parameters a blur node draws with: its own when it has them, the scene's
-// otherwise, after the node's strength has been applied.
-static struct blur_data scene_blur_data_effective(const struct wlr_scene *scene,
+// otherwise, with the node's adaptive shading folded in.
+static struct blur_data scene_blur_data_for(const struct wlr_scene *scene,
 		const struct wlr_scene_blur *blur) {
 	struct blur_data base = blur->has_blur_data ? blur->blur_data :
 		scene->blur_data;
+	if (blur->adaptive > 0.0f) {
+		base.adaptive = blur->adaptive;
+		base.adaptive_min = blur->adaptive_min;
+		base.adaptive_max = blur->adaptive_max;
+	} else {
+		base.adaptive = 0.0f;
+	}
+	return base;
+}
+
+// The same, after the node's strength has been applied.
+static struct blur_data scene_blur_data_effective(const struct wlr_scene *scene,
+		const struct wlr_scene_blur *blur) {
+	struct blur_data base = scene_blur_data_for(scene, blur);
 	return blur_data_apply_strength(&base, blur->strength);
 }
 
@@ -2115,6 +2172,8 @@ void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius
 		.brightness = brightness,
 		.contrast = contrast,
 		.saturation = saturation,
+		.adaptive_min = 1.0f,
+		.adaptive_max = 0.72f,
 	};
 
 	invalidate_blur_nodes(scene);
@@ -3903,6 +3962,8 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 			scene_blur->clipped_region, data, entry->x, entry->y,
 			scene_blur->squircle);
 
+		struct blur_data blur_data = scene_blur_data_for(
+			data->output->scene, scene_blur);
 		struct wlr_blur_options blur_options = {
 			.base = (struct wlr_render_texture_options) {
 				.dst_box = dst_box,
@@ -3918,12 +3979,11 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				// squircle window gets a circular blur under it
 				.squircle = blur_fx.squircle,
 			},
-			.blur_data = scene_blur->has_blur_data ?
-				&scene_blur->blur_data : &data->output->scene->blur_data,
+			.blur_data = &blur_data,
 			.blur_strength = scene_blur->strength,
 			// The cache holds the scene's parameters, not the node's own
 			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer &&
-				!scene_blur->has_blur_data,
+				!scene_blur->has_blur_data && scene_blur->adaptive <= 0.0f,
 		};
 		/* A warped blur is drawn through the patch's triangles: its source is
 		 * still the box the window has now, but the picture of the blurred

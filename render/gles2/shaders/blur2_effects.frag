@@ -37,6 +37,9 @@ uniform float saturation;
 uniform float noise;
 uniform vec3 tint;
 uniform float tint_amount;
+uniform float adaptive;
+uniform float adaptive_min;
+uniform float adaptive_max;
 
 vec4 sample_tex(vec2 p) {
 	return texture2D(tex, clamp(p, uv_min, uv_max));
@@ -94,11 +97,20 @@ void main() {
 
 	vec4 color = sum / 12.0;
 
+	// The blurred backdrop's luma, before the post effects: adaptive shading
+	// darkens a bright backdrop (or lightens a dark one) with no readback.
+	vec3 avg = color.rgb / max(color.a, 0.0001);
+	float luma = dot(avg, vec3(0.2126, 0.7152, 0.0722));
+
 	// Do *not* transpose the combined matrix when multiplying
 	color = brightnessMatrix() * contrastMatrix() * saturationMatrix() * color;
 	// The tint is premultiplied like the colour it is laid over, so a blur
 	// over a transparent backdrop keeps its alpha; the noise stays on top of it
 	color.rgb = mix(color.rgb, tint * color.a, tint_amount);
+	if (adaptive > 0.0) {
+		float factor = mix(adaptive_min, adaptive_max, smoothstep(0.35, 0.75, luma));
+		color.rgb *= mix(1.0, factor, adaptive);
+	}
 	color.xyz += noiseAmount(v_texcoord);
 
 	gl_FragColor = color;

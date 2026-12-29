@@ -29,6 +29,9 @@ layout(push_constant) uniform UBO {
 	layout(offset = 88) float saturation;
 	layout(offset = 92) float noise;
 	layout(offset = 96) vec4 tint;
+	layout(offset = 112) float adaptive;
+	layout(offset = 116) float adaptive_min;
+	layout(offset = 120) float adaptive_max;
 #endif
 } data;
 
@@ -90,6 +93,10 @@ void main() {
 
 	vec4 value = sum / 12.0;
 #ifdef BLUR_EFFECTS
+	// The blurred backdrop's luma, before the post effects: adaptive shading
+	// darkens a bright backdrop (or lightens a dark one) with no readback.
+	vec3 avg = value.rgb / max(value.a, 0.0001);
+	float luma = dot(avg, vec3(0.2126, 0.7152, 0.0722));
 	// The optional post-processing, folded in: it is per-pixel and works on
 	// display values, which is what the chain holds at this point — the
 	// standalone pass used to decode, apply and encode again for nothing
@@ -99,6 +106,11 @@ void main() {
 	// The tint is premultiplied like the colour it is laid over, so a blur
 	// over a transparent backdrop keeps its alpha; the noise stays on top of it
 	value.rgb = mix(value.rgb, data.tint.rgb * value.a, data.tint.a);
+	if (data.adaptive > 0.0) {
+		float factor = mix(data.adaptive_min, data.adaptive_max,
+			smoothstep(0.35, 0.75, luma));
+		value.rgb *= mix(1.0, factor, data.adaptive);
+	}
 	value.xyz += noise_amount(uv_in);
 #endif
 #ifndef KEEP_DISPLAY

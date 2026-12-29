@@ -22,6 +22,14 @@ struct blur_data {
 	 * noise, so the grain stays on top of the tint. */
 	float tint[3];
 	float tint_amount;
+	/* Adaptive shading after the post effects: the blurred backdrop's luma
+	 * picks a factor between adaptive_min (dark backdrop) and adaptive_max
+	 * (bright backdrop) with smoothstep(0.35, 0.75, luma), and rgb is
+	 * multiplied by mix(1, factor, adaptive). adaptive 0 (the default) is off
+	 * and leaves the frame alone; the values are 0..1 and 0..2. */
+	float adaptive;
+	float adaptive_min;
+	float adaptive_max;
 };
 
 /* The chain doubles its footprint on every pass: its size is

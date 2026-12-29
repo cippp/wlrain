@@ -167,6 +167,9 @@ struct wlr_gles2_blur_effects_tail_shader {
 	GLint noise;
 	GLint tint;
 	GLint tint_amount;
+	GLint adaptive;
+	GLint adaptive_min;
+	GLint adaptive_max;
 };
 
 // Offscreen buffers the dual-Kawase blur renders into, one set per output. They

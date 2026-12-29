@@ -1027,6 +1027,12 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	renderer->shaders.blur2_effects.tint = glGetUniformLocation(prog, "tint");
 	renderer->shaders.blur2_effects.tint_amount =
 		glGetUniformLocation(prog, "tint_amount");
+	renderer->shaders.blur2_effects.adaptive =
+		glGetUniformLocation(prog, "adaptive");
+	renderer->shaders.blur2_effects.adaptive_min =
+		glGetUniformLocation(prog, "adaptive_min");
+	renderer->shaders.blur2_effects.adaptive_max =
+		glGetUniformLocation(prog, "adaptive_max");
 
 	renderer->shaders.box_shadow.program = prog =
 		link_fx_program(renderer, box_shadow_vert_src, corner_alpha_frag_src, NULL,

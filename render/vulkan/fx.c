@@ -141,8 +141,8 @@ struct wlr_vk_frag_blur_pcr_data {
  * both from one push constant block (shaders/blur2_decode.frag, -DBLUR_EFFECTS).
  * The effects are per-pixel, so the separate pass was the same arithmetic on
  * the same value with an encode/decode round trip around it. The block ends at
- * 112 bytes, inside the 124-byte fragment range the texture pipeline layout
- * declares (renderer.c). */
+ * 124 bytes, the whole 76-byte fragment range the texture pipeline layout
+ * declares after the 48-byte vertex block (renderer.c). */
 struct wlr_vk_frag_blur_up_effects_pcr_data {
 	float radius;
 	float _padding;
@@ -155,6 +155,9 @@ struct wlr_vk_frag_blur_up_effects_pcr_data {
 	float noise;
 	float tint[3];
 	float tint_amount;
+	float adaptive;
+	float adaptive_min;
+	float adaptive_max;
 };
 
 static struct wlr_vk_fx *get_fx(struct wlr_addon *addon) {
@@ -961,6 +964,9 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 				.tint = { blur_data->tint[0], blur_data->tint[1],
 					blur_data->tint[2] },
 				.tint_amount = blur_data->tint_amount,
+				.adaptive = blur_data->adaptive,
+				.adaptive_min = blur_data->adaptive_min,
+				.adaptive_max = blur_data->adaptive_max,
 			};
 			up_params = &folded_params;
 			up_params_size = sizeof(folded_params);

@@ -549,6 +549,90 @@ static bool test_per_node_parameters(void) {
 	return ok;
 }
 
+/* Adaptive shading: the blurred backdrop's luma chooses a brightness factor
+ * in the shader (no GPU-to-CPU readback). A bright backdrop is darkened, a
+ * dark one is left alone, and adaptive 0 is byte for byte the old frame. */
+static bool test_adaptive_shading(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	struct wlr_scene_rect *backdrop = wlr_scene_rect_create(&fx.scene->tree,
+		SIZE, SIZE, WHITE);
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE, SIZE);
+	assert(backdrop != NULL && blur != NULL);
+
+	uint32_t *white_plain = render_fixture_frame(&fx);
+	assert(white_plain);
+	int plain_luma = luma(render_frame_pixel(white_plain, SIZE,
+		SIZE / 2, SIZE / 2));
+
+	wlr_scene_blur_set_adaptive(blur, 1.0f);
+	uint32_t *white_adaptive = render_fixture_frame(&fx);
+	assert(white_adaptive);
+	int adaptive_luma = luma(render_frame_pixel(white_adaptive, SIZE,
+		SIZE / 2, SIZE / 2));
+	printf("blur: adaptive shading white %d -> %d luma\n",
+		plain_luma, adaptive_luma);
+	bool ok = adaptive_luma < plain_luma * 0.85 &&
+		adaptive_luma > plain_luma * 0.55;
+	if (!ok) {
+		fprintf(stderr, "the adaptive shading did not darken a bright "
+			"backdrop (white luma %d -> %d)\n", plain_luma, adaptive_luma);
+	}
+
+	// A stronger range darkens more than the default (0.72 below 1.0)
+	wlr_scene_blur_set_adaptive_range(blur, 1.0f, 0.4f);
+	uint32_t *white_darker = render_fixture_frame(&fx);
+	assert(white_darker);
+	int darker_luma = luma(render_frame_pixel(white_darker, SIZE,
+		SIZE / 2, SIZE / 2));
+	printf("blur: adaptive range max 0.4 gives %d luma\n", darker_luma);
+	if (darker_luma >= adaptive_luma - 5) {
+		fprintf(stderr, "the adaptive max factor did not change the result\n");
+		ok = false;
+	}
+	wlr_scene_blur_set_adaptive_range(blur, 1.0f, 0.72f);
+
+	// At adaptive 0 the frame is the one without the option, byte for byte
+	wlr_scene_blur_set_adaptive(blur, 0.0f);
+	uint32_t *white_reset = render_fixture_frame(&fx);
+	assert(white_reset);
+	if (memcmp(white_plain, white_reset, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "adaptive 0 changed the frame\n");
+		ok = false;
+	}
+
+	// Black backdrop: same output at adaptive 0 and 1 (factor 1.0 for dark)
+	wlr_scene_rect_set_color(backdrop, BLACK);
+	uint32_t *black_plain = render_fixture_frame(&fx);
+	assert(black_plain);
+	wlr_scene_blur_set_adaptive(blur, 1.0f);
+	uint32_t *black_adaptive = render_fixture_frame(&fx);
+	assert(black_adaptive);
+	if (memcmp(black_plain, black_adaptive, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "adaptive shading changed a black backdrop\n");
+		ok = false;
+	}
+	int black_adaptive_luma = luma(render_frame_pixel(black_adaptive, SIZE,
+		SIZE / 2, SIZE / 2));
+	if (abs(adaptive_luma - black_adaptive_luma) < 50) {
+		fprintf(stderr, "white and black backdrops got the same adaptive "
+			"light (%d vs %d)\n", adaptive_luma, black_adaptive_luma);
+		ok = false;
+	}
+
+	free(white_plain);
+	free(white_adaptive);
+	free(white_darker);
+	free(white_reset);
+	free(black_plain);
+	free(black_adaptive);
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
@@ -558,6 +642,7 @@ int main(void) {
 	ok = test_blur_nodes_are_invalidated() && ok;
 	ok = test_tint() && ok;
 	ok = test_per_node_parameters() && ok;
+	ok = test_adaptive_shading() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");

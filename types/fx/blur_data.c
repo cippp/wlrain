@@ -5,6 +5,7 @@
  */
 
 #include <math.h>
+#include <stddef.h>
 #include <wlr/types/fx/blur_data.h>
 
 struct blur_data blur_data_get_default(void) {
@@ -15,6 +16,8 @@ struct blur_data blur_data_get_default(void) {
 		.brightness = 0.9,
 		.contrast = 0.9,
 		.saturation = 1.1,
+		.adaptive_min = 1.0f,
+		.adaptive_max = 0.72f,
 	};
 }
 
@@ -27,7 +30,8 @@ bool blur_data_should_parameters_blur_effects(struct blur_data *blur_data) {
 		|| blur_data->saturation != 1.0f
 		|| blur_data->contrast != 1.0f
 		|| blur_data->noise > 0.0f
-		|| blur_data->tint_amount > 0.0f;
+		|| blur_data->tint_amount > 0.0f
+		|| blur_data->adaptive > 0.0f;
 }
 
 void blur_data_clamp(struct blur_data *blur_data) {
@@ -57,6 +61,26 @@ void blur_data_clamp(struct blur_data *blur_data) {
 	} else if (blur_data->tint_amount > 1.0f) {
 		blur_data->tint_amount = 1.0f;
 	}
+
+	/* Adaptive shading: the amount is 0..1, the two factors are 0..2; a
+	 * NaN lands on off for the amount and on 1 (no change) for a factor */
+	if (!(blur_data->adaptive > 0.0f)) {
+		blur_data->adaptive = 0.0f;
+	} else if (blur_data->adaptive > 1.0f) {
+		blur_data->adaptive = 1.0f;
+	}
+	float *factors[] = { &blur_data->adaptive_min,
+		&blur_data->adaptive_max };
+	for (size_t i = 0; i < sizeof(factors) / sizeof(factors[0]); i++) {
+		float *factor = factors[i];
+		if (!(*factor == *factor)) {
+			*factor = 1.0f;
+		} else if (*factor < 0.0f) {
+			*factor = 0.0f;
+		} else if (*factor > 2.0f) {
+			*factor = 2.0f;
+		}
+	}
 }
 
 int blur_data_calc_size(struct blur_data *blur_data) {
@@ -83,6 +107,9 @@ static void adjust_post_effects(struct blur_data *blur_data, float strength) {
 	blur_data->noise = lerp(0.0, blur_data->noise, strength);
 	blur_data->saturation = lerp(1.0, blur_data->saturation, strength);
 	blur_data->tint_amount = lerp(0.0, blur_data->tint_amount, strength);
+	blur_data->adaptive = lerp(0.0, blur_data->adaptive, strength);
+	blur_data->adaptive_min = lerp(1.0, blur_data->adaptive_min, strength);
+	blur_data->adaptive_max = lerp(1.0, blur_data->adaptive_max, strength);
 }
 
 struct blur_data blur_data_apply_strength(struct blur_data *ref_blur_data, float strength) {

@@ -1089,6 +1089,9 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 		glUniform3f(effects->tint, blur_data->tint[0], blur_data->tint[1],
 			blur_data->tint[2]);
 		glUniform1f(effects->tint_amount, blur_data->tint_amount);
+		glUniform1f(effects->adaptive, blur_data->adaptive);
+		glUniform1f(effects->adaptive_min, blur_data->adaptive_min);
+		glUniform1f(effects->adaptive_max, blur_data->adaptive_max);
 	}
 	if (shader == &renderer->shaders.blur1) {
 		glUniform2f(shader->halfpixel,
