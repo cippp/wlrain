@@ -23,7 +23,7 @@
 int main(void) {
 	// Do not inherit a renderer from the caller's shell; FORCE_SOFTWARE only
 	// when it is not set, so a local run can pick a hardware driver.
-	setenv("WLR_RENDERER", "gles2", 0);
+	setenv("WLR_RENDERER", "gles2", 1);
 	setenv("WLR_RENDERER_FORCE_SOFTWARE", "1", 0);
 
 	if (getenv("WLR_LOG") != NULL) {

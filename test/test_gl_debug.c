@@ -9,8 +9,9 @@
  * reads the two states back from GL. It is skipped, not failed, on a driver
  * without GL_KHR_debug, where there is nothing to switch on.
  *
- * Software GL by default (WLR_RENDERER_FORCE_SOFTWARE=1) so it runs without a
- * DRM node, like shader_programs.
+ * Like shader_programs, it needs only the renderer (no allocator and no
+ * output): software GL by default (WLR_RENDERER_FORCE_SOFTWARE=1), so it runs
+ * without a DRM node.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -18,18 +19,20 @@
 
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <wayland-server-core.h>
+#include <wlr/backend/headless.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/util/log.h>
 
 #include "render/egl.h"
 #include "render/gles2.h"
-#include "render_fixture.h"
 
 struct state {
 	bool debug;
 	bool sync;
 };
 
-/* 0 = checked, 1 = no KHR_debug to check, -1 = fixture failed */
+/* 0 = checked, 1 = no KHR_debug to check, -1 = renderer failed */
 static int read_state(bool want_sync, struct state *out) {
 	if (want_sync) {
 		setenv("WLR_GL_DEBUG", "1", 1);
@@ -37,24 +40,38 @@ static int read_state(bool want_sync, struct state *out) {
 		unsetenv("WLR_GL_DEBUG");
 	}
 
-	struct render_fixture fx;
-	if (!render_fixture_init(&fx, 16, 16)) {
-		fprintf(stderr, "gl_debug: no renderer available\n");
+	struct wl_event_loop *event_loop = wl_event_loop_create();
+	assert(event_loop != NULL);
+	struct wlr_backend *backend = wlr_headless_backend_create(event_loop);
+	if (backend == NULL) {
+		fprintf(stderr, "gl_debug: no headless backend\n");
+		wl_event_loop_destroy(event_loop);
 		return -1;
 	}
-	if (!wlr_renderer_is_gles2(fx.renderer)) {
-		render_fixture_fini(&fx);
+	struct wlr_renderer *renderer = wlr_renderer_autocreate(backend);
+	if (renderer == NULL) {
+		fprintf(stderr, "gl_debug: no renderer available\n");
+		wlr_backend_destroy(backend);
+		wl_event_loop_destroy(event_loop);
+		return -1;
+	}
+	if (!wlr_renderer_is_gles2(renderer)) {
 		fprintf(stderr, "gl_debug: no GLES2 renderer\n");
+		wlr_renderer_destroy(renderer);
+		wlr_backend_destroy(backend);
+		wl_event_loop_destroy(event_loop);
 		return -1;
 	}
 
-	struct wlr_gles2_renderer *renderer = gles2_get_renderer(fx.renderer);
-	if (!renderer->exts.KHR_debug) {
-		render_fixture_fini(&fx);
+	struct wlr_gles2_renderer *gles2 = gles2_get_renderer(renderer);
+	if (!gles2->exts.KHR_debug) {
+		wlr_renderer_destroy(renderer);
+		wlr_backend_destroy(backend);
+		wl_event_loop_destroy(event_loop);
 		return 1;
 	}
 
-	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(fx.renderer);
+	struct wlr_egl *egl = gles2->egl;
 	assert(egl != NULL);
 	assert(wlr_egl_make_current(egl, NULL));
 
@@ -62,16 +79,23 @@ static int read_state(bool want_sync, struct state *out) {
 	out->sync = glIsEnabled(GL_DEBUG_OUTPUT_SYNCHRONOUS_KHR) == GL_TRUE;
 
 	wlr_egl_unset_current(egl);
-	render_fixture_fini(&fx);
+	wlr_renderer_destroy(renderer);
+	wlr_backend_destroy(backend);
+	wl_event_loop_destroy(event_loop);
 	return 0;
 }
 
 int main(void) {
-	// Keep the test independent of the caller's shell: pick the GLES2
-	// renderer and software GL (a real device still works when forced off
-	// by the caller). WLR_GL_DEBUG is set or cleared per case below.
+	// Do not inherit a renderer from the caller's shell; FORCE_SOFTWARE only
+	// when it is not set, so a local run can pick a hardware driver.
 	setenv("WLR_RENDERER", "gles2", 1);
 	setenv("WLR_RENDERER_FORCE_SOFTWARE", "1", 0);
+
+	if (getenv("WLR_LOG") != NULL) {
+		wlr_log_init(wlr_log_get_verbosity(), NULL);
+	} else {
+		wlr_log_init(WLR_ERROR, NULL);
+	}
 
 	struct state off, on;
 	int r = read_state(false, &off);
