@@ -247,6 +247,11 @@ struct wlr_scene_blur {
 	// Scaling of the blur, 1.0 = the full effect, 0.0 = none
 	float strength;
 
+	// Per-node blur parameters, when set (see wlr_scene_blur_set_blur_data()):
+	// the scene's wlr_scene_set_blur_data() values apply otherwise
+	struct blur_data blur_data;
+	bool has_blur_data;
+
 	bool should_only_blur_bottom_layer;
 	struct wlr_scene_buffer *transparency_mask_source;
 
@@ -896,6 +901,20 @@ void wlr_scene_blur_set_alpha(struct wlr_scene_blur *blur, float alpha);
  * in/out animations.
  */
 void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength);
+
+/**
+ * Set blur parameters for this node only, instead of the scene's
+ * (wlr_scene_set_blur_data()). The values are clamped like the scene's, a
+ * radius or 0 passes draws nothing for this node, and the call resets the
+ * node's tint to off. A node with its own parameters does not sample the
+ * optimized-blur cache; it blurs the pass' buffer live.
+ */
+void wlr_scene_blur_set_blur_data(struct wlr_scene_blur *blur, int num_passes,
+	int radius, float noise, float brightness, float contrast,
+	float saturation);
+
+/** Drop the node's own parameters and use the scene's again. */
+void wlr_scene_blur_reset_blur_data(struct wlr_scene_blur *blur);
 
 /**
  * When set, the blur only samples the bottom layer (the backdrop) instead of

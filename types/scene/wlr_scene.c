@@ -1681,6 +1681,43 @@ void wlr_scene_blur_set_strength(struct wlr_scene_blur *blur, float strength) {
 	scene_node_update(&blur->node, NULL);
 }
 
+void wlr_scene_blur_set_blur_data(struct wlr_scene_blur *blur, int num_passes,
+		int radius, float noise, float brightness, float contrast,
+		float saturation) {
+	struct blur_data requested = {
+		.num_passes = num_passes,
+		.radius = radius,
+	};
+	blur_data_clamp(&requested);
+
+	struct blur_data data = {
+		.num_passes = requested.num_passes,
+		.radius = (int)requested.radius,
+		.noise = noise,
+		.brightness = brightness,
+		.contrast = contrast,
+		.saturation = saturation,
+	};
+	if (blur->has_blur_data &&
+			memcmp(&blur->blur_data, &data, sizeof(data)) == 0) {
+		return;
+	}
+
+	blur->blur_data = data;
+	blur->has_blur_data = true;
+	scene_node_update(&blur->node, NULL);
+}
+
+void wlr_scene_blur_reset_blur_data(struct wlr_scene_blur *blur) {
+	if (!blur->has_blur_data) {
+		return;
+	}
+
+	blur->has_blur_data = false;
+	blur->blur_data = (struct blur_data){0};
+	scene_node_update(&blur->node, NULL);
+}
+
 void wlr_scene_blur_set_should_only_blur_bottom_layer(struct wlr_scene_blur *blur,
 		bool should_only_blur_bottom_layer) {
 	if (blur->should_only_blur_bottom_layer == should_only_blur_bottom_layer) {
@@ -1860,6 +1897,15 @@ static void invalidate_blur_nodes(struct wlr_scene *scene) {
 	wl_list_for_each(scene_blur, &scene->blur_nodes, link) {
 		scene_node_update(&scene_blur->node, NULL);
 	}
+}
+
+// The parameters a blur node draws with: its own when it has them, the scene's
+// otherwise, after the node's strength has been applied.
+static struct blur_data scene_blur_data_effective(const struct wlr_scene *scene,
+		const struct wlr_scene_blur *blur) {
+	struct blur_data base = blur->has_blur_data ? blur->blur_data :
+		scene->blur_data;
+	return blur_data_apply_strength(&base, blur->strength);
 }
 
 struct wlr_scene_shadow *wlr_scene_shadow_from_node(struct wlr_scene_node *node) {
@@ -3830,9 +3876,12 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
 				// squircle window gets a circular blur under it
 				.squircle = blur_fx.squircle,
 			},
-			.blur_data = &data->output->scene->blur_data,
+			.blur_data = scene_blur->has_blur_data ?
+				&scene_blur->blur_data : &data->output->scene->blur_data,
 			.blur_strength = scene_blur->strength,
-			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer,
+			// The cache holds the scene's parameters, not the node's own
+			.use_optimized_blur = scene_blur->should_only_blur_bottom_layer &&
+				!scene_blur->has_blur_data,
 		};
 		/* A warped blur is drawn through the patch's triangles: its source is
 		 * still the box the window has now, but the picture of the blurred
@@ -4830,8 +4879,8 @@ static bool scene_output_has_blur(struct wlr_scene_output *scene_output,
 		switch (node->type) {
 		case WLR_SCENE_NODE_BLUR:;
 			struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
-			struct blur_data data = blur_data_apply_strength(blur_data,
-				scene_blur->strength);
+			struct blur_data data = scene_blur_data_effective(scene_output->scene,
+				scene_blur);
 			if (is_scene_blur_enabled(&data)) {
 				return true;
 			}
@@ -4870,8 +4919,8 @@ static void scene_output_blur_read_region(struct wlr_scene_output *scene_output,
 		struct blur_data data;
 		switch (node->type) {
 		case WLR_SCENE_NODE_BLUR:
-			data = blur_data_apply_strength(blur_data,
-				wlr_scene_blur_from_node(node)->strength);
+			data = scene_blur_data_effective(scene_output->scene,
+				wlr_scene_blur_from_node(node));
 			break;
 		case WLR_SCENE_NODE_OPTIMIZED_BLUR:
 			data = *blur_data;
@@ -4913,8 +4962,8 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 
 		if (node->type == WLR_SCENE_NODE_BLUR) {
 			struct wlr_scene_blur *scene_blur = wlr_scene_blur_from_node(node);
-			struct blur_data blur_data = blur_data_apply_strength(
-				&scene_output->scene->blur_data, scene_blur->strength);
+			struct blur_data blur_data = scene_blur_data_effective(
+				scene_output->scene, scene_blur);
 			if (!is_scene_blur_enabled(&blur_data)) {
 				continue;
 			}

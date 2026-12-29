@@ -442,6 +442,113 @@ static bool test_alpha_mixes_with_the_backdrop(void) {
 	return worst <= 3;
 }
 
+/* A node can carry its own blur parameters: two nodes in one frame with
+ * different radii give different pictures, and a node whose values are the
+ * scene's own is byte for byte the frame without the override. */
+static bool test_per_node_parameters(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	const int CELL = 16;
+	for (int cy = 0; cy < SIZE; cy += CELL) {
+		for (int cx = 0; cx < SIZE; cx += CELL) {
+			bool white = ((cx / CELL) + (cy / CELL)) % 2 == 0;
+			struct wlr_scene_rect *cell = wlr_scene_rect_create(&fx.scene->tree,
+				CELL, CELL, white ? WHITE : BLACK);
+			wlr_scene_node_set_position(&cell->node, cx, cy);
+		}
+	}
+
+	bool ok = true;
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE, SIZE);
+	assert(blur != NULL);
+	uint32_t *scene_frame = render_fixture_frame(&fx);
+	assert(scene_frame);
+
+	// The same values as the scene: the frame does not change at all
+	wlr_scene_blur_set_blur_data(blur, PASSES, RADIUS, 0.0f, 1.0f, 1.0f, 1.0f);
+	uint32_t *same_frame = render_fixture_frame(&fx);
+	assert(same_frame);
+	if (memcmp(scene_frame, same_frame, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "a node with the scene's blur values changed the frame\n");
+		ok = false;
+	}
+
+	// A different radius on the node alone: the picture changes
+	wlr_scene_blur_set_blur_data(blur, PASSES, 1, 0.0f, 1.0f, 1.0f, 1.0f);
+	uint32_t *different_frame = render_fixture_frame(&fx);
+	assert(different_frame);
+	int changed = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			if (render_frame_pixel(scene_frame, SIZE, x, y) !=
+					render_frame_pixel(different_frame, SIZE, x, y)) {
+				changed++;
+			}
+		}
+	}
+	printf("blur: a per-node radius changed %d interior pixels\n", changed);
+	if (changed < 100) {
+		fprintf(stderr, "the per-node radius did not change the picture\n");
+		ok = false;
+	}
+
+	// Two nodes in the same frame, side by side, with different radii
+	wlr_scene_node_destroy(&blur->node);
+	struct wlr_scene_blur *left = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE / 2, SIZE);
+	struct wlr_scene_blur *right = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE / 2, SIZE);
+	assert(left != NULL && right != NULL);
+	wlr_scene_node_set_position(&right->node, SIZE / 2, 0);
+	wlr_scene_blur_set_blur_data(right, PASSES, 1, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	uint32_t *both = render_fixture_frame(&fx);
+	assert(both);
+	// Compare matching checkerboard positions away from both boxes' edges
+	long diff = 0;
+	int count = 0;
+	for (int y = 32; y < SIZE - 32; y++) {
+		for (int x = 28; x < 36; x++) {
+			int l = luma(render_frame_pixel(both, SIZE, x, y));
+			int r = luma(render_frame_pixel(both, SIZE, x + SIZE / 2, y));
+			diff += abs(l - r);
+			count++;
+		}
+	}
+	double mean_diff = (double)diff / count;
+	printf("blur: side-by-side nodes with radius %d and 1 differ by %.1f luma\n",
+		RADIUS, mean_diff);
+	if (mean_diff < 5.0) {
+		fprintf(stderr, "two blur nodes with different radii drew the same "
+			"picture (%.2f luma)\n", mean_diff);
+		ok = false;
+	}
+
+	// Per-node values are clamped like the scene's, and reset inherits again
+	wlr_scene_blur_set_blur_data(right, 1000, 1000000, 0.0f, 1.0f, 1.0f, 1.0f);
+	if (right->blur_data.num_passes != BLUR_MAX_NUM_PASSES ||
+			right->blur_data.radius != BLUR_MAX_RADIUS) {
+		fprintf(stderr, "per-node values not clamped: %d passes, radius %f\n",
+			right->blur_data.num_passes, right->blur_data.radius);
+		ok = false;
+	}
+	wlr_scene_blur_reset_blur_data(right);
+	if (right->has_blur_data) {
+		fprintf(stderr, "reset did not drop the per-node parameters\n");
+		ok = false;
+	}
+
+	free(scene_frame);
+	free(same_frame);
+	free(different_frame);
+	free(both);
+	render_fixture_fini(&fx);
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
@@ -450,6 +557,7 @@ int main(void) {
 	ok = test_cache_invalidation() && ok;
 	ok = test_blur_nodes_are_invalidated() && ok;
 	ok = test_tint() && ok;
+	ok = test_per_node_parameters() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");
