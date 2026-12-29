@@ -22,6 +22,7 @@
 #include "render/egl.h"
 #include "render/gles2.h"
 #include "render/pixel_format.h"
+#include "util/env.h"
 #include "util/time.h"
 
 #include "common_vert_src.h"
@@ -820,7 +821,13 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 
 	if (renderer->exts.KHR_debug) {
 		glEnable(GL_DEBUG_OUTPUT_KHR);
-		glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS_KHR);
+		// Synchronous output makes Mesa run every GL call on the calling
+		// thread instead of its worker thread (it turns mesa_glthread off)
+		// and adds a validation round trip per call. It is off by default;
+		// WLR_GL_DEBUG=1 enables it for debugging.
+		if (env_parse_bool("WLR_GL_DEBUG")) {
+			glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS_KHR);
+		}
 		renderer->procs.glDebugMessageCallbackKHR(gles2_log, NULL);
 
 		// Silence unwanted message types

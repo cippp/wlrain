@@ -24,6 +24,20 @@ if features.get('gles2-renderer')
 			dependencies: wlroots,
 		),
 	)
+
+	# Synchronous GL debug output costs Mesa's worker thread; off by default,
+	# on when WLR_GL_DEBUG=1. Device-free: software GL by default.
+	test(
+		'gl_debug',
+		executable(
+			'test-gl-debug',
+			'test_gl_debug.c',
+			'render_fixture.c',
+			link_with: lib_wlr_internal,
+			dependencies: wlr_deps,
+			include_directories: wlr_inc,
+		),
+	)
 endif
 
 if features.get('vulkan-renderer')
