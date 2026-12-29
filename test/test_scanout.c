@@ -15,7 +15,10 @@
  * draws nothing (a transparent rect or shadow, an empty buffer) is not in the
  * render list, so `scene_node_is_invisible()` has to agree with what the scene
  * draws. The shadow is the one that used to disagree, and it cost a fullscreen
- * window its scanout.
+ * window its scanout. And a frame whose top entry is an opaque buffer covering
+ * the whole output scans out even when an effect under it (a dirty optimized
+ * blur cache) is still in the list: the buffer hides every other entry. Without
+ * that exception the dirty cache costs a fullscreen window its scanout.
  *
  * No GPU is needed: the decision reads a scene, a headless output and a buffer,
  * nothing else. What it does not check is whether the backend accepts the
@@ -152,6 +155,61 @@ int main(void) {
 			"scanout disabled\n");
 		ok = false;
 	}
+
+	// The nodes above were only for the decision cases; the frames below want
+	// a scene of their own pieces
+	wlr_scene_node_destroy(&node->node);
+	wlr_scene_node_destroy(&rect->node);
+	wlr_scene_node_destroy(&shadow->node);
+
+	// A fullscreen opaque buffer hides everything below it, including a blur
+	// node: the visibility pass culls the blur out of the render list, so the
+	// frame is still a single buffer and scans out
+	fx.scene->direct_scanout = true;
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE, SIZE);
+	assert(blur != NULL);
+	wlr_scene_set_blur_data(fx.scene, 1, 4, 0.0f, 1.0f, 1.0f, 1.0f);
+
+	struct wlr_buffer *full_buffer = create_buffer(&fx);
+	assert(full_buffer != NULL);
+	struct wlr_scene_buffer *full = wlr_scene_buffer_create(&fx.scene->tree,
+		full_buffer);
+	assert(full != NULL);
+	wlr_buffer_drop(full_buffer);
+	wlr_scene_buffer_set_dest_size(full, SIZE, SIZE);
+	pixman_region32_t opaque;
+	pixman_region32_init_rect(&opaque, 0, 0, SIZE, SIZE);
+	wlr_scene_buffer_set_opaque_region(full, &opaque);
+	pixman_region32_fini(&opaque);
+
+	pixman_region32_t damage;
+	pixman_region32_init(&damage);
+	if (!render_fixture_frame_damage(&fx, &damage) ||
+			!fx.scene_output->prev_scanout) {
+		fprintf(stderr, "scanout: a fullscreen opaque buffer over a blur "
+			"node did not scan out\n");
+		ok = false;
+	}
+
+	// A dirty optimized-blur cache below it keeps itself and its backdrop in
+	// the render list so they can be composed, even though the opaque buffer
+	// hides all of them. The top entry covering the output is still a single
+	// buffer on screen, so it scans out and the cache stays dirty for when it
+	// is visible again.
+	struct wlr_scene_optimized_blur *cache =
+		wlr_scene_optimized_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(cache != NULL);
+	wlr_scene_node_lower_to_bottom(&cache->node);
+	wlr_scene_optimized_blur_mark_dirty(cache);
+	fx.scene_output->prev_scanout = false;
+	if (!render_fixture_frame_damage(&fx, &damage) ||
+			!fx.scene_output->prev_scanout) {
+		fprintf(stderr, "scanout: a fullscreen opaque buffer over a dirty "
+			"blur cache did not scan out\n");
+		ok = false;
+	}
+	pixman_region32_fini(&damage);
 
 	render_fixture_fini(&fx);
 

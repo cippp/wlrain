@@ -5040,6 +5040,30 @@ static bool scene_output_extend_blur_damage(struct wlr_scene_output *scene_outpu
 	return extended;
 }
 
+/* Whether the entry is a buffer that covers the whole output opaquely: nothing
+ * below it can show through, so the rest of the render list is hidden by it. */
+static bool scene_entry_covers_output_opaque(struct render_list_entry *entry,
+		const struct render_data *data) {
+	if (entry->node->type != WLR_SCENE_NODE_BUFFER) {
+		return false;
+	}
+
+	pixman_region32_t opaque;
+	pixman_region32_init(&opaque);
+	scene_node_opaque_region(entry->node, entry->x, entry->y, &opaque);
+
+	const pixman_box32_t output_box = {
+		.x1 = data->logical.x,
+		.y1 = data->logical.y,
+		.x2 = data->logical.x + data->logical.width,
+		.y2 = data->logical.y + data->logical.height,
+	};
+	bool covers = pixman_region32_contains_rectangle(&opaque, &output_box) ==
+		PIXMAN_REGION_IN;
+	pixman_region32_fini(&opaque);
+	return covers;
+}
+
 bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
 	if (render_log_frames > 0) {
@@ -5176,11 +5200,18 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
 	wlr_output_state_set_damage(state, &scene_output->pending_commit_damage);
 
 	// We only want to try direct scanout if:
-	// - There is only one entry in the render list
+	// - The top entry is an opaque buffer that covers the whole output, so
+	//   nothing below it can show. Usually that means the render list holds
+	//   just it, but a dirty optimized-blur cache (or a blur below it) keeps
+	//   itself and its backdrop in the list to be composed, even when the
+	//   opaque buffer hides all of it; the frame is still a single buffer on
+	//   screen.
 	// - There are no color transforms that need to be applied
 	// - Damage highlight debugging is not enabled
+	bool single_or_hidden = list_len == 1 || (list_len > 1 &&
+		scene_entry_covers_output_opaque(&list_data[0], &render_data));
 	enum scene_direct_scanout_result scanout_result = SCANOUT_INELIGIBLE;
-	if (options->color_transform == NULL && !render_gamma_lut && list_len == 1
+	if (options->color_transform == NULL && !render_gamma_lut && single_or_hidden
 			&& debug_damage != WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT) {
 		scanout_result = scene_entry_try_direct_scanout(&list_data[0], state, &render_data);
 	}
