@@ -48,6 +48,10 @@ void blur_data_clamp(struct blur_data *blur_data) {
 		blur_data->radius = BLUR_MAX_RADIUS;
 	}
 
+	if (blur_data->kind != BLUR_KIND_BOX) {
+		blur_data->kind = BLUR_KIND_KAWASE;
+	}
+
 	/* The tint is a colour in display values and an amount, both 0..1 */
 	for (int i = 0; i < 3; i++) {
 		if (!(blur_data->tint[i] > 0.0f)) {
@@ -83,6 +87,16 @@ void blur_data_clamp(struct blur_data *blur_data) {
 	}
 }
 
+int blur_data_box_radius(const struct blur_data *blur_data) {
+	int r = (int)lrintf(2.0f * blur_data->radius / 3.0f);
+	if (r < 1) {
+		r = 1;
+	} else if (r > BLUR_BOX_MAX_RADIUS) {
+		r = BLUR_BOX_MAX_RADIUS;
+	}
+	return r;
+}
+
 int blur_data_calc_size(struct blur_data *blur_data) {
 	struct blur_data data = *blur_data;
 	blur_data_clamp(&data);
@@ -91,6 +105,13 @@ int blur_data_calc_size(struct blur_data *blur_data) {
 	 * region it would have extended the damage by */
 	if (data.num_passes == 0 || data.radius <= 0.0f) {
 		return 0;
+	}
+
+	if (data.kind == BLUR_KIND_BOX) {
+		/* Three box passes each way at the deepest level: the half-extent the
+		 * chain reads is 3 * box radius level pixels, each 2^passes wide in
+		 * full-resolution pixels */
+		return 3 * blur_data_box_radius(&data) * (1 << data.num_passes);
 	}
 
 	/* The clamp above keeps this inside what a box can hold */

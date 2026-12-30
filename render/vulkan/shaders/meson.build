@@ -13,6 +13,7 @@ vulkan_shaders_src = [
 	'blur1_encoded.frag',
 	'blur2.frag',
 	'blur2_decode.frag',
+	'blur_box.frag',
 	'output.frag',
 ]
 

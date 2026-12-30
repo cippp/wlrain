@@ -17,6 +17,7 @@ shaders = [
 	'blur1.frag',
 	'blur2.frag',
 	'blur2_effects.frag',
+	'blur_box.frag',
 	'box_shadow.vert',
 	'box_shadow.frag',
 ]

@@ -409,6 +409,8 @@ struct wlr_vk_renderer {
 	VkShaderModule blur_down_encoded_module;
 	VkShaderModule blur_up_module;
 	VkShaderModule blur_up_decode_module;
+	// The box kind's in-place passes (see enum blur_kind)
+	VkShaderModule blur_box_module;
 	// The last upsample with the effects folded in (blur2_decode.frag -DBLUR_EFFECTS)
 	VkShaderModule blur_up_decode_effects_module;
 	// The same, for a pass that composites in the display space: no decode at

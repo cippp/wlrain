@@ -1025,14 +1025,30 @@ static void render_pass_restore_region(struct wlr_render_pass *wlr_pass,
 // scaling comes from the shader (which reads two texels per written texel for
 // blur1, half a texel for blur2) and from `clip`, which only covers the part
 // of the buffer that holds valid data for this level.
+/* One step of the chain: its shader, the level it reads, and the spread it
+ * uses in that shader's `radius` uniform (the scene's radius for blur1/blur2,
+ * 0 for the box kind's resamples and blur_data_box_radius() for its box
+ * passes). A box step reads and writes the same level and runs along one axis,
+ * so `halfpixel` is one texel of the level in that direction. */
+struct blur_step {
+	const struct wlr_gles2_blur_shader *shader;
+	int src_level;
+	float radius;
+	bool box;
+	bool vertical;
+};
+
 /* `effects` is NULL for a plain step; for the last upsample it carries the
  * parameters of the brightness/contrast/saturation/noise pass, folded into the
  * same fragment shader (and `shader` is then that shader's base). */
 static bool blur_step(struct wlr_gles2_render_pass *pass,
 		struct wlr_gles2_fx_buffers *fx_buffers, struct wlr_buffer **current,
-		const struct wlr_gles2_blur_shader *shader, int src_level,
-		const struct blur_data *blur_data, const pixman_region32_t *clip,
+		const struct blur_step *step, const struct blur_data *blur_data,
+		const pixman_region32_t *clip,
 		const struct wlr_gles2_blur_effects_tail_shader *effects) {
+	const struct wlr_gles2_blur_shader *shader = step->shader;
+	int src_level = step->src_level;
+	bool downscale = shader == &pass->buffer->renderer->shaders.blur1;
 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
 	struct wlr_buffer *source = *current;
 	struct wlr_buffer *target = source == fx_buffers->effects_buffer
@@ -1053,10 +1069,13 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 #ifdef TRACY_ENABLE
 	// The level goes into the zone name: `src_level` is what this step reads,
 	// and a downscale writes the level after it (see fx_blur_step_zone_name())
-	bool downscale = shader == &renderer->shaders.blur1;
+	enum fx_blur_step_kind kind = downscale ? FX_BLUR_STEP_DOWN :
+		(step->box ? FX_BLUR_STEP_BOX : FX_BLUR_STEP_UP);
+	int zone_level = downscale ? src_level :
+		(step->box ? src_level : src_level - 1);
 	struct tracy_gpu_zone_context step_zone;
 	wlr_gles2_tracy_gpu_zone_begin(&step_zone, renderer,
-		fx_blur_step_zone_name(downscale, downscale ? src_level : src_level - 1));
+		fx_blur_step_zone_name(kind, zone_level));
 #endif
 
 	struct wlr_box buffer_box = {
@@ -1080,7 +1099,7 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 	glTexParameteri(gles2_texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glUniform1i(shader->tex, 0);
 
-	glUniform1f(shader->radius, blur_data->radius);
+	glUniform1f(shader->radius, step->radius);
 	if (effects != NULL) {
 		glUniform1f(effects->brightness, blur_data->brightness);
 		glUniform1f(effects->contrast, blur_data->contrast);
@@ -1093,7 +1112,12 @@ static bool blur_step(struct wlr_gles2_render_pass *pass,
 		glUniform1f(effects->adaptive_min, blur_data->adaptive_min);
 		glUniform1f(effects->adaptive_max, blur_data->adaptive_max);
 	}
-	if (shader == &renderer->shaders.blur1) {
+	if (step->box) {
+		// One texel of the level along the axis the box runs on
+		glUniform2f(shader->halfpixel,
+			step->vertical ? 0.0f : 1.0f / texture->width,
+			step->vertical ? 1.0f / texture->height : 0.0f);
+	} else if (downscale) {
 		glUniform2f(shader->halfpixel,
 			0.5f / (texture->width / 2.0f), 0.5f / (texture->height / 2.0f));
 	} else {
@@ -1147,17 +1171,53 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 	wlr_gles2_tracy_gpu_zone_begin(&chain_zone, renderer, "blur_chain");
 #endif
 
+	/* The box kind spends the radius on the box passes below: its down and up
+	 * resamples run at radius 0, which is a plain bilinear 2x2 average (blur1) and
+	 * a bilinear upsample (blur2) */
+	bool box = blur_data->kind == BLUR_KIND_BOX;
+	float resample_radius = box ? 0.0f : blur_data->radius;
+
 	// Downscale, then upscale again: the classic dual-Kawase ping-pong
 	for (int i = 0; i < blur_data->num_passes; i++) {
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << (i + 1)));
-		if (!blur_step(pass, fx_buffers, &current, &renderer->shaders.blur1,
-				i, blur_data, &scaled_damage, NULL)) {
+		const struct blur_step step = {
+			.shader = &renderer->shaders.blur1,
+			.src_level = i,
+			.radius = resample_radius,
+		};
+		if (!blur_step(pass, fx_buffers, &current, &step, blur_data,
+				&scaled_damage, NULL)) {
 #ifdef TRACY_ENABLE
 			wlr_gles2_tracy_gpu_zone_end(&chain_zone);
 			TRACY_ZONE_END(blur_ctx);
 #endif
 			pixman_region32_fini(&scaled_damage);
 			return NULL;
+		}
+	}
+
+	if (box) {
+		// Three boxes each way at the deepest level, in place: H, V, H, V, H, V
+		wlr_region_scale(&scaled_damage, clip,
+			1.0f / (1 << blur_data->num_passes));
+		float box_radius = (float)blur_data_box_radius(blur_data);
+		for (int i = 0; i < 6; i++) {
+			const struct blur_step step = {
+				.shader = &renderer->shaders.blur_box,
+				.src_level = blur_data->num_passes,
+				.radius = box_radius,
+				.box = true,
+				.vertical = (i % 2) == 1,
+			};
+			if (!blur_step(pass, fx_buffers, &current, &step, blur_data,
+					&scaled_damage, NULL)) {
+#ifdef TRACY_ENABLE
+				wlr_gles2_tracy_gpu_zone_end(&chain_zone);
+				TRACY_ZONE_END(blur_ctx);
+#endif
+				pixman_region32_fini(&scaled_damage);
+				return NULL;
+			}
 		}
 	}
 	/* The effects are per-pixel, so the last upsample applies them itself
@@ -1169,9 +1229,13 @@ static struct wlr_buffer *run_blur_chain(struct wlr_gles2_render_pass *pass,
 		wlr_region_scale(&scaled_damage, clip, 1.0f / (1 << i));
 		const struct wlr_gles2_blur_effects_tail_shader *tail =
 			(effects && i == 0) ? &renderer->shaders.blur2_effects : NULL;
-		if (!blur_step(pass, fx_buffers, &current,
-				tail != NULL ? &tail->base : &renderer->shaders.blur2,
-				i + 1, blur_data, &scaled_damage, tail)) {
+		const struct blur_step step = {
+			.shader = tail != NULL ? &tail->base : &renderer->shaders.blur2,
+			.src_level = i + 1,
+			.radius = resample_radius,
+		};
+		if (!blur_step(pass, fx_buffers, &current, &step, blur_data,
+				&scaled_damage, tail)) {
 #ifdef TRACY_ENABLE
 			wlr_gles2_tracy_gpu_zone_end(&chain_zone);
 			TRACY_ZONE_END(blur_ctx);

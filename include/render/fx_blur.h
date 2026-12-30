@@ -67,14 +67,22 @@ bool fx_blur_cache_plan_init(struct fx_blur_cache_plan *plan,
 
 void fx_blur_cache_plan_finish(struct fx_blur_cache_plan *plan);
 
+enum fx_blur_step_kind {
+	FX_BLUR_STEP_DOWN,
+	FX_BLUR_STEP_UP,
+	/* One of the box kind's in-place passes, at the deepest level */
+	FX_BLUR_STEP_BOX,
+};
+
 /*
  * The name of the Tracy zone for one step of the chain, with the level in it:
  * `blur_downscale_0` reads the source and writes level 1, `blur_downscale_k`
- * reads level k, `blur_upscale_k` writes level k. Without the level every
- * downscale of a chain is the same zone, and the first one (which reads the
- * full-size source) hides the small ones behind it. The level is clamped: a
- * chain longer than the table gets the plain name.
+ * reads level k, `blur_upscale_k` writes level k, `blur_box_k` is a box pass
+ * at level k. Without the level every downscale of a chain is the same zone,
+ * and the first one (which reads the full-size source) hides the small ones
+ * behind it. The level is clamped: a chain longer than the table gets the
+ * plain name.
  */
-const char *fx_blur_step_zone_name(bool downscale, int level);
+const char *fx_blur_step_zone_name(enum fx_blur_step_kind kind, int level);
 
 #endif // RENDER_FX_BLUR_H

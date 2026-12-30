@@ -633,6 +633,164 @@ static bool test_adaptive_shading(void) {
 	return ok;
 }
 
+/* The box kind: a different kernel with the same reach. A sharp edge blurred
+ * with box and with kawase differs (the ramp is a mean over the box, not a
+ * tent-weighted one), the box kind is still a blur (uniform field comes back,
+ * a checkerboard keeps its mean and loses its detail), and setting the kind
+ * back to kawase gives the frame without the option, byte for byte. */
+static bool test_box_kind(void) {
+	struct render_fixture fx;
+	assert(render_fixture_init(&fx, SIZE, SIZE));
+	neutral_blur_data(fx.scene);
+
+	// A sharp vertical edge: the middle of the picture is where the two
+	// kernels weight their taps differently
+	struct wlr_scene_rect *left = wlr_scene_rect_create(&fx.scene->tree,
+		SIZE / 2, SIZE, WHITE);
+	struct wlr_scene_rect *right = wlr_scene_rect_create(&fx.scene->tree,
+		SIZE / 2, SIZE, BLACK);
+	assert(left != NULL && right != NULL);
+	wlr_scene_node_set_position(&right->node, SIZE / 2, 0);
+
+	struct wlr_scene_blur *blur = wlr_scene_blur_create(&fx.scene->tree, SIZE, SIZE);
+	assert(blur != NULL);
+
+	uint32_t *kawase = render_fixture_frame(&fx);
+	assert(kawase);
+
+	wlr_scene_set_blur_kind(fx.scene, BLUR_KIND_BOX);
+	uint32_t *box = render_fixture_frame(&fx);
+	assert(box);
+
+	long total = 0;
+	int count = 0, worst = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			int a = luma(render_frame_pixel(kawase, SIZE, x, y));
+			int b = luma(render_frame_pixel(box, SIZE, x, y));
+			int d = abs(a - b);
+			total += d;
+			count++;
+			if (d > worst) {
+				worst = d;
+			}
+		}
+	}
+	double mean_diff = (double)total / count;
+	printf("blur: edge blurred by kawase and box differs by %.2f luma on "
+		"average (worst %d)\n", mean_diff, worst);
+	bool ok = true;
+	if (mean_diff < 1.0 || worst < 8) {
+		fprintf(stderr, "the box kind drew the same picture as kawase "
+			"(mean %.2f, worst %d)\n", mean_diff, worst);
+		ok = false;
+	}
+
+	// Back to kawase: the frame is the one before the kind existed, byte for byte
+	wlr_scene_set_blur_kind(fx.scene, BLUR_KIND_KAWASE);
+	uint32_t *again = render_fixture_frame(&fx);
+	assert(again);
+	if (memcmp(kawase, again, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "kawase after box is not the original frame\n");
+		ok = false;
+	}
+	free(kawase);
+	free(box);
+	free(again);
+
+	// A uniform field under the box kind comes back like under kawase
+	wlr_scene_rect_set_color(left, GRAY);
+	wlr_scene_rect_set_color(right, GRAY);
+	wlr_scene_node_set_enabled(&blur->node, false);
+	uint32_t *reference = render_fixture_frame(&fx);
+	assert(reference);
+	wlr_scene_node_set_enabled(&blur->node, true);
+	wlr_scene_set_blur_kind(fx.scene, BLUR_KIND_BOX);
+	uint32_t *box_uniform = render_fixture_frame(&fx);
+	assert(box_uniform);
+	int drift = 0;
+	for (int y = MARGIN; y < SIZE - MARGIN; y++) {
+		for (int x = MARGIN; x < SIZE - MARGIN; x++) {
+			int want = luma(render_frame_pixel(reference, SIZE, x, y));
+			int got = luma(render_frame_pixel(box_uniform, SIZE, x, y));
+			if (abs(want - got) > drift) {
+				drift = abs(want - got);
+			}
+		}
+	}
+	printf("blur: box uniform field drifts by %d\n", drift);
+	if (drift > 1) {
+		fprintf(stderr, "the box kind does not preserve a uniform field "
+			"(%d luma)\n", drift);
+		ok = false;
+	}
+	free(reference);
+	free(box_uniform);
+
+	// A checkerboard: the box kind is a blur, it keeps the mean and removes
+	// the detail. The cells go above the first blur node, so a second node
+	// above them is the one under test.
+	wlr_scene_node_set_enabled(&blur->node, false);
+	for (int y = 0; y < SIZE; y += 8) {
+		for (int x = 0; x < SIZE; x += 8) {
+			bool white = ((x / 8) + (y / 8)) % 2 == 0;
+			struct wlr_scene_rect *cell = wlr_scene_rect_create(&fx.scene->tree,
+				8, 8, white ? WHITE : BLACK);
+			wlr_scene_node_set_position(&cell->node, x, y);
+		}
+	}
+	struct wlr_scene_blur *top_blur = wlr_scene_blur_create(&fx.scene->tree,
+		SIZE, SIZE);
+	assert(top_blur != NULL);
+	wlr_scene_node_set_enabled(&top_blur->node, false);
+	uint32_t *sharp = render_fixture_frame(&fx);
+	assert(sharp);
+	struct field_stats sharp_stats = measure(sharp);
+	free(sharp);
+	wlr_scene_node_set_enabled(&top_blur->node, true);
+	uint32_t *boxer = render_fixture_frame(&fx);
+	assert(boxer);
+	struct field_stats box_stats = measure(boxer);
+	free(boxer);
+	printf("blur: box checkerboard mean %.1f -> %.1f, high frequency "
+		"%.1f -> %.1f\n", sharp_stats.mean, box_stats.mean,
+		sharp_stats.high_frequency, box_stats.high_frequency);
+	if (fabs(box_stats.mean - sharp_stats.mean) / sharp_stats.mean > 0.02) {
+		fprintf(stderr, "the box kind moved the checkerboard's mean\n");
+		ok = false;
+	}
+	if (box_stats.high_frequency > sharp_stats.high_frequency * 0.25) {
+		fprintf(stderr, "the box kind did not remove the detail\n");
+		ok = false;
+	}
+
+	render_fixture_fini(&fx);
+
+	// The reach follows the rounded box: three boxes each way at the deepest
+	// level, where kawase says 2^(passes + 1) * radius
+	struct blur_data kawase_data = {
+		.num_passes = 1, .radius = 10.0f, .kind = BLUR_KIND_KAWASE,
+	};
+	struct blur_data box_data = kawase_data;
+	box_data.kind = BLUR_KIND_BOX;
+	int kawase_size = blur_data_calc_size(&kawase_data);
+	int box_size = blur_data_calc_size(&box_data);
+	int rb = blur_data_box_radius(&box_data);
+	if (box_size != 3 * rb * 2 || rb != 7 || kawase_size != 40) {
+		fprintf(stderr, "box reach %d (rb %d), kawase reach %d\n",
+			box_size, rb, kawase_size);
+		ok = false;
+	}
+	box_data.radius = 100000.0f;
+	if (blur_data_box_radius(&box_data) != BLUR_BOX_MAX_RADIUS) {
+		fprintf(stderr, "box radius is not clamped (%d)\n",
+			blur_data_box_radius(&box_data));
+		ok = false;
+	}
+
+	return ok;
+}
+
 int main(void) {
 	bool ok = test_uniform_field_is_invariant();
 	ok = test_detailed_field_keeps_its_mean() && ok;
@@ -643,6 +801,7 @@ int main(void) {
 	ok = test_tint() && ok;
 	ok = test_per_node_parameters() && ok;
 	ok = test_adaptive_shading() && ok;
+	ok = test_box_kind() && ok;
 
 	if (!ok) {
 		fprintf(stderr, "the blur is not a blur\n");

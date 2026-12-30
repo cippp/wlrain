@@ -86,7 +86,7 @@ void fx_blur_cache_plan_finish(struct fx_blur_cache_plan *plan) {
 	pixman_region32_fini(&plan->clip);
 }
 
-const char *fx_blur_step_zone_name(bool downscale, int level) {
+const char *fx_blur_step_zone_name(enum fx_blur_step_kind kind, int level) {
 	static const char *const downscale_names[] = {
 		"blur_downscale_0", "blur_downscale_1", "blur_downscale_2",
 		"blur_downscale_3", "blur_downscale_4", "blur_downscale_5",
@@ -95,10 +95,18 @@ const char *fx_blur_step_zone_name(bool downscale, int level) {
 		"blur_upscale_0", "blur_upscale_1", "blur_upscale_2",
 		"blur_upscale_3", "blur_upscale_4", "blur_upscale_5",
 	};
+	static const char *const box_names[] = {
+		"blur_box_0", "blur_box_1", "blur_box_2",
+		"blur_box_3", "blur_box_4", "blur_box_5",
+	};
+	const char *const *names = kind == FX_BLUR_STEP_DOWN ? downscale_names :
+		(kind == FX_BLUR_STEP_BOX ? box_names : upscale_names);
+	const char *fallback = kind == FX_BLUR_STEP_DOWN ? "blur_downscale" :
+		(kind == FX_BLUR_STEP_BOX ? "blur_box" : "blur_upscale");
 
 	if (level < 0 || level >= (int)(sizeof(downscale_names) /
 			sizeof(downscale_names[0]))) {
-		return downscale ? "blur_downscale" : "blur_upscale";
+		return fallback;
 	}
-	return downscale ? downscale_names[level] : upscale_names[level];
+	return names[level];
 }

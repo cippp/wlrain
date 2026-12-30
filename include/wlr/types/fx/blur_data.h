@@ -9,9 +9,24 @@
 
 #include <stdbool.h>
 
+/* Which kernel the chain runs with. KAWASE (0, the default) is the dual-Kawase
+ * chain: a 5-tap cross on the way down and an 8-tap tent on the way up, at the
+ * radius the caller gave. BOX resamples down and up without a spread of their
+ * own (the same shaders at radius 0) and spends the radius on three 1-D box
+ * passes each way (six steps, H/V/H/V/H/V) at the deepest level, each with
+ * half-width blur_data_box_radius() level pixels. The chain's reach,
+ * 2^(num_passes + 1) * radius, is kept, so the damage expansion and the cache
+ * stay as they are; the picture is a mean over the box instead of a
+ * tent-weighted one. */
+enum blur_kind {
+	BLUR_KIND_KAWASE = 0,
+	BLUR_KIND_BOX,
+};
+
 struct blur_data {
 	int num_passes;
 	float radius;
+	enum blur_kind kind;
 	float noise;
 	float brightness;
 	float contrast;
@@ -42,6 +57,11 @@ struct blur_data {
  * blur samples past the buffer it is drawn into, so it is reduced to it. */
 #define BLUR_MAX_RADIUS 4096.0f
 
+/* The widest half-width, in pixels of the deepest level, one box pass of the
+ * box kind runs (the shader loops up to it). A larger radius is reduced to it
+ * for that kind, and blur_data_calc_size() follows the reduced box. */
+#define BLUR_BOX_MAX_RADIUS 63
+
 struct blur_data blur_data_get_default(void);
 
 /* Clamp the parameters to what the chain can draw: num_passes into
@@ -52,6 +72,10 @@ void blur_data_clamp(struct blur_data *blur_data);
 bool is_scene_blur_enabled(struct blur_data *blur_data);
 
 bool blur_data_should_parameters_blur_effects(struct blur_data *blur_data);
+
+/* The half-width, in pixels of the deepest level, of one box pass of the box
+ * kind: round(2 * radius / 3), at least 1 and at most BLUR_BOX_MAX_RADIUS. */
+int blur_data_box_radius(const struct blur_data *blur_data);
 
 int blur_data_calc_size(struct blur_data *blur_data);
 

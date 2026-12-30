@@ -1062,6 +1062,11 @@ void wlr_scene_set_blur_noise(struct wlr_scene *scene, float noise);
 void wlr_scene_set_blur_brightness(struct wlr_scene *scene, float brightness);
 void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast);
 void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation);
+/* Which kernel the chain runs (see enum blur_kind): BLUR_KIND_KAWASE is the
+ * default and the frame without this call; BLUR_KIND_BOX is the box filter.
+ * The parameters (passes, radius, effects) are not changed by it, and
+ * wlr_scene_set_blur_data() leaves the kind as it is. */
+void wlr_scene_set_blur_kind(struct wlr_scene *scene, enum blur_kind kind);
 
 /**
  * Add a node caching the blurred backdrop of a whole output. Tiled windows

@@ -285,6 +285,8 @@ struct wlr_gles2_renderer {
 		struct wlr_gles2_tex_round_shader tex_round_rgbx;
 		struct wlr_gles2_blur_shader blur1;
 		struct wlr_gles2_blur_shader blur2;
+		// The box kind's in-place passes: same uniforms as blur1/blur2
+		struct wlr_gles2_blur_shader blur_box;
 		struct wlr_gles2_blur_effects_tail_shader blur2_effects;
 		struct {
 			GLuint program;

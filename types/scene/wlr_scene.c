@@ -1870,6 +1870,17 @@ void wlr_scene_set_blur_contrast(struct wlr_scene *scene, float contrast) {
 	}
 }
 
+void wlr_scene_set_blur_kind(struct wlr_scene *scene, enum blur_kind kind) {
+	struct blur_data *blur_data = &scene->blur_data;
+	if (kind != BLUR_KIND_BOX) {
+		kind = BLUR_KIND_KAWASE;
+	}
+	if (blur_data->kind != kind) {
+		blur_data->kind = kind;
+		invalidate_blur_nodes(scene);
+	}
+}
+
 void wlr_scene_set_blur_saturation(struct wlr_scene *scene, float saturation) {
 	struct blur_data *blur_data = &scene->blur_data;
 	if (blur_data->saturation != saturation) {
@@ -2164,10 +2175,12 @@ void wlr_scene_set_blur_data(struct wlr_scene *scene, int num_passes, int radius
 	// The pixels a blur node samples change with the parameters, so everything
 	// that is drawn by one has to be drawn again. The tint is not one of these
 	// parameters and is reset to off, like the standalone setter can turn it on
-	// again
+	// again; the kind is not a parameter either and stays as it is
+	enum blur_kind kind = blur_data->kind;
 	*blur_data = (struct blur_data) {
 		.num_passes = num_passes,
 		.radius = radius,
+		.kind = kind,
 		.noise = noise,
 		.brightness = brightness,
 		.contrast = contrast,

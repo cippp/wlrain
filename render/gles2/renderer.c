@@ -39,6 +39,7 @@
 #include "blur1_frag_src.h"
 #include "blur2_effects_frag_src.h"
 #include "blur2_frag_src.h"
+#include "blur_box_frag_src.h"
 #include "box_shadow_vert_src.h"
 #include "box_shadow_frag_src.h"
 
@@ -262,6 +263,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
 	glDeleteProgram(renderer->shaders.blur2_effects.base.program);
+	glDeleteProgram(renderer->shaders.blur_box.program);
 	glDeleteProgram(renderer->shaders.box_shadow.program);
 	pop_gles2_debug(renderer);
 
@@ -1011,6 +1013,13 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	}
 	get_blur_shader_locations(&renderer->shaders.blur2, prog);
 
+	renderer->shaders.blur_box.program = prog =
+		link_program(renderer, common_vert_src, blur_box_frag_src);
+	if (!renderer->shaders.blur_box.program) {
+		goto error;
+	}
+	get_blur_shader_locations(&renderer->shaders.blur_box, prog);
+
 	renderer->shaders.blur2_effects.base.program = prog =
 		link_program(renderer, common_vert_src, blur2_effects_frag_src);
 	if (!renderer->shaders.blur2_effects.base.program) {
@@ -1083,6 +1092,7 @@ error:
 	glDeleteProgram(renderer->shaders.blur1.program);
 	glDeleteProgram(renderer->shaders.blur2.program);
 	glDeleteProgram(renderer->shaders.blur2_effects.base.program);
+	glDeleteProgram(renderer->shaders.blur_box.program);
 	glDeleteProgram(renderer->shaders.box_shadow.program);
 
 	pop_gles2_debug(renderer);

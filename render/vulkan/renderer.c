@@ -47,6 +47,7 @@
 #include "render/vulkan/shaders/blur2_decode.frag.effects.h"
 #include "render/vulkan/shaders/blur2_decode.frag.effects_display.h"
 #include "render/vulkan/shaders/blur2_decode.frag.h"
+#include "render/vulkan/shaders/blur_box.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 #include "util/time.h"
@@ -1338,6 +1339,7 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->blur_down_encoded_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_up_decode_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->blur_up_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->blur_box_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
 
 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
@@ -3081,6 +3083,17 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_down_encoded_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create encoded blur downsample shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(blur_box_frag_data),
+		.pCode = blur_box_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_box_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create box blur shader module", res);
 		return false;
 	}
 

@@ -117,6 +117,8 @@ struct wlr_vk_fx {
 	/* The effects without the decode, for a pass that composites in the display
 	 * space (see shaders/blur2_decode.frag's KEEP_DISPLAY) */
 	VkPipeline pipe_up_effects_display;
+	/* The box kind's in-place passes, at the deepest level (see shaders/blur_box.frag) */
+	VkPipeline pipe_box;
 	/* The same state with the plain texture shader: copies a region */
 	VkPipeline pipe_copy;
 };
@@ -876,6 +878,10 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 	VkDescriptorSet current_ds = source_ds;
 	bool effects = blur_data_should_parameters_blur_effects(
 		(struct blur_data *)blur_data);
+	/* The box kind spends the radius on the box passes: its down and up
+	 * resamples run at radius 0 (see render/gles2/pass.c) */
+	bool box = blur_data->kind == BLUR_KIND_BOX;
+	float resample_radius = box ? 0.0f : blur_data->radius;
 
 #ifdef TRACY_ENABLE
 	TRACY_ZONE_BEGIN(blur_ctx, "run_blur_chain");
@@ -892,6 +898,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 			? &fx->chain[1] : &fx->chain[0];
 		struct wlr_vk_frag_blur_pcr_data params =
 			blur_step_params(fx, blur_data, i, true);
+		params.radius = resample_radius;
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << (i + 1)));
 		// The first step reads the blend image and encodes by hand — unless the
@@ -906,7 +913,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		// step reads level `i` and writes the one after it
 		struct tracy_gpu_zone_context step_zone;
 		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
-			fx_blur_step_zone_name(true, i));
+			fx_blur_step_zone_name(FX_BLUR_STEP_DOWN, i));
 #endif
 		if (!fx_draw(fx, pass, target, down, current_ds, proj,
 				&params, sizeof(params), &scaled)) {
@@ -925,11 +932,51 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 		current_ds = target->ds;
 	}
 
+	if (box) {
+		// Three boxes each way at the deepest level, in place: H, V, H, V, H, V
+		wlr_region_scale(&scaled, clip,
+			1.0f / (1 << blur_data->num_passes));
+		float box_radius = (float)blur_data_box_radius(blur_data);
+		for (int i = 0; i < 6; i++) {
+			struct wlr_vk_fx_target *target = current == &fx->chain[0]
+				? &fx->chain[1] : &fx->chain[0];
+			struct wlr_vk_frag_blur_pcr_data params =
+				blur_step_params(fx, blur_data, blur_data->num_passes, false);
+			params.radius = box_radius;
+			// One texel of the level along the axis the box runs on
+			bool vertical = (i % 2) == 1;
+			params.halfpixel[0] = vertical ? 0.0f : 1.0f / fx->width;
+			params.halfpixel[1] = vertical ? 1.0f / fx->height : 0.0f;
+#ifdef TRACY_ENABLE
+			struct tracy_gpu_zone_context step_zone;
+			wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
+				fx_blur_step_zone_name(FX_BLUR_STEP_BOX,
+					blur_data->num_passes));
+#endif
+			if (!fx_draw(fx, pass, target, fx->pipe_box, current_ds, proj,
+					&params, sizeof(params), &scaled)) {
+#ifdef TRACY_ENABLE
+				wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+				wlr_vk_tracy_gpu_zone_end(&chain_zone, pass);
+				TRACY_ZONE_END(blur_ctx);
+#endif
+				pixman_region32_fini(&scaled);
+				return NULL;
+			}
+#ifdef TRACY_ENABLE
+			wlr_vk_tracy_gpu_zone_end(&step_zone, pass);
+#endif
+			current = target;
+			current_ds = target->ds;
+		}
+	}
+
 	for (int i = blur_data->num_passes - 1; i >= 0; i--) {
 		struct wlr_vk_fx_target *target = current == &fx->chain[0]
 			? &fx->chain[1] : &fx->chain[0];
 		struct wlr_vk_frag_blur_pcr_data params =
 			blur_step_params(fx, blur_data, i + 1, false);
+		params.radius = resample_radius;
 
 		wlr_region_scale(&scaled, clip, 1.0f / (1 << i));
 		// The last step decodes: everything that consumes the chain on the linear
@@ -974,7 +1021,7 @@ static struct wlr_vk_fx_target *run_chain(struct wlr_vk_fx *fx,
 #ifdef TRACY_ENABLE
 		struct tracy_gpu_zone_context step_zone;
 		wlr_vk_tracy_gpu_zone_begin(&step_zone, pass->renderer, pass,
-			fx_blur_step_zone_name(false, i));
+			fx_blur_step_zone_name(FX_BLUR_STEP_UP, i));
 #endif
 		if (!fx_draw(fx, pass, target, up, current_ds, proj,
 				up_params, up_params_size, &scaled)) {
@@ -1553,7 +1600,7 @@ static void destroy_fx_resources(struct wlr_vk_fx *fx) {
 	VkPipeline *pipelines[] = {
 		&fx->pipe_down, &fx->pipe_up, &fx->pipe_down_encoded,
 		&fx->pipe_up_decode, &fx->pipe_up_decode_effects,
-		&fx->pipe_up_effects_display, &fx->pipe_copy,
+		&fx->pipe_up_effects_display, &fx->pipe_box, &fx->pipe_copy,
 	};
 	for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++) {
 		if (*pipelines[i] != VK_NULL_HANDLE) {
@@ -1578,6 +1625,7 @@ static bool create_fx_resources(struct wlr_vk_fx *fx) {
 		fx->renderer->blur_up_decode_effects_module, NULL);
 	fx->pipe_up_effects_display = create_fx_pipeline(fx,
 		fx->renderer->blur_up_effects_display_module, NULL);
+	fx->pipe_box = create_fx_pipeline(fx, fx->renderer->blur_box_module, NULL);
 
 	// The same pipelines' state, with the plain texture shader: it copies a
 	// region from one image to another (save/restore and the blur cache)
@@ -1602,6 +1650,7 @@ static bool create_fx_resources(struct wlr_vk_fx *fx) {
 			fx->pipe_up_decode == VK_NULL_HANDLE ||
 			fx->pipe_up_decode_effects == VK_NULL_HANDLE ||
 			fx->pipe_up_effects_display == VK_NULL_HANDLE ||
+			fx->pipe_box == VK_NULL_HANDLE ||
 			fx->pipe_copy == VK_NULL_HANDLE) {
 		destroy_fx_resources(fx);
 		return false;
