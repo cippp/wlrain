@@ -197,6 +197,22 @@ static const struct {
 		"}\n",
 		"wlroots: squash",
 	},
+	[FX_ANIMATION_BUILTIN_ZOOM_IN - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  float p = umbriel_clamped_progress;\n"
+		"  float scale = 1.0 + 0.12 * (1.0 - p);\n"
+		"  return umbriel_sample((uv - 0.5) / scale + 0.5);\n"
+		"}\n",
+		"wlroots: zoom in",
+	},
+	[FX_ANIMATION_BUILTIN_ZOOM_OUT - 1] = {
+		"vec4 window(vec2 uv) {\n"
+		"  float p = umbriel_clamped_progress;\n"
+		"  float scale = 1.0 + 0.12 * p;\n"
+		"  return umbriel_sample((uv - 0.5) / scale + 0.5);\n"
+		"}\n",
+		"wlroots: zoom out",
+	},
 };
 
 _Static_assert(FX_ANIMATION_BUILTIN_COUNT - 1 ==

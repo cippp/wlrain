@@ -204,6 +204,20 @@ void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
 		FX_ANIMATION_BUILTIN_SQUASH, progress);
 }
 
+void wlr_scene_node_set_animation_zoom(struct wlr_scene_node *node,
+		enum wlr_scene_animation_zoom zoom, float progress) {
+	switch (zoom) {
+	case WLR_SCENE_ANIMATION_ZOOM_IN:
+		fx_set_transition(node, FX_SLOT_WINDOWS_IN,
+			FX_ANIMATION_BUILTIN_ZOOM_IN, progress);
+		break;
+	case WLR_SCENE_ANIMATION_ZOOM_OUT:
+		fx_set_transition(node, FX_SLOT_WINDOWS_OUT,
+			FX_ANIMATION_BUILTIN_ZOOM_OUT, progress);
+		break;
+	}
+}
+
 void wlr_scene_node_clear_animations(struct wlr_scene_node *node) {
 	if (node == NULL) {
 		return;

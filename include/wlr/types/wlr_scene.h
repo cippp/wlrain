@@ -604,6 +604,29 @@ void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
 	float progress);
 
 /**
+ * The zoom a window appears or disappears with: `ZOOM_IN` starts magnified 12%
+ * about the middle and settles on the node's own frame, `ZOOM_OUT` starts on the
+ * frame and magnifies 12% (a window on its way out).
+ */
+enum wlr_scene_animation_zoom {
+	WLR_SCENE_ANIMATION_ZOOM_IN = 0,
+	WLR_SCENE_ANIMATION_ZOOM_OUT,
+};
+
+/**
+ * Zoom the node's own frame about its middle by @progress (0 to 1, clamped):
+ * `ZOOM_IN` draws it magnified 12% at 0 and settles to the frame at 1,
+ * `ZOOM_OUT` draws the frame at 0 and magnified 12% at 1. The program is
+ * wlroots' and both renderers draw it, like the fades. The zoom samples the
+ * node's own box only: the pass has no backdrop behind the node, so the frame
+ * grows from a magnified copy and cannot shrink into a smaller one. At 1 the
+ * slot is taken off, so a finished zoom leaves the frame the node has without
+ * one; nothing is left to undo.
+ */
+void wlr_scene_node_set_animation_zoom(struct wlr_scene_node *node,
+	enum wlr_scene_animation_zoom zoom, float progress);
+
+/**
  * Limit what the node draws to `region`, in the node's own coordinates: every
  * pixel outside it is left untouched, and so is every pixel outside the clip
  * of a parent (a tree's node clips its whole subtree, which is how a snapshot

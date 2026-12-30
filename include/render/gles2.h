@@ -237,7 +237,7 @@ struct wlr_gles2_renderer {
 	 * asks for one and freed with the renderer: entry i is the program for
 	 * builtin i + 1, i.e. FX_ANIMATION_BUILTIN_FADE_IN at 0. The size is
 	 * FX_ANIMATION_BUILTIN_COUNT - 1 (checked in fx_effect.c). */
-	struct wlr_fx_effect_shader *anim_builtins[4];
+	struct wlr_fx_effect_shader *anim_builtins[6];
 
 	struct wlr_drm_format_set shm_texture_formats;
 

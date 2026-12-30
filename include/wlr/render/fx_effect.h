@@ -71,6 +71,12 @@ enum fx_animation_builtin {
 	/* A restrained squash-and-settle: the frame compressed by 2% across and
 	 * 4.5% down at the middle, unchanged at both ends */
 	FX_ANIMATION_BUILTIN_SQUASH,
+	/* A zoom about the middle: the frame magnified 12% at progress 0 and
+	 * settling to the node's own frame at 1 (a window appearing) */
+	FX_ANIMATION_BUILTIN_ZOOM_IN,
+	/* The other way round: the node's own frame at progress 0, magnified
+	 * 12% at 1 (a window leaving) */
+	FX_ANIMATION_BUILTIN_ZOOM_OUT,
 	FX_ANIMATION_BUILTIN_COUNT,
 };
 

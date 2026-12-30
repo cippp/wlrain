@@ -1778,8 +1778,12 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		float scale_x, float scale_y) {
 	// Where the animation changes nothing the frame is the one it started from:
 	// no copy and no draw, which is also what makes the last frame of an
-	// animation byte-identical to the frame without one
-	if (factor >= 1.0f && scale_x >= 1.0f && scale_y >= 1.0f) {
+	// animation byte-identical to the frame without one. A scale above 1 is
+	// not the same as no scale: the squash only shrinks, and the zoom
+	// magnifies the box's innermost part onto the whole of it.
+	const bool scaled = fabsf(scale_x - 1.0f) >= 1e-6f ||
+		fabsf(scale_y - 1.0f) >= 1e-6f;
+	if (factor >= 1.0f && !scaled) {
 		return;
 	}
 
@@ -1843,11 +1847,14 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		// the offset and size the vertex shader puts on top of the position.
 		// The middle is the box's and not the drawn region's, so that a box
 		// hanging off the output is shrunk like the whole of it would be.
+		// The squash shrinks the copy (scale below 1, uv larger than the
+		// region) and the zoom magnifies its middle (scale above 1, uv
+		// inside the region); both are about the box's middle, the same
+		// `middle + (uv - middle) / scale` the GLES2 programs compute.
 		struct image_uv uv = {
 			.size_x = 1.0f / scale_x,
 			.size_y = 1.0f / scale_y,
 		};
-		const bool scaled = scale_x < 1.0f || scale_y < 1.0f;
 		if (scaled) {
 			float middle_x = ((float)box->x + box->width * 0.5f) / width;
 			float middle_y = ((float)box->y + box->height * 0.5f) / height;

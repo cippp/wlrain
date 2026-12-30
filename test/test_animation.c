@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <wlr/render/fx_effect.h>
 #include <wlr/types/wlr_scene.h>
@@ -180,6 +181,123 @@ static bool check_squash(struct render_fixture *fx) {
 	return checks_ok;
 }
 
+/* The zoom of a window appearing or leaving: the box's own frame magnified 12%
+ * about its middle (`ZOOM_IN` from there to the frame, `ZOOM_OUT` the other way
+ * round). It is measured where the squash is: a 10 px red stripe at 90% of a
+ * 400 px box moves outwards as the frame is magnified, and a point inside the
+ * stripe's new place must be red while one at its old place is green. The
+ * width of the stripe is what makes the check stable on both renderers: the
+ * GLES2 copy is sampled nearest and Vulkan bilinear, and both agree about a
+ * stripe ten pixels wide that moved by three pixels or more. Both ends are the
+ * frame the node has without a slot, byte for byte: `ZOOM_IN` at 1 takes the
+ * slot off, `ZOOM_OUT` at 0 draws the frame as it is. */
+#define ZOOM_STRIPE_W 10
+
+static bool frame_equals(const uint32_t *a, const uint32_t *b) {
+	return a != NULL && b != NULL &&
+		memcmp(a, b, SIZE * SIZE * sizeof(uint32_t)) == 0;
+}
+
+static bool check_zoom(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *box = wlr_scene_rect_create(tree, BOX, BOX, GREEN);
+	assert(box != NULL);
+	struct wlr_scene_rect *column = wlr_scene_rect_create(tree, ZOOM_STRIPE_W,
+		LINE_LEN, RED);
+	assert(column != NULL);
+	wlr_scene_node_set_position(&column->node, 363, 150);
+	struct wlr_scene_rect *row = wlr_scene_rect_create(tree, LINE_LEN,
+		ZOOM_STRIPE_W, RED);
+	assert(row != NULL);
+	wlr_scene_node_set_position(&row->node, 150, 363);
+	wlr_scene_node_set_position(&tree->node, BOX_XY, BOX_XY);
+
+	// The frame without a slot: the stripe is at 419..428, and 423 is in it
+	uint32_t *plain = render_fixture_frame(fx);
+	if (plain == NULL) {
+		fprintf(stderr, "animation: the zoom's plain frame did not "
+			"render\n");
+		checks_ok = false;
+		return false;
+	}
+	expect_line(fx, 423, BOX_MID, true, "the box without a zoom");
+	expect_line(fx, 433, BOX_MID, false, "the box without a zoom");
+	expect_line(fx, BOX_MID, 423, true, "the box without a zoom");
+	expect_line(fx, BOX_MID, 433, false, "the box without a zoom");
+
+	// ZOOM_IN at 0: magnified 12%, stripe at 439..449
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_IN, 0.0f);
+	expect_line(fx, 443, BOX_MID, true, "the zoom in at 0");
+	expect_line(fx, 433, BOX_MID, false, "the zoom in at 0");
+	expect_line(fx, BOX_MID, 443, true, "the zoom in at 0");
+	expect_line(fx, BOX_MID, 433, false, "the zoom in at 0");
+	expect_line(fx, OUTSIDE_X, OUTSIDE_Y, false, "the zoom in at 0");
+
+	// ZOOM_IN at 0.25: magnified 9%, stripe at 434..444
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_IN, 0.25f);
+	expect_line(fx, 439, BOX_MID, true, "the zoom in at 0.25");
+	expect_line(fx, 428, BOX_MID, false, "the zoom in at 0.25");
+	expect_line(fx, 446, BOX_MID, false, "the zoom in at 0.25");
+
+	// ZOOM_IN at 0.5: magnified 6%, stripe at 429..438
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_IN, 0.5f);
+	expect_line(fx, 433, BOX_MID, true, "the zoom in at 0.5");
+	expect_line(fx, 423, BOX_MID, false, "the zoom in at 0.5");
+	expect_line(fx, 442, BOX_MID, false, "the zoom in at 0.5");
+	expect_line(fx, BOX_MID, 433, true, "the zoom in at 0.5");
+	expect_line(fx, BOX_MID, 423, false, "the zoom in at 0.5");
+	expect_line(fx, BOX_MID, 442, false, "the zoom in at 0.5");
+
+	// ZOOM_OUT: the frame at 0, magnified as progress runs; at 0.25 it is
+	// 3%, stripe at 424..433, not the 9% the zoom in drew there. The slot
+	// of the zoom in is cleared first: the two slots it uses are different
+	// ones (a window appearing and one leaving), so they would compose.
+	wlr_scene_node_clear_animations(&tree->node);
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_OUT, 0.25f);
+	expect_line(fx, 428, BOX_MID, true, "the zoom out at 0.25");
+	expect_line(fx, 421, BOX_MID, false, "the zoom out at 0.25");
+	expect_line(fx, 438, BOX_MID, false, "the zoom out at 0.25");
+
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_OUT, 0.5f);
+	expect_line(fx, 433, BOX_MID, true, "the zoom out at 0.5");
+	expect_line(fx, 423, BOX_MID, false, "the zoom out at 0.5");
+	expect_line(fx, 442, BOX_MID, false, "the zoom out at 0.5");
+
+	// The ends: ZOOM_IN at 1 takes the slot off, ZOOM_OUT at 0 draws the
+	// frame unchanged
+	wlr_scene_node_clear_animations(&tree->node);
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_IN, 1.0f);
+	uint32_t *end = render_fixture_frame(fx);
+	if (!frame_equals(end, plain)) {
+		fprintf(stderr, "animation: the zoom in at 1 is not the node's "
+			"frame\n");
+		checks_ok = false;
+	}
+	free(end);
+
+	wlr_scene_node_set_animation_zoom(&tree->node,
+		WLR_SCENE_ANIMATION_ZOOM_OUT, 0.0f);
+	end = render_fixture_frame(fx);
+	if (!frame_equals(end, plain)) {
+		fprintf(stderr, "animation: the zoom out at 0 is not the node's "
+			"frame\n");
+		checks_ok = false;
+	}
+	free(end);
+
+	free(plain);
+	wlr_scene_node_clear_animations(&tree->node);
+	wlr_scene_node_destroy(&tree->node);
+	return checks_ok;
+}
+
 /* A slot on a node that another node covers: the slot may only rework the
  * pixels of its own node. The node below is green; a blue rect covers its right
  * half and sits above it. At half a fade-out the exposed half is half green,
@@ -318,6 +436,10 @@ int main(void) {
 		checks_ok = false;
 	}
 
+	if (!check_zoom(&fx)) {
+		checks_ok = false;
+	}
+
 	if (!check_clip(&fx)) {
 		checks_ok = false;
 	}
@@ -329,6 +451,7 @@ int main(void) {
 		return 1;
 	}
 
-	printf("animation: a fade darkens the node's box, a squash resamples it\n");
+	printf("animation: a fade darkens the node's box, a squash resamples it, "
+		"a zoom magnifies it\n");
 	return 0;
 }

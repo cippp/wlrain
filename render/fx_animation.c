@@ -131,6 +131,17 @@ bool fx_animation_builtin_at(enum fx_animation_builtin builtin,
 			*scale_y = 1.0f - 0.045f * pulse;
 		}
 		return true;
+	case FX_ANIMATION_BUILTIN_ZOOM_IN:
+		/* The same numbers as the GLES2 built-in's program
+		 * (render/gles2/fx_effect.c): the frame magnified 12% at progress 0,
+		 * settling on its own frame at 1. The Vulkan draw takes the same
+		 * scale as the content magnification, the inverse of what the program
+		 * divides by. */
+		*scale_x = *scale_y = 1.0f + 0.12f * (1.0f - progress);
+		return true;
+	case FX_ANIMATION_BUILTIN_ZOOM_OUT:
+		*scale_x = *scale_y = 1.0f + 0.12f * progress;
+		return true;
 	case FX_ANIMATION_BUILTIN_NONE:
 	case FX_ANIMATION_BUILTIN_COUNT:
 		break;
