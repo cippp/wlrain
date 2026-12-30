@@ -48,6 +48,7 @@
 #include "render/vulkan/shaders/blur2_decode.frag.effects_display.h"
 #include "render/vulkan/shaders/blur2_decode.frag.h"
 #include "render/vulkan/shaders/blur_box.frag.h"
+#include "render/vulkan/shaders/anim_fade.frag.h"
 #include "render/vulkan/shaders/output.frag.h"
 #include "util/array.h"
 #include "util/time.h"
@@ -1320,6 +1321,7 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
 	vkDestroyShaderModule(dev->dev, renderer->vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->fx_vert_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->tex_frag_module, NULL);
+	vkDestroyShaderModule(dev->dev, renderer->anim_fade_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->tex_fx_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
 	vkDestroyShaderModule(dev->dev, renderer->quad_fx_frag_module, NULL);
@@ -2004,7 +2006,8 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
 
 	if (a->fx != b->fx || a->box_shadow != b->box_shadow ||
 			a->blur != b->blur || a->gradient != b->gradient ||
-			a->mesh != b->mesh || a->rect_mesh != b->rect_mesh) {
+			a->mesh != b->mesh || a->rect_mesh != b->rect_mesh ||
+			a->anim_fade != b->anim_fade) {
 		return false;
 	}
 
@@ -2417,7 +2420,8 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
 		stages[1] = (VkPipelineShaderStageCreateInfo) {
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-			.module = key->fx ? (key->mesh ?
+			.module = key->anim_fade ? renderer->anim_fade_module :
+				key->fx ? (key->mesh ?
 				renderer->tex_fx_mesh_frag_module :
 				renderer->tex_fx_frag_module) :
 				renderer->tex_frag_module,
@@ -2891,6 +2895,17 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
 	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->tex_frag_module);
 	if (res != VK_SUCCESS) {
 		wlr_vk_error("Failed to create tex fragment shader module", res);
+		return false;
+	}
+
+	sinfo = (VkShaderModuleCreateInfo){
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+		.codeSize = sizeof(anim_fade_frag_data),
+		.pCode = anim_fade_frag_data,
+	};
+	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->anim_fade_module);
+	if (res != VK_SUCCESS) {
+		wlr_vk_error("Failed to create anim fade fragment shader module", res);
 		return false;
 	}
 

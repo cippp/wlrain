@@ -1821,10 +1821,120 @@ static struct wlr_vk_fx *fx_try_get(struct wlr_vk_renderer *renderer,
  * programs return (render/gles2/fx_effect.c). A program of the caller's own
  * cannot run here: those are GLSL compiled at runtime and Vulkan has no
  * compiler, so only the built-ins have a path. */
+/* The push constants of shaders/anim_fade.frag, in the texture layout's
+ * fragment range (48 bytes in). */
+struct wlr_vk_frag_anim_fade_pcr_data {
+	float clamp_min[2];
+	float clamp_max[2];
+	float box_size[2];
+	float middle[2];
+	float scale[2];
+	float fade;
+};
+
+/* Draws the squash's edge fade: the copied box from fx->anim over `region`,
+ * the squeeze's scale around the box's middle, and the outer band mixed
+ * toward the pixel already there by `fade` (see shaders/anim_fade.frag). */
+static void draw_anim_fade_in_pass(struct wlr_vk_render_pass *pass,
+		struct wlr_vk_fx *fx, const pixman_region32_t *region,
+		const struct wlr_box *box, const struct wlr_box *copied,
+		float scale_x, float scale_y, float fade) {
+	struct wlr_vk_renderer *renderer = pass->renderer;
+	VkCommandBuffer cb = pass->command_buffer->vk;
+	struct wlr_vk_render_buffer *buffer = pass->render_buffer;
+	int width = buffer->wlr_buffer->width;
+	int height = buffer->wlr_buffer->height;
+
+	struct wlr_vk_pipeline *pipe = setup_get_or_create_pipeline(pass->render_setup,
+		&(struct wlr_vk_pipeline_key) {
+			.source = WLR_VK_SHADER_SOURCE_TEXTURE,
+			.layout = { .filter_mode = WLR_SCALE_FILTER_BILINEAR },
+			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+			.texture_transform = WLR_VK_TEXTURE_TRANSFORM_IDENTITY,
+			.anim_fade = true,
+		});
+	if (pipe == NULL) {
+		pass->failed = true;
+		return;
+	}
+
+	int rects_len;
+	const pixman_box32_t *rects = pixman_region32_rectangles(
+		(pixman_region32_t *)region, &rects_len);
+	if (rects_len == 0) {
+		return;
+	}
+	for (int i = 0; i < rects_len; i++) {
+		if (pass->two_pass) {
+			rect_union_add(&pass->updated_region, &rects[i]);
+		}
+	}
+
+	struct wlr_vk_buffer_span span = vulkan_get_stage_span(renderer,
+		rects_len * 4 * sizeof(float), 16);
+	if (span.buffer == NULL) {
+		pass->failed = true;
+		return;
+	}
+	float *data = (float *)((char *)span.buffer->cpu_mapping + span.offset);
+	for (int i = 0; i < rects_len; i++) {
+		const pixman_box32_t *rect = &rects[i];
+		float *inst = data + i * 4;
+		inst[0] = (float)rect->x1 / width;
+		inst[1] = (float)rect->y1 / height;
+		inst[2] = (float)(rect->x2 - rect->x1) / width;
+		inst[3] = (float)(rect->y2 - rect->y1) / height;
+	}
+
+	struct wlr_vk_vert_pcr_data vert = {
+		.uv_off = { 0, 0 },
+		.uv_size = { 1, 1 },
+	};
+	float proj[6];
+	full_buffer_matrix(pass, proj);
+	memcpy(vert.proj_packed, proj, sizeof(vert.proj_packed));
+
+	// The clamp bounds are the copied box's texel centres (GLES2's
+	// clamp-to-edge); the band's width is the full box's
+	struct wlr_vk_frag_anim_fade_pcr_data frag = {
+		.clamp_min = {
+			((float)copied->x + 0.5f) / width,
+			((float)copied->y + 0.5f) / height,
+		},
+		.clamp_max = {
+			((float)(copied->x + copied->width) - 0.5f) / width,
+			((float)(copied->y + copied->height) - 0.5f) / height,
+		},
+		.box_size = {
+			(float)box->width / width, (float)box->height / height,
+		},
+		.middle = {
+			((float)box->x + box->width * 0.5f) / width,
+			((float)box->y + box->height * 0.5f) / height,
+		},
+		.scale = { scale_x, scale_y },
+		.fade = fade,
+	};
+	_Static_assert(sizeof(frag) <= sizeof(struct wlr_vk_frag_texture_pcr_data),
+		"the edge fade's push constants must fit the fragment range");
+
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->vk);
+	pass->bound_pipeline = pipe->vk;
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->layout->vk,
+		0, 1, &fx->anim.ds, 0, NULL);
+	vkCmdPushConstants(cb, pipe->layout->vk, VK_SHADER_STAGE_VERTEX_BIT, 0,
+		sizeof(vert), &vert);
+	vkCmdPushConstants(cb, pipe->layout->vk, VK_SHADER_STAGE_FRAGMENT_BIT,
+		sizeof(vert), sizeof(frag), &frag);
+	VkDeviceSize offset = span.offset;
+	vkCmdBindVertexBuffers(cb, 0, 1, &span.buffer->buffer, &offset);
+	vkCmdDraw(cb, 4, rects_len, 0, 0);
+}
+
 static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		struct wlr_output *output, const struct wlr_box *box,
 		const pixman_region32_t *clip, float factor,
-		float scale_x, float scale_y) {
+		float scale_x, float scale_y, float fade) {
 	// Where the animation changes nothing the frame is the one it started from:
 	// no copy and no draw, which is also what makes the last frame of an
 	// animation byte-identical to the frame without one. A scale above 1 is
@@ -1890,7 +2000,18 @@ static void apply_animation_draw(struct wlr_vk_render_pass *pass,
 		pass_resume(pass);
 	}
 
-	if (copied) {
+	if (copied && scaled) {
+		// The squash shrinks the copy (scale below 1), so the outer band
+		// samples outside the box; anim_fade.frag clamps those samples to the
+		// copied box (the edge texels GLES2 repeats) and, when `fade` is set,
+		// mixes the band toward the pixel already there. A zoom magnifies its
+		// middle (samples inside the box), so its band is empty and its fade
+		// 0 takes the same path unchanged.
+		struct wlr_box box_on_buffer = { .x = x1, .y = y1,
+			.width = x2 - x1, .height = y2 - y1 };
+		draw_anim_fade_in_pass(pass, fx, &region, box, &box_on_buffer,
+			scale_x, scale_y, fade);
+	} else if (copied) {
 		// The squash magnifies about the box's middle, in the pass'
 		// normalized coordinates: uv' = middle + (uv - middle) / scale, i.e.
 		// the offset and size the vertex shader puts on top of the position.
@@ -1939,9 +2060,11 @@ static void draw_animation_slot(void *data, const struct fx_slot *slot,
 		return;
 	}
 
-	float factor, scale_x, scale_y;
+	float factor, scale_x, scale_y, fade;
 	if (!fx_animation_builtin_at(slot->builtin,
-			slot->parameters.linear_progress, &factor, &scale_x, &scale_y)) {
+			slot->parameters.linear_progress, slot->parameters.squash,
+			slot->parameters.edge_fade, &factor, &scale_x, &scale_y,
+			&fade)) {
 		static bool warned_builtin = false;
 		if (!warned_builtin) {
 			wlr_log(WLR_INFO, "Built-in animation %d has no Vulkan path; "
@@ -1952,7 +2075,7 @@ static void draw_animation_slot(void *data, const struct fx_slot *slot,
 	}
 
 	apply_animation_draw(ctx->pass, ctx->output, box, clip, factor, scale_x,
-		scale_y);
+		scale_y, fade);
 }
 
 void vulkan_fx_end_animation(struct wlr_vk_render_pass *pass,

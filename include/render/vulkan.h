@@ -255,6 +255,9 @@ struct wlr_vk_pipeline_key {
 	// fragment shader's MESH variant, which measures the corners, the cutout
 	// and the vignette on the box the triangles came from
 	bool rect_mesh;
+
+	// The squash's edge fade: anim_fade.frag instead of the texture shader
+	bool anim_fade;
 };
 
 struct wlr_vk_pipeline {
@@ -375,6 +378,8 @@ struct wlr_vk_renderer {
 	// shaders/fx.vert for why it is a module of its own
 	VkShaderModule fx_vert_module;
 	VkShaderModule tex_frag_module;
+	// The squash's edge fade (shaders/anim_fade.frag)
+	VkShaderModule anim_fade_module;
 	VkShaderModule quad_frag_module;
 	// The same two, compiled with FX defined (see shaders/meson.build)
 	VkShaderModule tex_fx_frag_module;

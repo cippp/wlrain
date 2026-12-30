@@ -103,6 +103,98 @@ static void expect_between(uint32_t px, uint32_t from, uint32_t to,
 	}
 }
 
+/* The squash's edge fade and its own amount: a 10% squash at the pulse's
+ * middle stretches the box's left edge out by a band of (1 - scale) * BOX / 2
+ * = 20 px. With a 1 px red column at the box's left edge, the band repeats the
+ * red edge texel when edge_fade is 0 and blends it toward the pixel already
+ * there (green at 10 px in) when it is 1; the un-shrunk right side stays green.
+ * Both knobs at their defaults are the frame of set_animation_move(), byte for
+ * byte, and progress 1 takes the slot off. */
+static bool check_squash_fade(struct render_fixture *fx) {
+	struct wlr_scene_tree *tree = wlr_scene_tree_create(&fx->scene->tree);
+	assert(tree != NULL);
+	struct wlr_scene_rect *box = wlr_scene_rect_create(tree, BOX, BOX, GREEN);
+	assert(box != NULL);
+	struct wlr_scene_rect *column = wlr_scene_rect_create(tree, 1, BOX, RED);
+	assert(column != NULL);
+	wlr_scene_node_set_position(&column->node, 0, 0);
+	wlr_scene_node_set_position(&tree->node, BOX_XY, BOX_XY);
+
+	// The default squash and the same with the knobs at their defaults
+	wlr_scene_node_set_animation_move(&tree->node, 0.5f);
+	uint32_t *plain = render_fixture_frame(fx);
+	assert(plain);
+	wlr_scene_node_set_animation_squash(&tree->node, 0.5f, 0.02f, 0.0f);
+	uint32_t *same = render_fixture_frame(fx);
+	assert(same);
+	if (memcmp(plain, same, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "animation: squash 0.02 with fade 0 is not the "
+			"default squash\n");
+		checks_ok = false;
+	}
+	free(plain);
+	free(same);
+
+	// A 10% squash: at the middle the left band is 20 px wide; fade 0 repeats
+	// the red edge column across it
+	wlr_scene_node_set_animation_squash(&tree->node, 0.5f, 0.1f, 0.0f);
+	uint32_t band = render_pixel(fx, BOX_XY + 10, BOX_MID);
+	if (render_frame_red(band) < 150 || render_frame_green(band) > 80) {
+		fprintf(stderr, "animation: the squash band at fade 0 is #%06x, "
+			"expected the red edge column\n", band);
+		checks_ok = false;
+	}
+	uint32_t outside = render_pixel(fx, BOX_XY + 25, BOX_MID);
+	if (render_frame_red(outside) > 60 || render_frame_green(outside) < 150) {
+		fprintf(stderr, "animation: the squeezed box at 25 px is #%06x, "
+			"expected green\n", outside);
+		checks_ok = false;
+	}
+
+	// fade 1: the band blends the edge toward the pixel already there, so 10 px
+	// into the box is neither red nor green, and the right side stays green
+	wlr_scene_node_set_animation_squash(&tree->node, 0.5f, 0.1f, 1.0f);
+	uint32_t faded = render_pixel(fx, BOX_XY + 10, BOX_MID);
+	int fr = render_frame_red(faded);
+	int fg = render_frame_green(faded);
+	if (fr < 60 || fr > 210 || fg < 60 || fg > 210 ||
+			render_frame_blue(faded) > 40) {
+		fprintf(stderr, "animation: the squash band at fade 1 is #%06x, "
+			"expected a red/green blend\n", faded);
+		checks_ok = false;
+	}
+	uint32_t edge = render_pixel(fx, BOX_XY + 1, BOX_MID);
+	if (render_frame_green(edge) < 150 || render_frame_red(edge) > 60) {
+		fprintf(stderr, "animation: the squash at fade 1 near the box edge "
+			"is #%06x, expected the pixel already there (green)\n", edge);
+		checks_ok = false;
+	}
+	uint32_t right = render_pixel(fx, BOX_XY + BOX - 10, BOX_MID);
+	if (render_frame_red(right) > 60 || render_frame_green(right) < 150) {
+		fprintf(stderr, "animation: the right band at fade 1 is #%06x, "
+			"expected green\n", right);
+		checks_ok = false;
+	}
+
+	// Progress 1 takes the slot off: the frame is the one without animation
+	wlr_scene_node_clear_animations(&tree->node);
+	uint32_t *idle = render_fixture_frame(fx);
+	assert(idle);
+	wlr_scene_node_set_animation_squash(&tree->node, 1.0f, 0.1f, 1.0f);
+	uint32_t *done = render_fixture_frame(fx);
+	assert(done);
+	if (memcmp(idle, done, SIZE * SIZE * sizeof(uint32_t)) != 0) {
+		fprintf(stderr, "animation: the squash at progress 1 is not the "
+			"frame without one\n");
+		checks_ok = false;
+	}
+	free(idle);
+	free(done);
+
+	wlr_scene_node_destroy(&tree->node);
+	return checks_ok;
+}
+
 /* Where the two red lines sit after the squash at its middle: the 2% across and
  * 4.5% down of the box's middle, in pixels of a 400 px box. */
 #define LINE_DUE_X (LINE_AT - 3)
@@ -433,6 +525,10 @@ int main(void) {
 	wlr_scene_node_destroy(&tree->node);
 
 	if (!check_squash(&fx)) {
+		checks_ok = false;
+	}
+
+	if (!check_squash_fade(&fx)) {
 		checks_ok = false;
 	}
 

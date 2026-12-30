@@ -160,8 +160,9 @@ void wlr_scene_node_set_animation_builtin(struct wlr_scene_node *node,
 /* The slot a running transition belongs to, by what it animates. A slot that is
  * not a window appearing or leaving has no other owner, so the progress of one
  * transition lands in one place and two of them do not fight over a slot. */
-static void fx_set_transition(struct wlr_scene_node *node, unsigned slot,
-		enum fx_animation_builtin builtin, float progress) {
+static void fx_set_transition_ex(struct wlr_scene_node *node, unsigned slot,
+		enum fx_animation_builtin builtin, float progress, float squash,
+		float edge_fade) {
 	/* A finished transition is the node's own frame: the slot goes away instead
 	 * of being drawn with a program that would return the frame unchanged.
 	 * `!(p < 1)` and not `p >= 1` so a NaN removes the slot too rather than
@@ -177,7 +178,14 @@ static void fx_set_transition(struct wlr_scene_node *node, unsigned slot,
 	struct fx_animation_parameters parameters = {0};
 	parameters.progress = progress;
 	parameters.linear_progress = progress;
+	parameters.squash = squash;
+	parameters.edge_fade = edge_fade;
 	fx_set_slot(node, slot, NULL, builtin, &parameters);
+}
+
+static void fx_set_transition(struct wlr_scene_node *node, unsigned slot,
+		enum fx_animation_builtin builtin, float progress) {
+	fx_set_transition_ex(node, slot, builtin, progress, 0.0f, 0.0f);
 }
 
 void wlr_scene_node_set_animation_fade(struct wlr_scene_node *node,
@@ -202,6 +210,23 @@ void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
 		float progress) {
 	fx_set_transition(node, FX_SLOT_WINDOWS_MOVE,
 		FX_ANIMATION_BUILTIN_SQUASH, progress);
+}
+
+void wlr_scene_node_set_animation_squash(struct wlr_scene_node *node,
+		float progress, float squash, float edge_fade) {
+	/* Written as positive tests so a NaN lands on off */
+	if (!(squash > 0.0f)) {
+		squash = 0.0f;
+	} else if (squash > 1.0f) {
+		squash = 1.0f;
+	}
+	if (!(edge_fade > 0.0f)) {
+		edge_fade = 0.0f;
+	} else if (edge_fade > 1.0f) {
+		edge_fade = 1.0f;
+	}
+	fx_set_transition_ex(node, FX_SLOT_WINDOWS_MOVE,
+		FX_ANIMATION_BUILTIN_SQUASH, progress, squash, edge_fade);
 }
 
 void wlr_scene_node_set_animation_zoom(struct wlr_scene_node *node,

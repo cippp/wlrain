@@ -14,6 +14,7 @@ vulkan_shaders_src = [
 	'blur2.frag',
 	'blur2_decode.frag',
 	'blur_box.frag',
+	'anim_fade.frag',
 	'output.frag',
 ]
 

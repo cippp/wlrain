@@ -604,6 +604,20 @@ void wlr_scene_node_set_animation_move(struct wlr_scene_node *node,
 	float progress);
 
 /**
+ * The squash with its two knobs: `squash` is how far the frame is compressed
+ * across at the middle (0 is the built-in's 2%; the vertical is 2.25 times it,
+ * e.g. 0.10 for a tenth across and 22.5% down), and `edge_fade` (0..1,
+ * clamped) is the edge fade: the band outside the squeezed frame, where the
+ * squash would sample past the node's edge and repeat its border texels, is
+ * blended toward the pixel already drawn there (the node's own frame at that
+ * spot) by `edge_fade` at the box edge. Both 0 is the same frame as
+ * `wlr_scene_node_set_animation_move()` at the same progress, byte for byte.
+ * The program is the renderer's built-in one and both renderers draw it.
+ */
+void wlr_scene_node_set_animation_squash(struct wlr_scene_node *node,
+	float progress, float squash, float edge_fade);
+
+/**
  * The zoom a window appears or disappears with: `ZOOM_IN` starts magnified 12%
  * about the middle and settles on the node's own frame, `ZOOM_OUT` starts on the
  * frame and magnifies 12% (a window on its way out).

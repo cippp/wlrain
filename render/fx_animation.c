@@ -96,7 +96,8 @@ void fx_animation_walk(struct wlr_scene_node *node, fx_animation_draw_fn draw,
 }
 
 bool fx_animation_builtin_at(enum fx_animation_builtin builtin,
-		float progress, float *factor, float *scale_x, float *scale_y) {
+		float progress, float squash, float edge_fade, float *factor,
+		float *scale_x, float *scale_y, float *out_edge_fade) {
 	if (progress < 0.0f) {
 		progress = 0.0f;
 	} else if (progress > 1.0f) {
@@ -106,6 +107,7 @@ bool fx_animation_builtin_at(enum fx_animation_builtin builtin,
 	*factor = 1.0f;
 	*scale_x = 1.0f;
 	*scale_y = 1.0f;
+	*out_edge_fade = 0.0f;
 
 	switch (builtin) {
 	case FX_ANIMATION_BUILTIN_FADE_IN:
@@ -120,15 +122,21 @@ bool fx_animation_builtin_at(enum fx_animation_builtin builtin,
 	case FX_ANIMATION_BUILTIN_SQUASH:
 		/* The same numbers as the GLES2 built-in's program
 		 * (render/gles2/fx_effect.c): a pulse that is 0 at both ends and 1 in
-		 * the middle, shrinking the box by 2% across and 4.5% down, which is
-		 * drawn by sampling it larger - `(uv - 0.5) / scale + 0.5` there, the
-		 * inverse scale here. A test asserts both on the same pixels
-		 * (test/test_animation.c), so the two cannot drift apart quietly. */
+		 * the middle, shrinking the box by 2% across and 4.5% down (squash 0
+		 * is those, a larger value scales both), which is drawn by sampling it
+		 * larger - `(uv - 0.5) / scale + 0.5` there, the inverse scale here.
+		 * `edge_fade` is the edge fade the Vulkan draw needs to mix the outer
+		 * band with the pixel already there. A test asserts both on the same
+		 * pixels (test/test_animation.c), so the two cannot drift apart
+		 * quietly. */
 		{
+			float s = squash > 0.0f ? squash : 0.02f;
 			float pulse = 16.0f * progress * progress *
 				(1.0f - progress) * (1.0f - progress);
-			*scale_x = 1.0f - 0.02f * pulse;
-			*scale_y = 1.0f - 0.045f * pulse;
+			*scale_x = 1.0f - s * pulse;
+			*scale_y = 1.0f - 2.25f * s * pulse;
+			*out_edge_fade = edge_fade > 0.0f ? (edge_fade < 1.0f ?
+				edge_fade : 1.0f) : 0.0f;
 		}
 		return true;
 	case FX_ANIMATION_BUILTIN_ZOOM_IN:

@@ -139,6 +139,8 @@ static char *fx_build_fragment_src(enum fx_effect_kind kind, const char *user_sr
 		"uniform vec2 umbriel_pointer;\n"
 		"uniform vec2 umbriel_scale;\n"
 		"uniform vec2 umbriel_expand;\n"
+		"uniform float umbriel_squash;\n"
+		"uniform float umbriel_edge_fade;\n"
 		"uniform sampler2D umbriel_sample_tex;\n"
 		"varying vec2 v_uv;\n"
 		"vec4 umbriel_sample(vec2 uv) { return texture2D(umbriel_sample_tex, uv); }\n";
@@ -192,8 +194,18 @@ static const struct {
 		"vec4 window(vec2 uv) {\n"
 		"  float p = umbriel_clamped_progress;\n"
 		"  float pulse = 16.0 * p * p * (1.0 - p) * (1.0 - p);\n"
-		"  vec2 scale = vec2(1.0 - 0.02 * pulse, 1.0 - 0.045 * pulse);\n"
-		"  return umbriel_sample((uv - 0.5) / scale + 0.5);\n"
+		"  float s = umbriel_squash > 0.0 ? umbriel_squash : 0.02;\n"
+		"  vec2 scale = vec2(1.0 - s * pulse, 1.0 - 2.25 * s * pulse);\n"
+		"  vec2 src = (uv - 0.5) / scale + 0.5;\n"
+		"  vec4 squeezed = umbriel_sample(clamp(src, 0.0, 1.0));\n"
+		// The band where the squash samples past the node's edge: how far
+		// past, over the widest the box edge gets, 0 inside and 1 at the
+		// edge. `edge_fade` blends it toward the pixel already there.
+		"  vec2 edge = 0.5 * (1.0 / scale - 1.0);\n"
+		"  vec2 over = max(max(-src, src - 1.0), vec2(0.0));\n"
+		"  float m = clamp(max(over.x / max(edge.x, 1e-6),\n"
+		"    over.y / max(edge.y, 1e-6)), 0.0, 1.0);\n"
+		"  return mix(squeezed, umbriel_sample(uv), m * umbriel_edge_fade);\n"
 		"}\n",
 		"wlroots: squash",
 	},
@@ -529,6 +541,16 @@ static void gles2_apply_effect(struct wlr_render_pass *wlr_pass,
 	GLint expand_loc = glGetUniformLocation(shader->program, "umbriel_expand");
 	if (expand_loc >= 0 && params) {
 		glUniform2f(expand_loc, (float)params->expand, (float)params->expand);
+	}
+
+	GLint squash_loc = glGetUniformLocation(shader->program, "umbriel_squash");
+	if (squash_loc >= 0 && params) {
+		glUniform1f(squash_loc, params->squash);
+	}
+
+	GLint fade_loc = glGetUniformLocation(shader->program, "umbriel_edge_fade");
+	if (fade_loc >= 0 && params) {
+		glUniform1f(fade_loc, params->edge_fade);
 	}
 
 	/* Upload custom uniforms */

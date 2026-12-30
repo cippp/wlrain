@@ -147,6 +147,14 @@ struct fx_animation_parameters {
 	int expand;
 	/* Scene logical pixels per effect logical pixel; zero means 1. */
 	float scale;
+	/* The squash's own two knobs, used by the SQUASH built-in: `squash` is the
+	 * horizontal compression at the middle (0 is the built-in's 2%, the
+	 * vertical is 2.25 times it), and `edge_fade` (0..1, clamped) blends the
+	 * band the squash samples past the node's edge toward the pixel that is
+	 * already there, so a larger squash does not stretch the edge texels.
+	 * 0 in both is the built-in's own frame. */
+	float squash;
+	float edge_fade;
 	unsigned uniform_count;
 	struct fx_uniform uniforms[FX_UNIFORMS_MAX];
 };
@@ -178,7 +186,8 @@ static inline struct fx_uniform *fx_parameters_add_uniform(
  * renderer is not current. The source provides the kind's
  * entry point (vec4 animation(vec2 uv), border, window, screen, cursor) and may
  * use umbriel_time, umbriel_progress, umbriel_clamped_progress, umbriel_pointer,
- * umbriel_scale, umbriel_expand, umbriel_sample() and umbriel_sample_tex; the
+ * umbriel_scale, umbriel_expand, umbriel_squash, umbriel_edge_fade,
+ * umbriel_sample() and umbriel_sample_tex; the
  * wrapper supplies version, precision and main(). Returns NULL for a renderer
  * that is not GLES2, a source that does not compile, or a missing entry point.
  * `label` only names the program in the error log. */
